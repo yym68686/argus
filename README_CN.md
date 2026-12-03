@@ -151,7 +151,7 @@ cp .env.example .env
 | `ARGUS_PROVISION_MODE` | 只有在你想覆盖自动探测结果时才需要设置 | 代码默认 `auto`；仓库自带 Compose 也默认 `auto` | `auto` 会按顺序自动判定：先看是否具备完整 Fugue 配置，有则用 `fugue`；否则若检测到 Docker 端点则用 `docker`；再否则回退到 `static`。完整 Fugue 配置指：base URL + token + project id + 一个 runtime 来源（`ARGUS_FUGUE_RUNTIME_IMAGE`、`ARGUS_FUGUE_RUNTIME_APP_ID`、`ARGUS_FUGUE_RUNTIME_APP_NAME` 或 `ARGUS_FUGUE_RUNTIME_COMPOSE_SERVICE`）+ 一个 gateway 回调目标（`ARGUS_GATEWAY_INTERNAL_HOST` 或 `ARGUS_FUGUE_GATEWAY_COMPOSE_SERVICE`）。`docker` 表示 `/ws` 连接会自动创建 runtime 容器；`fugue` 表示每个托管 session 都会在同一个 Fugue 项目里自动创建一个独立 app/service；`static` 表示 gateway 只代理到预先存在的 app-server。 |
 | `ARGUS_RUNTIME_IMAGE` | 可选 | `argus-runtime` | gateway 创建 runtime session 容器时使用的镜像 tag。 |
 | `ARGUS_DOCKER_NETWORK` | 可选 | `argus-net` | gateway 与 runtime 容器加入的 Docker 网络。 |
-| `ARGUS_RUNTIME_INSTALL_CMD` | 可选 | `npm i -g @openai/codex` | runtime 镜像的**构建期**安装命令（对应 `Dockerfile` 的 `APP_SERVER_INSTALL_CMD`）。如果你要切换 bundled runtime，就改这里并重新 build。 |
+| `ARGUS_RUNTIME_INSTALL_CMD` | 可选 | Dockerfile 默认值 | runtime 镜像的**构建期**安装命令覆盖（对应 `APP_SERVER_INSTALL_CMD`），修改后需要重新构建。 |
 | `ARGUS_RUNTIME_CMD` | Compose 下可选；在 `docker` 模式下本质上必须有 | `codex app-server` | 每个 runtime 容器内部真正执行的启动命令，`run_app_server.sh` 会通过 TCP bridge 启动它。 |
 | `ARGUS_CODEX_LOG_MAX_ROWS` | 可选 | `20000` | 每个 workspace 的 Codex 诊断日志 `logs_2.sqlite` 保留的最新行数上限。设为 `0` 可关闭行数限制；清理在 app-server 启动前执行。 |
 | `ARGUS_CODEX_LOG_MAX_ESTIMATED_BYTES` | 可选 | `67108864`（64 MiB） | `logs_2.sqlite` 保留日志的估算大小上限；至少保留最新一行。设为 `0` 可关闭该限制。 |
@@ -397,9 +397,9 @@ open http://127.0.0.1:3000
 
 默认 runtime（Codex）：
 
-- 安装/构建命令：`ARGUS_RUNTIME_INSTALL_CMD`（默认安装 `@openai/codex`）
+- 安装/构建命令：`ARGUS_RUNTIME_INSTALL_CMD`（可选，不设置时使用 `Dockerfile` 固定的版本）
 - 启动命令：`ARGUS_RUNTIME_CMD`（默认 `codex app-server`）
-- 根目录 `Dockerfile` 在没有传入 `APP_SERVER_INSTALL_CMD` 时，也会默认安装 `@openai/codex`。这让仓库自带的 Fugue `runtime` 服务不依赖 Compose 专用 build args 也能直接 build。
+- 根目录 `Dockerfile` 默认固定安装 Codex CLI `0.173.0`（可用 `CODEX_VERSION` 或 `APP_SERVER_INSTALL_CMD` 覆盖），确保 Fugue 和 Docker Compose 的 runtime 构建可复现。
 
 ## 部署到 Fugue
 

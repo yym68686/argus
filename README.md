@@ -151,7 +151,7 @@ How changes take effect:
 | `ARGUS_PROVISION_MODE` | Only if you want to override auto-detection | Code default is `auto`; the provided Compose file also defaults to `auto` | `auto` resolves in this order: `fugue` when complete Fugue config is present, then `docker` when a Docker endpoint is available, otherwise `static`. Fugue completeness means base URL + token + project id + a runtime source (`ARGUS_FUGUE_RUNTIME_COMPOSE_SERVICE`, `ARGUS_FUGUE_RUNTIME_APP_ID`, `ARGUS_FUGUE_RUNTIME_APP_NAME`, or explicit static `ARGUS_FUGUE_RUNTIME_IMAGE`) + a gateway callback target (`ARGUS_GATEWAY_INTERNAL_HOST` or `ARGUS_FUGUE_GATEWAY_COMPOSE_SERVICE`). `docker` means each `/ws` session auto-creates its own runtime container. `fugue` means each managed session auto-creates a dedicated Fugue app/service inside one project. `static` means the gateway proxies to pre-existing upstream app-servers instead. |
 | `ARGUS_RUNTIME_IMAGE` | Optional | `argus-runtime` | Docker image tag used for spawned runtime session containers. |
 | `ARGUS_DOCKER_NETWORK` | Optional | `argus-runtime-net` | Docker network that spawned runtime containers join. In the bundled Compose file, `gateway` joins both `argus-db-net` and `argus-runtime-net`, while `postgres` only joins `argus-db-net`, so runtime containers cannot resolve or connect to `postgres:5432`. |
-| `ARGUS_RUNTIME_INSTALL_CMD` | Optional | `npm i -g @openai/codex` | **Build-time** install command for the runtime image (`Dockerfile` build arg `APP_SERVER_INSTALL_CMD`). Change this when swapping the bundled runtime; rebuild afterward. |
+| `ARGUS_RUNTIME_INSTALL_CMD` | Optional | Dockerfile default | **Build-time** override for the runtime install command (`APP_SERVER_INSTALL_CMD`). Rebuild after changing it. |
 | `ARGUS_RUNTIME_CMD` | Optional in Compose, conceptually required in `docker` mode | `codex app-server` | Command executed inside each spawned runtime container. This is what `run_app_server.sh` launches through the TCP bridge. |
 | `ARGUS_CODEX_LOG_MAX_ROWS` | Optional | `20000` | Maximum recent rows retained in each workspace's Codex diagnostic `logs_2.sqlite`. `0` disables the row limit. Cleanup runs before app-server startup. |
 | `ARGUS_CODEX_LOG_MAX_ESTIMATED_BYTES` | Optional | `67108864` (64 MiB) | Maximum estimated bytes retained in `logs_2.sqlite`. The newest row is always retained; `0` disables this limit. |
@@ -430,10 +430,10 @@ open http://127.0.0.1:3000
 
 Default runtime (Codex):
 
-- Build/install command: `ARGUS_RUNTIME_INSTALL_CMD` (defaults to installing `@openai/codex`)
+- Build/install command: `ARGUS_RUNTIME_INSTALL_CMD` (optional override; otherwise uses the version pinned in the `Dockerfile`)
 - Start command: `ARGUS_RUNTIME_CMD` (defaults to `codex app-server`)
 - The base runtime image includes a few common CLI tools by default, including `curl`, `git`, `rg`, and `strings`.
-- The root `Dockerfile` now falls back to `npm i -g @openai/codex` when `APP_SERVER_INSTALL_CMD` is not provided, which makes the bundled Fugue `runtime` service buildable without Docker Compose-only build args.
+- The root `Dockerfile` pins its default Codex CLI install to `0.173.0` (override with `CODEX_VERSION` or `APP_SERVER_INSTALL_CMD`), making runtime builds reproducible across Fugue and Docker Compose.
 
 ## Deploy To Fugue
 

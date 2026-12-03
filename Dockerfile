@@ -32,7 +32,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && rm -rf /var/lib/apt/lists/*
 
 ARG APP_SERVER_INSTALL_CMD
-RUN install_cmd="${APP_SERVER_INSTALL_CMD:-npm i -g @openai/codex}" \
+ARG CODEX_VERSION=0.173.0
+RUN install_cmd="${APP_SERVER_INSTALL_CMD:-npm i -g @openai/codex@${CODEX_VERSION}}" \
     && sh -lc "$install_cmd"
 
 ENV HOME=/workspace \

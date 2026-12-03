@@ -6,7 +6,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        APP_SERVER_INSTALL_CMD: ${ARGUS_RUNTIME_INSTALL_CMD:-npm i -g @openai/codex}
+        APP_SERVER_INSTALL_CMD: ${ARGUS_RUNTIME_INSTALL_CMD:-}
     image: argus-runtime
     command: ["sh", "-lc", "echo 'runtime image built'"]
 
