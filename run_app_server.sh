@@ -266,6 +266,7 @@ EOF
 [model_providers.OpenAI]
 name = "OpenAI"
 base_url = "${ARGUS_CODEX_OPENAI_PROXY_BASE_URL}"
+model_catalog_url = "${ARGUS_CODEX_OPENAI_PROXY_BASE_URL%/}/models"
 wire_api = "responses"
 env_key = "ARGUS_OPENAI_TOKEN"
 requires_openai_auth = false

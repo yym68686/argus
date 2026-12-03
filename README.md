@@ -209,6 +209,7 @@ Channel behavior:
 - Custom channels: each user can add/delete/rename their own OpenAI-compatible `baseUrl` + API key entries.
 - The built-in `gateway` channel keeps a fixed model list: `gpt-5.2` / `gpt-5.4` / `gpt-5.5` / `gpt-5.6-sol` / `gpt-5.6-terra` / `gpt-5.6-luna`.
 - The `0-0.pro` and custom channels fetch their model lists from `<baseUrl>/models` (OpenAI-compatible shape). If that request fails, Argus falls back to the agent's current model so the session still stays usable.
+- The Codex runtime picker uses the native 0-0 catalog when the session's inference channel points to a supported 0-0 endpoint. Other channels continue to use Codex's bundled catalog.
 - The channel list and user API keys are stored in the gateway state store. When `ARGUS_DATABASE_URL` is set this means PostgreSQL; otherwise Argus falls back to `${ARGUS_HOME_HOST_PATH}/gateway/state.db`. Protect either backend like any other secret store. Legacy `${ARGUS_HOME_HOST_PATH}/gateway/state.json` / `state.db` files are imported automatically on first PostgreSQL boot when the target tables are still empty.
 - Switching the current channel is **user-global**: one switch affects that user's existing and future agents/containers.
 

@@ -52,20 +52,82 @@ class GatewayProxyRouteTests(unittest.IsolatedAsyncioTestCase):
                 await argus_app.automation_agent_list(request)
             self.assertEqual(caught.exception.status_code, 400)
 
-    def make_request(self, path: str, method: str = "GET"):
+    def make_request(self, path: str, method: str = "GET", *, query: bytes = b"", token: str = ""):
         return argus_app.Request(
             {
                 "type": "http",
                 "method": method,
                 "path": path,
-                "headers": [(b"host", b"testserver")],
-                "query_string": b"",
+                "headers": [(b"host", b"testserver")] + ([(b"authorization", f"Bearer {token}".encode())] if token else []),
+                "query_string": query,
                 "scheme": "http",
                 "server": ("testserver", 80),
                 "client": ("127.0.0.1", 12345),
                 "root_path": "",
             }
         )
+
+    def test_codex_models_uses_session_channel_and_preserves_metadata(self):
+        master = "fixture-master"
+        token = argus_app._openai_proxy_derive_session_token(master, "sess_123")
+        request = self.make_request("/openai/v1/models", query=b"client_version=0.173.0", token=token)
+        metadata = b'{"models":[{"slug":"kimi-k3","context_window":12345}],"extra":"preserved"}'
+        automation = mock.Mock()
+        automation.resolve_openai_proxy_target_for_session.return_value = {
+            "baseUrl": "https://0-0.pro/v1", "apiKey": "fixture-channel-key",
+        }
+        upstream = mock.MagicMock(status_code=200)
+        upstream.__enter__.return_value = upstream
+        with (
+            mock.patch.dict(argus_app.os.environ, {"ARGUS_OPENAI_TOKEN": master}),
+            mock.patch.object(argus_app, "_get_automation_or_500", return_value=automation),
+            mock.patch.object(argus_app.requests, "get", return_value=upstream) as get,
+        ):
+            upstream.iter_content.return_value = [metadata[:12], metadata[12:]]
+            response = argus_app.openai_codex_models_proxy(request)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.body, metadata)
+            self.assertEqual(response.headers["cache-control"], "private, no-store")
+            automation.resolve_openai_proxy_target_for_session.assert_called_once_with("sess_123")
+            get.assert_called_once_with(
+                "https://0-0.pro/v1/codex/models",
+                params={"client_version": "0.173.0"},
+                headers={"Authorization": "Bearer fixture-channel-key", "Accept": "application/json"},
+                allow_redirects=False, stream=True, timeout=(3, 10),
+            )
+            upstream.iter_content.return_value = [b'{"data":[{"id":"only-an-id"}]}']
+            with self.assertRaises(argus_app.HTTPException) as caught:
+                argus_app.openai_codex_models_proxy(request)
+            self.assertEqual(caught.exception.status_code, 502)
+            upstream.status_code = 302
+            with self.assertRaises(argus_app.HTTPException) as caught:
+                argus_app.openai_codex_models_proxy(request)
+            self.assertEqual(caught.exception.status_code, 502)
+
+    def test_codex_models_does_not_accept_unscoped_or_untrusted_requests(self):
+        master = "fixture-master"
+        token = argus_app._openai_proxy_derive_session_token(master, "sess_123")
+        path = "/openai/v1/models"
+        automation = mock.Mock()
+        automation.resolve_openai_proxy_target_for_session.return_value = {
+            "baseUrl": "https://other-channel.invalid/v1", "apiKey": "fixture-key",
+        }
+        with (
+            mock.patch.dict(argus_app.os.environ, {"ARGUS_OPENAI_TOKEN": master}),
+            mock.patch.object(argus_app, "_get_automation_or_500", return_value=automation),
+            mock.patch.object(argus_app.requests, "get") as get,
+        ):
+            for auth, query, status in (
+                (master, b"client_version=0.173.0", 401),
+                (token, b"", 400),
+                (token, b"client_version=0.173.0&client_version=0.171.0", 400),
+                (token, b"client_version=0.173.0&url=other", 400),
+                (token, b"client_version=0.173.0", 404),
+            ):
+                with self.subTest(query=query, status=status), self.assertRaises(argus_app.HTTPException) as caught:
+                    argus_app.openai_codex_models_proxy(self.make_request(path, query=query, token=auth))
+                self.assertEqual(caught.exception.status_code, status)
+            get.assert_not_called()
 
     async def test_lane_watchdog_counts_recent_runtime_activity(self) -> None:
         manager = argus_app.AutomationManager(

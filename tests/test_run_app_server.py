@@ -3,6 +3,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -18,6 +19,7 @@ class RunAppServerScriptTests(unittest.TestCase):
                 {
                     "APP_HOME": str(tmp / "home"),
                     "APP_WORKSPACE": str(tmp / "workspace"),
+                    "CODEX_HOME": str(tmp / "workspace" / ".codex"),
                     "APP_SERVER_CMD": app_server_cmd,
                     "ARGUS_APP_SERVER_FIRST_LINE_TIMEOUT": "0.2s",
                 }
@@ -50,6 +52,25 @@ class RunAppServerScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
         self.assertEqual(result.stdout, payload)
+
+    def test_runtime_config_points_codex_at_its_gateway_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with mock.patch.dict(os.environ, {
+                "PATH": tmpdir + os.pathsep + os.environ["PATH"],
+                "ARGUS_CODEX_OPENAI_PROXY_BASE_URL": "http://gateway:8080/openai/v1/",
+            }):
+                codex = pathlib.Path(tmpdir, "codex")
+                codex.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                codex.chmod(0o700)
+                result = self._run_script(
+                    input_bytes=b'{"id":1,"method":"initialize"}\n',
+                    app_server_cmd='cat "$CODEX_HOME/config.toml"',
+                )
+            self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
+            self.assertIn(
+                b'model_catalog_url = "http://gateway:8080/openai/v1/models"',
+                result.stdout,
+            )
 
 
 if __name__ == "__main__":

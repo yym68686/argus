@@ -3214,6 +3214,11 @@ CHANNEL_ID_ZERO_ZERO_PRO = "0-0.pro"
 CHANNEL_IDS_BUILTIN = frozenset((CHANNEL_ID_GATEWAY, CHANNEL_ID_ZERO_ZERO_PRO))
 CHANNEL_ZERO_ZERO_PRO_BASE_URL = "https://api.0-0.pro/v1"
 CHANNEL_ZERO_ZERO_PRO_PROMO_URL = "https://0-0.pro"
+ZERO_ZERO_CODEX_CATALOG_BASE_URLS = frozenset((
+    CHANNEL_ZERO_ZERO_PRO_BASE_URL,
+    "https://0-0.pro/v1",
+    "https://i00.pro/v1",
+))
 GATEWAY_OPENAI_DEFAULT_RESPONSES_UPSTREAM_URL = "https://api.openai.com/v1/responses"
 BUILTIN_ACCESS_MODE_INHERIT = "inherit"
 BUILTIN_ACCESS_MODE_ALLOW = "allow"
@@ -19551,12 +19556,7 @@ def _openai_responses_child_url(upstream_url: str, child_path: str) -> str:
     return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, f"{path}/{child}", "", "", ""))
 
 
-def _forward_openai_responses_request(request: Request, body: Any, *, child_path: str = "") -> Response:
-    _openai_proxy_require_token(request)
-
-    if request.url.query:
-        raise HTTPException(status_code=403, detail="Query strings are not allowed on this endpoint")
-
+def _resolve_request_openai_proxy_target(request: Request) -> tuple[AutomationManager, dict[str, Any]]:
     automation = _get_automation_or_500()
     scoped_session_id = getattr(request.state, "openai_scoped_session_id", None)
     try:
@@ -19565,6 +19565,62 @@ def _forward_openai_responses_request(request: Request, body: Any, *, child_path
         raise HTTPException(status_code=400, detail=str(e)) from e
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
+    return automation, target
+
+
+@app.get("/openai/v1/models")
+def openai_codex_models_proxy(request: Request) -> Response:
+    _openai_proxy_require_token(request)
+    query = request.query_params.multi_items()
+    if len(query) != 1 or query[0][0] != "client_version":
+        raise HTTPException(status_code=400, detail="Expected one valid client_version")
+    client_version = query[0][1]
+    if not re.fullmatch(r"[A-Za-z0-9._+-]{1,80}", client_version):
+        raise HTTPException(status_code=400, detail="Expected one valid client_version")
+
+    _, target = _resolve_request_openai_proxy_target(request)
+    base_url = target.get("baseUrl")
+    if base_url not in ZERO_ZERO_CODEX_CATALOG_BASE_URLS:
+        raise HTTPException(status_code=404, detail="No Codex catalog for this channel")
+    api_key = _normalize_channel_api_key(target.get("apiKey"))
+    if not api_key:
+        raise HTTPException(status_code=503, detail="Model catalog upstream is not configured")
+
+    # Keep catalog requests on the session's 0-0 channel and credential.
+    # The native endpoint retains Codex metadata, including custom model settings.
+    catalog_limit = 8 * 1024 * 1024
+    try:
+        with requests.get(
+            f"{base_url}/codex/models",
+            params={"client_version": client_version},
+            headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+            allow_redirects=False,
+            stream=True,
+            timeout=(3, 10),
+        ) as upstream:
+            if upstream.status_code != 200:
+                raise HTTPException(status_code=502, detail="Model catalog upstream is unavailable")
+            content = bytearray()
+            for chunk in upstream.iter_content(chunk_size=65536):
+                if len(content) + len(chunk) > catalog_limit:
+                    raise HTTPException(status_code=502, detail="Model catalog upstream response is too large")
+                content.extend(chunk)
+        payload = json.loads(content)
+    except (requests.RequestException, ValueError, RecursionError) as e:
+        raise HTTPException(status_code=502, detail="Model catalog upstream response is invalid") from e
+    if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+        raise HTTPException(status_code=502, detail="Model catalog upstream did not return a Codex catalog")
+    return Response(content=bytes(content), media_type="application/json", headers={"Cache-Control": "private, no-store"})
+
+
+def _forward_openai_responses_request(request: Request, body: Any, *, child_path: str = "") -> Response:
+    _openai_proxy_require_token(request)
+
+    if request.url.query:
+        raise HTTPException(status_code=403, detail="Query strings are not allowed on this endpoint")
+
+    automation, target = _resolve_request_openai_proxy_target(request)
+    scoped_session_id = getattr(request.state, "openai_scoped_session_id", None)
     _enforce_openai_proxy_limits(target=target)
 
     upstream_url = str(target.get("upstreamUrl") or "").strip()
