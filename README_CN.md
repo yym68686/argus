@@ -399,7 +399,7 @@ open http://127.0.0.1:3000
 
 - 安装/构建命令：`ARGUS_RUNTIME_INSTALL_CMD`（可选，不设置时使用 `Dockerfile` 固定的版本）
 - 启动命令：`ARGUS_RUNTIME_CMD`（默认 `codex app-server`）
-- 根目录 `Dockerfile` 默认固定安装 Codex CLI `0.173.0`（可用 `CODEX_VERSION` 或 `APP_SERVER_INSTALL_CMD` 覆盖），确保 Fugue 和 Docker Compose 的 runtime 构建可复现。
+- 根目录 `Dockerfile` 默认固定安装 Codex CLI `0.174.0`（可用 `CODEX_VERSION` 或 `APP_SERVER_INSTALL_CMD` 覆盖），确保 Fugue 和 Docker Compose 的 runtime 构建可复现。
 
 ## 部署到 Fugue
 

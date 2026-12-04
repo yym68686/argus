@@ -434,7 +434,7 @@ Default runtime (Codex):
 - Build/install command: `ARGUS_RUNTIME_INSTALL_CMD` (optional override; otherwise uses the version pinned in the `Dockerfile`)
 - Start command: `ARGUS_RUNTIME_CMD` (defaults to `codex app-server`)
 - The base runtime image includes a few common CLI tools by default, including `curl`, `git`, `rg`, and `strings`.
-- The root `Dockerfile` pins its default Codex CLI install to `0.173.0` (override with `CODEX_VERSION` or `APP_SERVER_INSTALL_CMD`), making runtime builds reproducible across Fugue and Docker Compose.
+- The root `Dockerfile` pins its default Codex CLI install to `0.174.0` (override with `CODEX_VERSION` or `APP_SERVER_INSTALL_CMD`), making runtime builds reproducible across Fugue and Docker Compose.
 
 ## Deploy To Fugue
 
