@@ -2,15 +2,14 @@
 
 import * as React from "react";
 import { Check, Copy, Link2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/components/argus-ui/notifications";
 
+import { EntityOption } from "@/components/argus-ui/entity-option";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { useAuth } from "@/components/admin-gate";
 import { Badge, EmptyState, Fact, InlineError, PanelCard } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
-import { PanelReveal, TextSwap } from "@/components/transitions";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Button, Input } from "@/components/argus-ui/controls";
 import { formatWhen } from "@/lib/format";
 import { useGatewayWsUrlState } from "@/lib/gateway";
 import {
@@ -331,7 +330,7 @@ export default function AgentsPage() {
       {error ? <InlineError message={error} /> : null}
 
       <div className="grid gap-4">
-        <PanelCard title={user.email || user.username || `User ${user.userId}`} className="argus-data-grid">
+        <PanelCard title={user.email || user.username || `User ${user.userId}`} >
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
             <Fact label="Current" value={agentsState?.currentAgent?.shortName || agentsState?.currentAgentId || "—"} />
             <Fact label="Session" value={agentsState?.currentSessionId || "—"} mono />
@@ -345,43 +344,26 @@ export default function AgentsPage() {
           <section className="space-y-4">
             <PanelCard title="Agents">
               {agents.length ? (
-                <div className="space-y-2">
+                <ul className="grid gap-2">
                   {agents.map((agent) => {
                     const active = selectedAgent?.agentId === agent.agentId;
                     const current = agentsState?.currentAgentId === agent.agentId;
                     return (
-                      <button
-                        key={agent.agentId}
-                        type="button"
-                        onClick={() => {
+                      <EntityOption key={agent.agentId} title={agent.shortName || agent.agentId} detail={agent.agentId} selected={active}
+                        onSelect={() => {
                           setSelectedAgentId(agent.agentId);
                           setRenameName(agent.shortName ?? "");
                           setModelDraft(agent.model ?? "");
-                        }}
-                        className={cn(
-                          "w-full border-l border-border/58 px-3 py-2.5 text-left transition-colors",
-                          active ? "border-primary/70 bg-primary/10" : "hover:border-border hover:bg-background/24"
-                        )}
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="truncate font-medium text-foreground">{agent.shortName || agent.agentId}</div>
-                            <div className="mt-1 truncate text-xs text-muted-foreground">{agent.agentId}</div>
-                          </div>
-                          <div className="flex flex-wrap justify-end gap-2">
-                            <Badge tone={agentBadgeTone(agent, agentsState?.currentAgentId)}>{current ? "current" : agent.isDefault ? "main" : "agent"}</Badge>
+                        }}>
+                          <Badge tone={agentBadgeTone(agent, agentsState?.currentAgentId)}>{current ? "current" : agent.isDefault ? "main" : "agent"}</Badge>
                             {!agent.isOwner ? <Badge tone="default">shared</Badge> : null}
                             <Badge tone={agentProvisioningTone(agent)}>{agentProvisioningLabel(agent)}</Badge>
-                          </div>
-                        </div>
-                        <div className="mt-3 flex flex-wrap gap-2">
                           {agent.sessionId ? <Badge tone="default">{agent.sessionId}</Badge> : null}
                           {agent.model ? <Badge tone="default">{agent.model}</Badge> : null}
-                        </div>
-                      </button>
+                      </EntityOption>
                     );
                   })}
-                </div>
+                </ul>
               ) : (
                 <EmptyState title="No agents" />
               )}
@@ -389,7 +371,7 @@ export default function AgentsPage() {
 
             <PanelCard title="New agent">
               <div className="grid gap-3">
-                <Input value={createName} onChange={(event) => setCreateName(event.target.value)} placeholder="agent name" />
+                <Input value={createName} onValueChange={setCreateName} placeholder="agent name" />
                 <Button type="button" disabled={loading || saving} onClick={() => void createAgent()}>
                   <Plus className="h-4 w-4" />
                   Create
@@ -399,7 +381,7 @@ export default function AgentsPage() {
           </section>
 
           <section className="space-y-4">
-            <PanelReveal key={selectedAgent?.agentId ?? "agent-none"} open className="space-y-4" travel="12px">
+            <div key={selectedAgent?.agentId ?? "agent-none"} className="space-y-4">
             <PanelCard
               title={selectedAgent?.shortName || selectedAgent?.agentId || "Agent"}
               action={
@@ -424,7 +406,7 @@ export default function AgentsPage() {
                     ) : null}
                     <Button type="button" size="sm" variant="secondary" disabled={loading || saving} onClick={() => void loadConnection()}>
                       <Link2 className="h-4 w-4" />
-                      <TextSwap value={agentProvisioningState(selectedAgent) === "pending" ? "Wait for ready" : "Connection"} />
+                      {agentProvisioningState(selectedAgent) === "pending" ? "Wait for ready" : "Connection"}
                     </Button>
                     {selectedAgentIsOwner && !selectedAgent.isDefault ? (
                       <Button type="button" size="sm" variant="destructive" disabled={loading || saving} onClick={() => void removeAgent()}>
@@ -440,7 +422,7 @@ export default function AgentsPage() {
                 <div className="grid gap-4">
                   <div className="flex flex-wrap gap-2">
                     <Badge tone={agentProvisioningTone(selectedAgent)}>
-                      <TextSwap value={agentProvisioningLabel(selectedAgent)} />
+                      {agentProvisioningLabel(selectedAgent)}
                     </Badge>
                     {!selectedAgent.isOwner ? <Badge tone="default">shared</Badge> : null}
                     {selectedAgent.isDefault ? <Badge tone="success">main</Badge> : null}
@@ -459,7 +441,7 @@ export default function AgentsPage() {
 
                   {selectedAgentIsOwner && !selectedAgent.isDefault ? (
                     <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto]">
-                      <Input value={renameName} onChange={(event) => setRenameName(event.target.value)} placeholder="agent name" />
+                      <Input value={renameName} onValueChange={setRenameName} placeholder="agent name" />
                       <Button
                         type="button"
                         variant="secondary"
@@ -474,7 +456,7 @@ export default function AgentsPage() {
 
                   {selectedAgentIsOwner ? (
                     <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto]">
-                      <Input value={modelDraft} onChange={(event) => setModelDraft(event.target.value)} placeholder="model" />
+                      <Input value={modelDraft} onValueChange={setModelDraft} placeholder="model" />
                       <Button type="button" variant="secondary" disabled={loading || saving || !modelDraft.trim()} onClick={() => void saveModel()}>
                         Save model
                       </Button>
@@ -533,7 +515,7 @@ export default function AgentsPage() {
                 </div>
               ) : (
                 <div className="grid gap-3">
-                  <div className="rounded-[16px] border border-border/70 bg-background/24 px-4 py-3 text-sm text-muted-foreground">
+                  <div className="rounded-[16px] border border-black/10 dark:border-white/10 bg-white/24 dark:bg-neutral-900/24 px-4 py-3 text-sm text-neutral-600 dark:text-neutral-400">
                     {selectedAgent
                       ? agentProvisioningState(selectedAgent) === "failed"
                         ? "Provisioning failed. Retry the agent before generating connection details."
@@ -544,12 +526,12 @@ export default function AgentsPage() {
                   </div>
                   <Button type="button" variant="secondary" disabled={!selectedAgent || loading || saving} onClick={() => void loadConnection()}>
                     <Link2 className="h-4 w-4" />
-                    <TextSwap value={selectedAgent && agentProvisioningState(selectedAgent) === "pending" ? "Wait and generate" : "Generate"} />
+                    {selectedAgent && agentProvisioningState(selectedAgent) === "pending" ? "Wait and generate" : "Generate"}
                   </Button>
                 </div>
               )}
             </PanelCard>
-            </PanelReveal>
+            </div>
           </section>
         </div>
       </div>
@@ -560,8 +542,8 @@ export default function AgentsPage() {
 function ConnectionRow({ label, value, onCopy }: { label: string; value: string; onCopy: () => void }) {
   return (
     <div className="grid gap-2 md:grid-cols-[9rem_minmax(0,1fr)_auto] md:items-center">
-      <div className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">{label}</div>
-      <code className="rounded-[14px] border border-border/70 bg-background/26 px-3 py-2 text-xs text-foreground">{value}</code>
+      <div className="text-xs font-medium uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">{label}</div>
+      <code className="rounded-[14px] border border-black/10 dark:border-white/10 bg-white/26 dark:bg-neutral-900/26 px-3 py-2 text-xs text-neutral-900 dark:text-white">{value}</code>
       <Button type="button" size="sm" variant="secondary" onClick={onCopy}>
         <Copy className="h-4 w-4" />
         Copy

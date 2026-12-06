@@ -5,18 +5,18 @@ WORKDIR /app
 ARG NEXT_PUBLIC_ARGUS_WS_URL
 ENV NEXT_PUBLIC_ARGUS_WS_URL=$NEXT_PUBLIC_ARGUS_WS_URL
 
-COPY package.json /app/package.json
-RUN npm install
+COPY package.json package-lock.json ./
+RUN npm ci
 
 COPY tsconfig.json /app/tsconfig.json
 COPY next.config.ts /app/next.config.ts
 COPY postcss.config.mjs /app/postcss.config.mjs
-COPY tailwind.config.ts /app/tailwind.config.ts
 COPY eslint.config.mjs /app/eslint.config.mjs
 COPY next-env.d.ts /app/next-env.d.ts
 COPY src /app/src
+COPY scripts/check-ui.mjs /app/scripts/check-ui.mjs
 
-RUN npm run build
+RUN npm run check:ui && npm run build
 
 
 FROM nginx:1.27-alpine

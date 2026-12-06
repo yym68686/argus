@@ -1,0 +1,37 @@
+/* Native surfaces without a kit counterpart. Use GlassCard's CSS fallback
+   palette and frost rather than creating a second glass renderer. */
+@layer components {
+  .argus-data-table, [data-message-surface], .argus-multiline-editor {
+    min-width: 0;
+    border: 1px solid light-dark(rgb(0 0 0 / 10%), rgb(255 255 255 / 15%));
+    border-radius: 1.25rem;
+    background-color: light-dark(rgb(255 255 255 / 85%), rgb(40 40 40 / 78%));
+    background-image: linear-gradient(to bottom, light-dark(rgb(255 255 255 / 55%), rgb(255 255 255 / 6%)), transparent 3rem);
+    box-shadow: inset 0 1px 0 light-dark(rgb(255 255 255 / 90%), rgb(255 255 255 / 12%)), 0 4px 16px rgb(0 0 0 / 5%);
+    backdrop-filter: blur(3px) saturate(150%);
+  }
+
+  .argus-data-table { overflow: auto; max-width: 100%; }
+  .argus-data-table > table { min-width: 100%; }
+  .argus-data-table th { font-weight: 600; }
+  .argus-data-table thead { background-color: light-dark(rgb(0 0 0 / 3%), rgb(255 255 255 / 7%)); }
+  .argus-data-table tbody tr:hover { background: light-dark(rgb(59 130 246 / 5%), rgb(148 163 184 / 8%)); }
+
+  /* Long conversations may contain hundreds of bubbles; the shared finish
+     doesn't need a separate live or backdrop-filter layer per message. */
+  [data-message-surface] {
+    backdrop-filter: none;
+    overflow-wrap: anywhere;
+  }
+
+  [data-message-surface="user"] {
+    background-color: light-dark(#eaf2ff, #172a49);
+    border-color: light-dark(#c8dcfa, #395480);
+  }
+
+  .argus-multiline-editor { scroll-padding: 0.75rem; }
+  .argus-multiline-editor:focus-visible {
+    outline: 2px solid #3291ff;
+    outline-offset: 2px;
+  }
+}

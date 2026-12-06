@@ -2,14 +2,12 @@
 
 import * as React from "react";
 import { AtSign, Bot, KeyRound, RefreshCw, Send, Server, WalletCards } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
 import { Badge, EmptyState, Fact, InlineError, PanelCard, Skeleton, StatCard } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
-import { PanelReveal } from "@/components/transitions";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Button, Input } from "@/components/argus-ui/controls";
 import type { AdminAgentEntry, UsageEventEntry, UsageSummary } from "@/lib/admin";
 import { formatCompact, formatInt, formatRelative, formatUsd, formatWhen } from "@/lib/format";
 import { useGatewayWsUrlState } from "@/lib/gateway";
@@ -53,11 +51,6 @@ function activeKeyCount(keysState: SelfDeveloperKeysResponse | null): number {
   return keysState.keys.filter((key) => key.active !== false && !key.revokedAtMs).length;
 }
 
-function percentage(value: number | null | undefined, total: number | null | undefined): string {
-  if (!Number.isFinite(value) || !Number.isFinite(total) || Number(total) <= 0) return "0%";
-  return `${Math.round((Number(value) / Number(total)) * 100)}%`;
-}
-
 function tokenBreakdown(summary: UsageSummary | null | undefined): Array<{ label: string; value: number }> {
   return [
     { label: "Input", value: summary?.inputTokens ?? 0 },
@@ -70,7 +63,7 @@ function usageStatus(event: UsageEventEntry): { label: string; className: string
   if (event.error) {
     return {
       label: event.status || "error",
-      className: "border-destructive/36 bg-destructive/10 text-destructive",
+      className: "border-red-600/36 dark:border-red-400/36 bg-red-600/10 text-red-700 dark:text-red-300",
     };
   }
   return {
@@ -259,7 +252,7 @@ export default function DashboardPage() {
         {showSkeleton ? (
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             {Array.from({ length: 4 }).map((_, index) => (
-              <div key={index} className="argus-metric-card rounded-[20px] p-4">
+              <div key={index} className="min-w-0 rounded-2xl border border-black/10 bg-black/5 dark:border-white/10 dark:bg-white/5 rounded-[20px] p-4">
                 <Skeleton className="h-3 w-24 rounded-full" />
                 <Skeleton className="mt-3 h-8 w-28" />
               </div>
@@ -293,7 +286,7 @@ export default function DashboardPage() {
                   <Input
                     type="email"
                     value={emailDraft}
-                    onChange={(event) => setEmailDraft(event.target.value)}
+                    onValueChange={setEmailDraft}
                     placeholder="Bind an email"
                   />
                   <Button type="submit" disabled={emailBusy}>
@@ -319,17 +312,13 @@ export default function DashboardPage() {
               <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_220px]">
                 <div className="space-y-3">
                   {tokenBreakdown(totalSummary).map((item) => (
-                    <div key={item.label} className="border-l border-border/58 px-3 py-2">
+                    <div key={item.label} className="border-l border-black/10 dark:border-white/10 px-3 py-2">
                       <div className="flex items-center justify-between gap-3">
-                        <span className="argus-surface-label">{item.label}</span>
-                        <span className="font-mono text-[12.5px] text-foreground">{formatInt(item.value)}</span>
+                        <span className="block text-sm font-medium text-neutral-700 dark:text-neutral-300">{item.label}</span>
+                        <span className="font-mono text-[12.5px] text-neutral-900 dark:text-white">{formatInt(item.value)}</span>
                       </div>
-                      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-background/40">
-                        <div
-                          className="h-full rounded-full bg-primary/80"
-                          style={{ width: percentage(item.value, totalSummary?.totalTokens) }}
-                        />
-                      </div>
+                      <meter aria-label={`${item.label} token share`} min={0} max={Math.max(totalSummary?.totalTokens ?? 0, item.value, 1)}
+                        value={item.value} className="mt-2 h-2 w-full" />
                     </div>
                   ))}
                 </div>
@@ -346,11 +335,11 @@ export default function DashboardPage() {
               {agents.length ? (
                 <div className="grid gap-2">
                   {agents.slice(0, 6).map((agent) => (
-                    <div key={agent.agentId} className="border-l border-border/58 px-3 py-2.5">
+                    <div key={agent.agentId} className="border-l border-black/10 dark:border-white/10 px-3 py-2.5">
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                         <div className="min-w-0">
-                          <div className="truncate font-medium text-foreground">{agent.shortName || agent.agentId}</div>
-                          <div className="mt-1 truncate font-mono text-[12px] text-muted-foreground">{agent.agentId}</div>
+                          <div className="truncate font-medium text-neutral-900 dark:text-white">{agent.shortName || agent.agentId}</div>
+                          <div className="mt-1 truncate font-mono text-[12px] text-neutral-600 dark:text-neutral-400">{agent.agentId}</div>
                         </div>
                         <div className="flex shrink-0 flex-wrap gap-2">
                           {agent.agentId === agentsState?.currentAgentId ? <Badge tone="primary">current</Badge> : null}
@@ -371,13 +360,11 @@ export default function DashboardPage() {
             </PanelCard>
           </section>
         </div>
-
-        <PanelReveal open travel="12px">
           <PanelCard title="Recent calls">
             {recentEvents.length ? (
-              <div className="argus-table-shell">
+              <div className="argus-data-table">
                 <table className="w-full border-collapse text-sm">
-                  <thead className="argus-table-head text-left text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                  <thead className="bg-black/5 dark:bg-white/5 text-left text-[10px] uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">
                     <tr>
                       <th className="px-4 py-3">When</th>
                       <th className="px-4 py-3">Agent</th>
@@ -393,9 +380,9 @@ export default function DashboardPage() {
                       return (
                         <tr
                           key={[event.createdAtMs, event.responseId || "", event.sessionId || "", event.agentId || ""].join(":")}
-                          className="border-t border-border/60"
+                          className="border-t border-black/10 dark:border-white/10"
                         >
-                          <td className="px-4 py-3 text-muted-foreground">{formatWhen(event.createdAtMs)}</td>
+                          <td className="px-4 py-3 text-neutral-600 dark:text-neutral-400">{formatWhen(event.createdAtMs)}</td>
                           <td className="px-4 py-3 font-mono text-[12.5px]">{event.agentId || "—"}</td>
                           <td className="px-4 py-3">{event.channelName || event.channelId || "—"}</td>
                           <td className="px-4 py-3 font-mono text-[12.5px]">{event.model || event.requestedModel || "—"}</td>
@@ -415,7 +402,6 @@ export default function DashboardPage() {
               <EmptyState title="No usage" />
             )}
           </PanelCard>
-        </PanelReveal>
       </div>
     </ConsoleShell>
   );
@@ -436,13 +422,13 @@ function DashboardFact({
   value: string;
 }) {
   return (
-    <div className="flex min-w-0 items-start gap-3 border-l border-border/58 px-3 py-2">
-      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background/24 text-primary">
+    <div className="flex min-w-0 items-start gap-3 border-l border-black/10 dark:border-white/10 px-3 py-2">
+      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-black/10 dark:border-white/10 bg-white/24 dark:bg-neutral-900/24 text-blue-700 dark:text-blue-300">
         {icon}
       </span>
       <span className="min-w-0">
-        <span className="argus-surface-label block">{label}</span>
-        <span className="mt-1 block break-words text-sm font-medium leading-6 text-foreground">{value}</span>
+        <span className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 block">{label}</span>
+        <span className="mt-1 block break-words text-sm font-medium leading-6 text-neutral-900 dark:text-white">{value}</span>
       </span>
     </div>
   );

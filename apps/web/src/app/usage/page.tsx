@@ -1,13 +1,13 @@
 "use client";
 
 import React from "react";
-import { toast } from "sonner";
+import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
 import { Badge, EmptyState, Fact, InlineError, PanelCard, Skeleton, StatCard } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
-import { PanelReveal } from "@/components/transitions";
-import { Input } from "@/components/ui/input";
+import { Input, Select } from "@/components/argus-ui/controls";
+import { EntityOption } from "@/components/argus-ui/entity-option";
 import {
   type AdminOverviewResponse,
   type AdminUsageResponse,
@@ -151,30 +151,30 @@ function AdminUsagePage() {
           title={selectedUserLabel || "Global"}
           action={
             <div className="grid gap-2 md:grid-cols-[minmax(0,1.3fr)_110px_110px]">
-              <select
+              <Select
+                label="Account"
                 value={selectedUserId}
-                onChange={(event) => {
-                  setSelectedUserId(event.target.value);
+                options={[{ value: "", label: "All users" }, ...users.map((item) => ({
+                  value: String(item.userId), label: usageUserLabel(item),
+                }))]}
+                onValueChange={(value) => {
+                  setSelectedUserId(value);
                   setUsage(null);
                   setOverviewError(null);
                   setUsersError(null);
                   setUsageError(null);
                   setLoading(true);
                 }}
-                className="argus-select min-w-[12rem]"
-              >
-                <option value="">All users</option>
-                {users.map((currentUser) => (
-                  <option key={currentUser.userId} value={String(currentUser.userId)}>
-                    {usageUserLabel(currentUser)}
-                  </option>
-                ))}
-              </select>
-              <Input value={hours} onChange={(event) => setHours(event.target.value)} placeholder="hours" />
-              <Input value={limit} onChange={(event) => setLimit(event.target.value)} placeholder="limit" />
+              />
+              <label className="grid gap-2 text-sm font-medium">Hours
+                <Input size="lg" value={hours} onValueChange={setHours} inputMode="numeric" placeholder="Hours" />
+              </label>
+              <label className="grid gap-2 text-sm font-medium">Limit
+                <Input size="lg" value={limit} onValueChange={setLimit} inputMode="numeric" placeholder="Limit" />
+              </label>
             </div>
           }
-          className="argus-data-grid"
+
         >
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             <Fact label="Selected user" value={selectedUserLabel || "All users"} />
@@ -191,7 +191,7 @@ function AdminUsagePage() {
         ) : showUsageSkeleton ? (
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             {Array.from({ length: 4 }).map((_, index) => (
-              <div key={index} className="argus-metric-card rounded-[20px] p-4">
+              <div key={index} className="min-w-0 rounded-2xl border border-black/10 bg-black/5 dark:border-white/10 dark:bg-white/5 rounded-[20px] p-4">
                 <Skeleton className="h-3 w-24 rounded-full" />
                 <Skeleton className="mt-3 h-8 w-28" />
                 <Skeleton className="mt-3 h-3 w-full max-w-[14rem]" />
@@ -211,14 +211,14 @@ function AdminUsagePage() {
         )}
 
         {!usageUnavailable ? (
-          <PanelReveal key={selectedUserId || "global"} open travel="12px">
+          <div key={selectedUserId || "global"}>
           <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
             <section className="space-y-4">
               <PanelCard title="Top users">
                 {showUsersSkeleton ? (
                   <div className="space-y-3">
                     {Array.from({ length: 6 }).map((_, index) => (
-                      <div key={index} className="border-l border-border/58 px-3 py-2.5">
+                      <div key={index} className="border-l border-black/10 dark:border-white/10 px-3 py-2.5">
                         <Skeleton className="h-4 w-24 rounded-full" />
                         <Skeleton className="mt-3 h-3 w-40" />
                         <Skeleton className="mt-3 h-3 w-full" />
@@ -228,45 +228,27 @@ function AdminUsagePage() {
                 ) : usersUnavailable ? (
                   <InlineError message={usersError || "Gateway user roster is unavailable."} />
                 ) : users.length ? (
-                  <div className="space-y-2">
+                  <ul className="grid gap-2 sm:grid-cols-2 xl:grid-cols-1">
                     {users.slice(0, 8).map((currentUser) => (
-                      <button
-                        key={currentUser.userId}
-                        type="button"
-                        onClick={() => {
+                      <EntityOption key={currentUser.userId} title={usageUserLabel(currentUser)}
+                        detail={currentUser.currentChannel?.name || currentUser.currentChannelId || "gateway"}
+                        selected={String(currentUser.userId) === selectedUserId}
+                        onSelect={() => {
                           setSelectedUserId(String(currentUser.userId));
                           setUsage(null);
                           setOverviewError(null);
                           setUsersError(null);
                           setUsageError(null);
                           setLoading(true);
-                        }}
-                        className={cn(
-                          "w-full border-l border-border/58 px-3 py-2.5 text-left transition-colors",
-                          String(currentUser.userId) === selectedUserId
-                            ? "border-primary/70 bg-primary/10"
-                            : "hover:border-border hover:bg-background/24"
-                        )}
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="truncate font-medium text-foreground">{usageUserLabel(currentUser)}</div>
-                            <div className="mt-1 text-xs leading-5 text-muted-foreground">
-                              {currentUser.currentChannel?.name || currentUser.currentChannelId || "gateway"} · {currentUser.currentModel || "model pending"}
-                            </div>
-                          </div>
-                          <span className="rounded-md border border-border/70 px-2 py-1 text-[10px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
-                            {formatCompact(currentUser.usage24h.totalTokens)} tok
-                          </span>
-                        </div>
-                        <div className="mt-3 flex flex-wrap gap-2">
-                          <Badge tone="default">{currentUser.agentCount} agents</Badge>
-                          <Badge tone="default">{currentUser.channelCount} channels</Badge>
-                          <Badge tone="default">{formatRelative(currentUser.lastActiveMs)}</Badge>
-                        </div>
-                      </button>
+                        }}>
+                        <Badge tone="default">{formatCompact(currentUser.usage24h.totalTokens)} tok</Badge>
+                        <Badge tone="default">{currentUser.currentModel || "model pending"}</Badge>
+                        <Badge tone="default">{currentUser.agentCount} agents</Badge>
+                        <Badge tone="default">{currentUser.channelCount} channels</Badge>
+                        <Badge tone="default">{formatRelative(currentUser.lastActiveMs)}</Badge>
+                      </EntityOption>
                     ))}
-                  </div>
+                  </ul>
                 ) : (
                   <EmptyState title="No users" />
                 )}
@@ -275,7 +257,7 @@ function AdminUsagePage() {
 
             <section className="space-y-4">
               <PanelCard title="Recent calls" contentClassName="space-y-3">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
                   <Badge tone="default">{selectedUserLabel || "all users"}</Badge>
                   <Badge tone="default">{hours.trim() ? `${hours.trim()}h` : "all time"}</Badge>
                   <Badge tone="default">{formatInt(usage?.events.length)} rows</Badge>
@@ -285,7 +267,7 @@ function AdminUsagePage() {
                 {showUsageSkeleton ? (
                   <div className="space-y-3">
                     {Array.from({ length: 7 }).map((_, index) => (
-                      <div key={index} className="grid gap-3 border-t border-border/54 px-4 py-3 first:border-t-0 md:grid-cols-[1.15fr_0.7fr_0.95fr_0.95fr_0.95fr_0.7fr_0.7fr]">
+                      <div key={index} className="grid gap-3 border-t border-black/10 dark:border-white/10 px-4 py-3 first:border-t-0 md:grid-cols-[1.15fr_0.7fr_0.95fr_0.95fr_0.95fr_0.7fr_0.7fr]">
                         {Array.from({ length: 7 }).map((__, cellIndex) => (
                           <Skeleton key={cellIndex} className="h-4 w-full" />
                         ))}
@@ -293,9 +275,9 @@ function AdminUsagePage() {
                     ))}
                   </div>
                 ) : (
-                  <div className="argus-table-shell">
+                  <div className="argus-data-table">
                     <table className="w-full border-collapse text-sm">
-                      <thead className="argus-table-head text-left text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                      <thead className="bg-black/5 dark:bg-white/5 text-left text-[10px] uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">
                         <tr>
                           <th className="px-4 py-3">When</th>
                           <th className="px-4 py-3">User</th>
@@ -316,9 +298,9 @@ function AdminUsagePage() {
                               event.agentId || "",
                               event.channelId || "",
                             ].join(":")}
-                            className="border-t border-border/60"
+                            className="border-t border-black/10 dark:border-white/10"
                           >
-                            <td className="px-4 py-3 text-muted-foreground">{formatWhen(event.createdAtMs)}</td>
+                            <td className="px-4 py-3 text-neutral-600 dark:text-neutral-400">{formatWhen(event.createdAtMs)}</td>
                             <td className="px-4 py-3">{labelForUserId(event.ownerUserId)}</td>
                             <td className="px-4 py-3 font-mono text-[12.5px]">{event.agentId || "—"}</td>
                             <td className="px-4 py-3">{event.channelName || event.channelId || "—"}</td>
@@ -329,7 +311,7 @@ function AdminUsagePage() {
                                 className={cn(
                                   "inline-flex items-center rounded-md border px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]",
                                   event.error
-                                    ? "border-destructive/36 bg-destructive/10 text-destructive"
+                                    ? "border-red-600/36 dark:border-red-400/36 bg-red-600/10 text-red-700 dark:text-red-300"
                                     : "border-emerald-500/28 bg-emerald-500/10 text-emerald-400"
                                 )}
                               >
@@ -341,14 +323,14 @@ function AdminUsagePage() {
                       </tbody>
                     </table>
                     {!usage?.events.length ? (
-                      <div className="px-4 py-8 text-center text-sm text-muted-foreground">No usage</div>
+                      <div className="px-4 py-8 text-center text-sm text-neutral-600 dark:text-neutral-400">No usage</div>
                     ) : null}
                   </div>
                 )}
               </PanelCard>
             </section>
           </div>
-          </PanelReveal>
+          </div>
         ) : null}
       </div>
     </ConsoleShell>

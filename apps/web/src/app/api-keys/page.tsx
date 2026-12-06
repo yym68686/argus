@@ -2,15 +2,15 @@
 
 import * as React from "react";
 import { Check, Copy, KeyRound, Pencil, Plus, Trash2, X } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/components/argus-ui/notifications";
 
+import { FormDialog } from "@/components/argus-ui/form-dialog";
+import { EntityOption } from "@/components/argus-ui/entity-option";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { useAuth } from "@/components/admin-gate";
 import { Badge, EmptyState, Fact, InlineError, PanelCard } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
-import { PanelReveal, TextSwap } from "@/components/transitions";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Button, Input } from "@/components/argus-ui/controls";
 import type { AdminChannelEntry } from "@/lib/admin";
 import type { IssuedDeveloperApiKey } from "@/lib/auth";
 import { formatWhen } from "@/lib/format";
@@ -207,14 +207,14 @@ export default function ApiKeysPage() {
     }
   }, [developerKeyName, wsUrl]);
 
-  const revokeDeveloperKey = React.useCallback(async (keyId: string) => {
+  const revokeDeveloperKey = React.useCallback(async (keyId: string, trigger: HTMLElement) => {
     if (!wsUrl.trim()) return;
     const confirmed = await confirm({
       title: "Revoke Argus API key?",
       body: "Applications using this key will no longer be able to access the gateway.",
       confirmLabel: "Revoke key",
       tone: "destructive",
-    });
+    }, trigger);
     if (!confirmed) return;
     setSaving(true);
     setError(null);
@@ -372,7 +372,7 @@ export default function ApiKeysPage() {
       {error ? <InlineError message={error} /> : null}
 
       <div className="grid gap-4">
-        <PanelCard title={user.email || user.username || `User ${user.userId}`} className="argus-data-grid">
+        <PanelCard title={user.email || user.username || `User ${user.userId}`} >
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
             <Fact label="Default Provider" value={channelsState?.currentChannel?.name || "—"} />
             <Fact label="Providers" value={String(channels.length)} />
@@ -393,7 +393,7 @@ export default function ApiKeysPage() {
             }
           >
             <div className="grid gap-3">
-              <div className="rounded-[16px] border border-primary/28 bg-primary/10 px-4 py-3 text-sm text-foreground">
+              <div className="rounded-[16px] border border-blue-600/28 dark:border-blue-400/28 bg-blue-600/10 px-4 py-3 text-sm text-neutral-900 dark:text-white">
                 This token is shown once. Save it in your application config now.
               </div>
               <Fact label={revealedKey.name || "Argus API key"} value={revealedKey.token} mono />
@@ -412,7 +412,7 @@ export default function ApiKeysPage() {
                 id="developer-key-name"
                 name="developer-key-name"
                 value={developerKeyName}
-                onChange={(event) => setDeveloperKeyName(event.target.value)}
+                onValueChange={setDeveloperKeyName}
                 placeholder="default…"
                 autoComplete="off"
                 spellCheck={false}
@@ -428,10 +428,10 @@ export default function ApiKeysPage() {
           {developerKeys.length ? (
             <div className="space-y-2">
               {developerKeys.map((key) => (
-                <div key={key.keyId} className="flex flex-col gap-3 border-l border-border/58 px-3 py-2.5 md:flex-row md:items-center md:justify-between">
+                <div key={key.keyId} className="flex flex-col gap-3 border-l border-black/10 dark:border-white/10 px-3 py-2.5 md:flex-row md:items-center md:justify-between">
                   <div className="min-w-0">
-                    <div className="truncate font-medium text-foreground">{key.name}</div>
-                    <div className="mt-1 truncate text-xs text-muted-foreground">{key.keyId}</div>
+                    <div className="truncate font-medium text-neutral-900 dark:text-white">{key.name}</div>
+                    <div className="mt-1 truncate text-xs text-neutral-600 dark:text-neutral-400">{key.keyId}</div>
                     <div className="mt-2 flex flex-wrap gap-2">
                       <Badge tone={key.active ? "success" : "default"}>{key.active ? "active" : "revoked"}</Badge>
                       {key.tokenPreview ? <Badge tone="default">{key.tokenPreview}</Badge> : null}
@@ -441,7 +441,7 @@ export default function ApiKeysPage() {
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     {!key.active ? null : (
-                      <Button type="button" size="sm" variant="destructive" disabled={loading || saving} onClick={() => void revokeDeveloperKey(key.keyId)}>
+                      <Button type="button" size="sm" variant="destructive" disabled={loading || saving} onClick={(event) => void revokeDeveloperKey(key.keyId, event.currentTarget)}>
                         <Trash2 className="h-4 w-4" />
                         Revoke
                       </Button>
@@ -465,30 +465,33 @@ export default function ApiKeysPage() {
               variant={addingChannel ? "secondary" : "default"}
               disabled={loading || saving}
               aria-expanded={addingChannel}
-              aria-controls="new-provider-form"
-              onClick={() => setAddingChannel((open) => !open)}
+              aria-haspopup="dialog"
+              onClick={() => { setError(null); setAddingChannel(true); }}
             >
-              {addingChannel ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-              {addingChannel ? "Close Form" : "Add Provider"}
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Add Provider
             </Button>
           }
         >
-          <PanelReveal open={addingChannel} travel="10px">
+          <FormDialog title="Add provider" open={addingChannel} busy={saving} onOpenChange={(open) => {
+            setAddingChannel(open);
+            if (!open) resetNewChannelDraft();
+          }}>
             <form
               id="new-provider-form"
-              className="border-b border-border/60 bg-background/16 p-4 md:p-5"
+              className="grid min-w-0 gap-3"
               onSubmit={(event) => {
                 event.preventDefault();
                 void createChannel();
               }}
             >
-              <div className="grid gap-3 xl:grid-cols-[minmax(10rem,0.85fr)_minmax(16rem,1.15fr)_minmax(13rem,1fr)_auto] xl:items-end">
+              <div className="grid gap-3">
                 <LabeledInput
                   id="new-channel-name"
                   name="new-channel-name"
                   label="Provider"
                   value={newName}
-                  onChange={(event) => setNewName(event.target.value)}
+                  onValueChange={setNewName}
                   placeholder="0-0.pro…"
                   autoComplete="off"
                   spellCheck={false}
@@ -498,7 +501,7 @@ export default function ApiKeysPage() {
                   name="new-channel-base-url"
                   label="Base URL"
                   value={newBaseUrl}
-                  onChange={(event) => setNewBaseUrl(event.target.value)}
+                  onValueChange={setNewBaseUrl}
                   placeholder="https://api.openai.com/v1…"
                   type="url"
                   autoComplete="off"
@@ -509,13 +512,13 @@ export default function ApiKeysPage() {
                   name="new-channel-api-key"
                   label="Provider API key"
                   value={newApiKey}
-                  onChange={(event) => setNewApiKey(event.target.value)}
+                  onValueChange={setNewApiKey}
                   placeholder="sk-…"
                   type="password"
                   autoComplete="off"
                   spellCheck={false}
                 />
-                <div className="flex flex-wrap items-center gap-2 xl:justify-end">
+                <div className="flex flex-wrap items-center justify-end gap-2">
                   <Button type="submit" disabled={loading || saving}>
                     <Plus className="h-4 w-4" />
                     Add Provider
@@ -533,66 +536,47 @@ export default function ApiKeysPage() {
                   </Button>
                 </div>
               </div>
+              {error ? <InlineError message={error} /> : null}
             </form>
-          </PanelReveal>
+          </FormDialog>
 
           <div className="grid min-h-[32rem] xl:grid-cols-[minmax(16rem,19rem)_minmax(0,1fr)]">
-            <aside className="border-b border-border/60 bg-background/10 xl:border-b-0 xl:border-r" aria-label="LLM providers">
-              <div className="max-h-[28rem] overflow-y-auto">
-                {channels.length ? (
-                  channels.map((channel) => {
+            <aside className="border-b border-black/10 dark:border-white/10 bg-white/10 dark:bg-neutral-900/10 xl:border-b-0 xl:border-r" aria-label="LLM providers">
+              {channels.length ? (
+              <ul className="grid max-h-[32rem] gap-2 overflow-y-auto p-3">
+                  {channels.map((channel) => {
                     const active = selectedChannel?.channelId === channel.channelId;
                     const status = providerStatus(channel);
                     return (
-                      <button
-                        key={channel.channelId}
-                        type="button"
-                        aria-current={active ? "page" : undefined}
-                        onClick={() => focusChannel(channel)}
-                        className={cn(
-                          "group w-full border-b border-border/42 px-4 py-3.5 text-left transition last:border-b-0",
-                          "hover:bg-background/34 focus-visible:bg-primary/10 focus-visible:outline-none focus-visible:shadow-[inset_2px_0_0_0_oklch(var(--primary)/0.6)]",
-                          active ? "bg-primary/10 shadow-[inset_2px_0_0_0_oklch(var(--primary)/0.6)]" : null
-                        )}
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="truncate text-sm font-semibold text-foreground">{channel.name}</div>
-                            <div className="mt-1 truncate font-mono text-[11px] text-muted-foreground">{channel.channelId}</div>
-                          </div>
-                          <ChannelStatusDot channel={channel} />
-                        </div>
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      <EntityOption key={channel.channelId} title={channel.name} detail={channel.channelId}
+                        selected={active} onSelect={() => focusChannel(channel)}>
                           {channel.selected ? <Badge tone="primary">default</Badge> : null}
                           <Badge tone={status.tone}>
-                            <TextSwap value={status.label} />
+                            {status.label}
                           </Badge>
                           <Badge tone={channel.hasApiKey ? "success" : "default"}>
                             {channel.hasApiKey ? "key" : "no key"}
                           </Badge>
-                        </div>
-                      </button>
+                      </EntityOption>
                     );
-                  })
-                ) : (
-                  <div className="px-4 py-8 text-sm text-muted-foreground">No providers</div>
-                )}
-              </div>
+                  })}
+              </ul>
+              ) : <EmptyState title="No providers" />}
             </aside>
 
             <section className="min-w-0 p-5 md:p-6">
-              <PanelReveal key={selectedChannel?.channelId ?? "channel-none"} open travel="12px">
+              <div key={selectedChannel?.channelId ?? "channel-none"}>
                 {selectedChannel ? (
                   <div className="grid gap-6">
-                    <div className="flex flex-col gap-4 border-b border-border/60 pb-5 lg:flex-row lg:items-start lg:justify-between">
+                    <div className="flex flex-col gap-4 border-b border-black/10 dark:border-white/10 pb-5 lg:flex-row lg:items-start lg:justify-between">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="min-w-0 truncate text-[clamp(1.45rem,2vw,2rem)] font-semibold tracking-[-0.045em] text-foreground">
+                          <h2 className="min-w-0 truncate text-[clamp(1.45rem,2vw,2rem)] font-semibold tracking-tight text-neutral-900 dark:text-white">
                             {selectedChannel.name}
                           </h2>
                           <Badge tone="default">{channelKind(selectedChannel)}</Badge>
                         </div>
-                        <div className="mt-2 truncate font-mono text-xs text-muted-foreground">
+                        <div className="mt-2 truncate font-mono text-xs text-neutral-600 dark:text-neutral-400">
                           {selectedChannel.baseUrl || "No base URL"}
                         </div>
                       </div>
@@ -618,7 +602,7 @@ export default function ApiKeysPage() {
                             variant="ghost"
                             disabled={loading || saving}
                             onClick={() => void removeChannel()}
-                            className="text-destructive hover:border-destructive/48 hover:bg-destructive/10"
+                            className="text-red-700 dark:text-red-300 hover:border-red-600/48 dark:hover:border-red-400/48 hover:bg-red-600/10"
                           >
                             <Trash2 className="h-4 w-4" />
                             Delete Provider
@@ -631,7 +615,7 @@ export default function ApiKeysPage() {
                       <div className="grid content-start gap-5">
                         <div>
                           <SectionHeading title="Status" />
-                          <dl className="mt-3 divide-y divide-border/54 border-y border-border/54">
+                          <dl className="mt-3 divide-y divide-border/54 border-y border-black/10 dark:border-white/10">
                             <DetailRow label="State" value={selectedChannel.ready ? "ready" : selectedChannel.reason || "pending"} />
                             <DetailRow label="Provider ID" value={selectedChannel.channelId} mono />
                             <DetailRow label="Type" value={channelKind(selectedChannel)} />
@@ -653,7 +637,7 @@ export default function ApiKeysPage() {
                                 id="selected-channel-name"
                                 name="selected-channel-name"
                                 value={nameDraft}
-                                onChange={(event) => setNameDraft(event.target.value)}
+                                onValueChange={setNameDraft}
                                 placeholder="Provider name…"
                                 autoComplete="off"
                                 spellCheck={false}
@@ -672,7 +656,7 @@ export default function ApiKeysPage() {
                       </div>
 
                       <form
-                        className="grid content-start gap-4 border-t border-border/54 pt-5 2xl:border-l 2xl:border-t-0 2xl:pl-6 2xl:pt-0"
+                        className="grid content-start gap-4 border-t border-black/10 dark:border-white/10 pt-5 2xl:border-l 2xl:border-t-0 2xl:pl-6 2xl:pt-0"
                         onSubmit={(event) => {
                           event.preventDefault();
                           void saveKey();
@@ -681,7 +665,7 @@ export default function ApiKeysPage() {
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                           <div>
                             <SectionHeading title="Provider API key" />
-                            <div className="mt-1 text-sm text-muted-foreground">
+                            <div className="mt-1 text-sm text-neutral-600 dark:text-neutral-400">
                               Stored: {selectedChannel.apiKeyMasked || (selectedChannel.hasApiKey ? "set" : "none")}
                             </div>
                           </div>
@@ -694,7 +678,7 @@ export default function ApiKeysPage() {
 
                         {selectedChannel.canSetKey ? (
                           <div className="grid gap-2">
-                            <label htmlFor="selected-channel-api-key" className="text-xs font-medium text-muted-foreground">
+                            <label htmlFor="selected-channel-api-key" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
                               New API key
                             </label>
                             <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
@@ -702,7 +686,7 @@ export default function ApiKeysPage() {
                                 id="selected-channel-api-key"
                                 name="selected-channel-api-key"
                                 value={keyDraft}
-                                onChange={(event) => setKeyDraft(event.target.value)}
+                                onValueChange={setKeyDraft}
                                 placeholder={selectedChannel.hasApiKey ? "Paste replacement key…" : "Paste API key…"}
                                 type="password"
                                 autoComplete="off"
@@ -715,7 +699,7 @@ export default function ApiKeysPage() {
                             </div>
                           </div>
                         ) : (
-                          <div className="text-sm leading-6 text-muted-foreground">
+                          <div className="text-sm leading-6 text-neutral-600 dark:text-neutral-400">
                             This provider is managed by the gateway.
                           </div>
                         )}
@@ -723,9 +707,9 @@ export default function ApiKeysPage() {
                     </div>
                   </div>
                 ) : (
-                  <div className="py-8 text-sm text-muted-foreground">No provider selected</div>
+                  <div className="py-8 text-sm text-neutral-600 dark:text-neutral-400">No provider selected</div>
                 )}
-              </PanelReveal>
+              </div>
             </section>
           </div>
         </PanelCard>
@@ -735,14 +719,14 @@ export default function ApiKeysPage() {
 }
 
 function SectionHeading({ title }: { title: string }) {
-  return <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">{title}</h3>;
+  return <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-neutral-600 dark:text-neutral-400">{title}</h3>;
 }
 
 function DetailRow({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
   return (
     <div className="grid gap-2 py-3 sm:grid-cols-[7rem_minmax(0,1fr)]">
-      <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
-      <dd className={cn("min-w-0 break-words text-sm font-medium leading-6 text-foreground", mono ? "font-mono text-[12.5px]" : null)}>
+      <dt className="text-xs font-medium text-neutral-600 dark:text-neutral-400">{label}</dt>
+      <dd className={cn("min-w-0 break-words text-sm font-medium leading-6 text-neutral-900 dark:text-white", mono ? "font-mono text-[12.5px]" : null)}>
         {value}
       </dd>
     </div>
@@ -757,7 +741,7 @@ function LabeledInput({
 }: React.ComponentProps<typeof Input> & { id: string; label: string }) {
   return (
     <div className={cn("grid gap-1.5", className)}>
-      <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
+      <label htmlFor={id} className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
         {label}
       </label>
       <Input id={id} {...props} />
@@ -767,5 +751,5 @@ function LabeledInput({
 
 function ChannelStatusDot({ channel }: { channel: AdminChannelEntry }) {
   const state = channel.ready ? "ok" : channel.hasApiKey ? "warn" : "idle";
-  return <span aria-hidden className="argus-status-dot mt-1" data-state={state} />;
+  return <span aria-hidden className="inline-block size-1.5 rounded-full bg-neutral-400 data-[state=ok]:bg-green-600 dark:data-[state=ok]:bg-green-400 data-[state=warn]:bg-amber-500 mt-1" data-state={state} />;
 }

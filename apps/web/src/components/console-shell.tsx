@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { PlugZap } from "lucide-react";
 
 import { ConsoleSidebarAccount } from "@/components/console-sidebar-account";
-import { ConsoleNav } from "@/components/console-nav";
+import { ConsoleNav, MobileConsoleNav } from "@/components/console-nav";
+import { Brand } from "@/components/argus-ui/brand";
+import { ThemeButton } from "@/components/argus-ui/theme-button";
 import { cn } from "@/lib/utils";
 
 interface ConsoleFrameProps {
@@ -21,32 +22,41 @@ interface ConsoleShellProps {
   children: ReactNode;
 }
 
-export function ConsoleFrame({
-  header,
-  contextRail,
-  children,
-  bodyClassName,
-  pageClassName,
-}: ConsoleFrameProps) {
+const pageCopy: Record<string, [string, string]> = {
+  Dashboard: ["Overview", "Review account status, capacity, and recent gateway activity."],
+  "API Keys": ["Credentials", "Manage Argus API keys and configure model providers."],
+  Sessions: ["Runtime sessions", "Review sessions and manage runtime access."],
+  "All Sessions": ["Administration", "Review sessions and their owners across the gateway."],
+  Devices: ["Device access", "Connect a device to Argus and check its status."],
+  Agents: ["Agent configuration", "Manage your agents, their default models, and connection details."],
+  Usage: ["Administration", "Explore token usage and recent calls across accounts."],
+  Users: ["Administration", "Inspect users and manage their agents, channels, and limits."],
+  Settings: ["Administration", "Configure gateway integrations and check service readiness."],
+  Nodes: ["Administration", "Inspect connected nodes and their current status."],
+};
+
+export function ConsoleFrame({ header, contextRail, children, bodyClassName, pageClassName }: ConsoleFrameProps) {
   return (
-    <div className="min-h-dvh">
-      <div className="min-h-dvh xl:grid xl:grid-cols-[216px_minmax(0,1fr)]">
-        <ConsoleSidebar />
-
-        <div className={cn("min-w-0 flex flex-col", contextRail ? "xl:grid xl:min-h-dvh xl:grid-cols-[304px_minmax(0,1fr)]" : "xl:min-h-dvh")}>
-          {contextRail ? (
-            <aside className="argus-subrail-surface min-h-[18rem] border-b border-border/68 xl:min-h-dvh xl:border-b-0 xl:border-r">
-              {contextRail}
-            </aside>
-          ) : null}
-
-          <section
-            id="argus-main"
-            className={cn("argus-page-surface min-w-0 flex min-h-dvh flex-col", pageClassName)}
-          >
-            {header ? <header className="border-b border-border/68 px-4 py-3 md:px-5 md:py-4">{header}</header> : null}
-            <div className={cn("min-h-0 flex-1", bodyClassName ?? "p-4 md:p-5")}>{children}</div>
-          </section>
+    <div className="grid min-h-dvh lg:h-dvh lg:grid-cols-[232px_minmax(0,1fr)]">
+      <aside className="min-h-0 flex-col overflow-hidden border-r border-black/10 bg-black/5 dark:border-white/10 dark:bg-white/5 hidden lg:flex">
+        <Link href="/dashboard" prefetch={false} className="inline-flex items-center p-4"><Brand /></Link>
+        <ConsoleNav />
+        <ConsoleSidebarAccount />
+      </aside>
+      <div className="min-h-0 min-w-0">
+        <div className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-black/10 bg-white px-3 dark:border-white/10 dark:bg-neutral-900 lg:hidden">
+          <Link href="/dashboard" prefetch={false} className="inline-flex items-center p-4"><Brand /></Link>
+          <div className="flex items-center gap-2">
+            <ThemeButton />
+            <MobileConsoleNav />
+          </div>
+        </div>
+        <div className={cn("grid min-h-0 min-w-0 lg:h-full", contextRail && "xl:grid-cols-[280px_minmax(0,1fr)]")}>
+          {contextRail ? <aside className="min-h-0 min-w-0 overflow-hidden border-b border-black/10 bg-black/5 dark:border-white/10 dark:bg-white/5 xl:border-r xl:border-b-0" aria-label="Workbench history">{contextRail}</aside> : null}
+          <main id="argus-main" tabIndex={-1} className={cn("grid min-h-0 grid-rows-[auto_minmax(0,1fr)] min-w-0", pageClassName)}>
+            {header ? <header className="border-b border-black/10 dark:border-white/10">{header}</header> : null}
+            <div className={cn("min-h-0 min-w-0", bodyClassName ?? "min-h-0 w-full min-w-0 overflow-auto p-3 sm:p-4")}>{children}</div>
+          </main>
         </div>
       </div>
     </div>
@@ -54,43 +64,21 @@ export function ConsoleFrame({
 }
 
 export function ConsoleShell({ title, subtitle, actions, children }: ConsoleShellProps) {
-  void subtitle;
-
+  const [category, copy] = pageCopy[title] ?? ["Control plane", ""];
   return (
     <ConsoleFrame
       header={
-        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-          <h1 className="min-w-0 text-[clamp(1.85rem,2.9vw,3rem)] font-semibold tracking-[-0.05em] text-foreground">{title}</h1>
-          {actions ? <div className="w-full xl:w-auto xl:max-w-[48rem]">{actions}</div> : null}
+        <div className="flex flex-wrap items-end justify-between gap-3 p-4">
+          <div className="min-w-0">
+            <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">{category}</p>
+            <h1 className="text-2xl font-semibold">{title}</h1>
+            {subtitle || copy ? <p className="mt-1 max-w-prose text-sm text-neutral-600 dark:text-neutral-400">{subtitle || copy}</p> : null}
+          </div>
+          {actions ? <div className="min-w-0 max-w-full">{actions}</div> : null}
         </div>
       }
     >
       {children}
     </ConsoleFrame>
-  );
-}
-
-function ConsoleSidebar() {
-  return (
-    <aside className="argus-sidebar-surface border-b border-border/68 xl:sticky xl:top-0 xl:h-dvh xl:border-b-0 xl:border-r">
-      <div className="flex flex-col xl:h-full">
-        <div className="px-4 py-5">
-          <Link href="/dashboard" className="flex items-center gap-3">
-            <span className="argus-shell-glyph flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] border border-border/72">
-              <PlugZap className="h-[18px] w-[18px] text-primary" />
-            </span>
-            <span className="text-sm font-semibold uppercase tracking-[0.22em] text-foreground">Argus</span>
-          </Link>
-        </div>
-
-        <div className="px-3 pb-5">
-          <ConsoleNav />
-        </div>
-
-        <div className="xl:mt-auto">
-          <ConsoleSidebarAccount />
-        </div>
-      </div>
-    </aside>
   );
 }

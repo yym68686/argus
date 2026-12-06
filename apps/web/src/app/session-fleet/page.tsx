@@ -2,13 +2,13 @@
 
 import * as React from "react";
 import { RefreshCw, Trash2 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/components/argus-ui/notifications";
 
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { useAuth } from "@/components/admin-gate";
 import { Badge, EmptyState, InlineError, PanelCard, Skeleton, StatCard } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/argus-ui/controls";
 import { type AdminSessionRow, type AdminUserSummary, deleteAdminSession, fetchAdminSessions, fetchAdminUsers } from "@/lib/admin";
 import { formatInt } from "@/lib/format";
 import { useGatewayWsUrlState } from "@/lib/gateway";
@@ -162,7 +162,7 @@ export default function SessionFleetPage() {
 
   return (
     <ConsoleShell
-      title="Sessions"
+      title="All Sessions"
       actions={
         <Button type="button" variant="secondary" onClick={() => void refresh({ notify: true })} disabled={loading}>
           <RefreshCw className="h-4 w-4" />
@@ -182,7 +182,7 @@ export default function SessionFleetPage() {
         </div>
 
         <PanelCard title="All sessions" contentClassName="space-y-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
             <Badge tone="default">{formatInt(sessions.length)} total</Badge>
             <Badge tone="default">{formatInt(runningCount)} running</Badge>
           </div>
@@ -192,7 +192,7 @@ export default function SessionFleetPage() {
               {Array.from({ length: 6 }).map((_, index) => (
                 <div
                   key={index}
-                  className="grid gap-3 border-t border-border/54 px-4 py-3 first:border-t-0 md:grid-cols-[1.5fr_0.7fr_1fr_1fr_0.8fr_0.7fr]"
+                  className="grid gap-3 border-t border-black/10 dark:border-white/10 px-4 py-3 first:border-t-0 md:grid-cols-[1.5fr_0.7fr_1fr_1fr_0.8fr_0.7fr]"
                 >
                   {Array.from({ length: 6 }).map((__, cellIndex) => (
                     <Skeleton key={cellIndex} className="h-4 w-full" />
@@ -201,9 +201,9 @@ export default function SessionFleetPage() {
               ))}
             </div>
           ) : sessions.length ? (
-            <div className="argus-table-shell">
+            <div className="argus-data-table">
               <table className="w-full border-collapse text-sm">
-                <thead className="argus-table-head text-left text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                <thead className="bg-black/5 dark:bg-white/5 text-left text-[10px] uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">
                   <tr>
                     <th className="px-4 py-3">Session</th>
                     <th className="px-4 py-3">Owner</th>
@@ -219,12 +219,12 @@ export default function SessionFleetPage() {
                     const label = sessionDisplayName(session);
                     const deleting = deletingId === sessionId;
                     return (
-                      <tr key={sessionId || `${label}:${session.containerId || ""}`} className="border-t border-border/60">
+                      <tr key={sessionId || `${label}:${session.containerId || ""}`} className="border-t border-black/10 dark:border-white/10">
                         <td className="px-4 py-3">
                           <div className="min-w-0">
-                            <div className="truncate font-medium text-foreground">{label}</div>
+                            <div className="truncate font-medium text-neutral-900 dark:text-white">{label}</div>
                             {sessionId && label !== sessionId ? (
-                              <div className="mt-1 truncate font-mono text-[12.5px] text-muted-foreground">
+                              <div className="mt-1 truncate font-mono text-[12.5px] text-neutral-600 dark:text-neutral-400">
                                 {sessionId}
                               </div>
                             ) : null}

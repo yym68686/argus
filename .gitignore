@@ -21,6 +21,9 @@ venv/
 # Web frontend (Next.js)
 **/node_modules/
 **/.next/
+**/tsconfig.tsbuildinfo
+apps/web/test-results/
+apps/web/playwright-report/
 **/out/
 **/.turbo/
 **/.swc/

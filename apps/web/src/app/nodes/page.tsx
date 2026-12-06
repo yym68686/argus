@@ -4,11 +4,12 @@ import * as React from "react";
 
 import { Badge, EmptyState, Fact, InlineError, PanelCard } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
+import { Button, Input, Select } from "@/components/argus-ui/controls";
+import { EntityOption } from "@/components/argus-ui/entity-option";
+import { Checkbox } from "@/components/liquid-glass/controls/Checkbox";
+import { toast } from "@/components/argus-ui/notifications";
+import { Textarea } from "@/components/argus-ui/multiline";
 import { gatewayFetchJson, useGatewayWsUrlState } from "@/lib/gateway";
-import { cn } from "@/lib/utils";
 
 type NodeInfo = {
   nodeId: string;
@@ -186,33 +187,15 @@ export default function NodesPage() {
           >
             {inventoryError ? <InlineError message={inventoryError} /> : null}
             {inventoryError && !nodes.length ? null : nodes.length ? (
-              <div className="space-y-2">
+              <ul className="grid gap-2">
                 {nodes.map((node) => (
-                  <button
-                    key={node.nodeId}
-                    type="button"
-                    className={cn(
-                      "flex w-full items-start justify-between gap-3 border-l border-border/58 px-3 py-2.5 text-left transition-colors",
-                      nodePick === node.nodeId ? "border-primary/70 bg-primary/10" : "hover:border-border hover:bg-background/24",
-                    )}
-                    onClick={() => setNodePick(node.nodeId)}
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-foreground">
-                        {node.displayName || node.nodeId}
-                      </div>
-                      <div className="mt-1 truncate text-xs leading-5 text-muted-foreground">
-                        {node.nodeId}
-                        {node.platform ? ` · ${node.platform}` : ""}
-                        {node.version ? ` · v${node.version}` : ""}
-                      </div>
-                    </div>
-                    <div className="shrink-0 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                      {(node.commands || []).length} cmds
-                    </div>
-                  </button>
+                  <EntityOption key={node.nodeId} title={node.displayName || node.nodeId} detail={node.nodeId}
+                    selected={nodePick === node.nodeId} onSelect={() => setNodePick(node.nodeId)}>
+                    <Badge tone="default">{node.platform || "Unknown platform"}</Badge>
+                    <Badge tone="default">{(node.commands || []).length} commands</Badge>
+                  </EntityOption>
                 ))}
-              </div>
+              </ul>
             ) : (
               <EmptyState title="No nodes" body="Start node-host on a machine and it will appear here once the gateway sees it." />
             )}
@@ -249,49 +232,35 @@ export default function NodesPage() {
             >
               <div className="grid gap-4">
                 <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_120px]">
+                  <Select
+                    label="Node"
+                    value={nodePick}
+                    onValueChange={setNodePick}
+                    disabled={!nodes.length}
+                    placeholder="Select a node"
+                    options={nodes.map((node) => ({ value: node.nodeId, label: node.displayName || node.nodeId }))}
+                  />
                   <div className="grid gap-2">
-                    <label className="argus-surface-label">Node</label>
-                    <select
-                      className="argus-select"
-                      value={nodePick}
-                      onChange={(event) => setNodePick(event.target.value)}
-                      disabled={!nodes.length}
-                    >
-                      {nodes.map((node) => (
-                        <option key={node.nodeId} value={node.nodeId}>
-                          {node.displayName || node.nodeId}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="grid gap-2">
-                    <label className="argus-surface-label">Timeout (ms)</label>
-                    <Input value={timeoutMs} onChange={(event) => setTimeoutMs(event.target.value)} />
+                    <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-timeout">Timeout (ms)</label>
+                    <Input id="node-timeout" size="lg" value={timeoutMs} onValueChange={setTimeoutMs} />
                   </div>
                 </div>
 
                 <div className="grid gap-2">
-                  <label className="argus-surface-label">Command</label>
-                  <Input value={command} onChange={(event) => setCommand(event.target.value)} />
+                  <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-command">Command</label>
+                  <Input id="node-command" value={command} onValueChange={setCommand} />
                   {selected?.commands?.length ? (
                     <div className="flex flex-wrap gap-2">
                       {selected.commands.slice(0, 12).map((item) => (
-                        <button
-                          key={item}
-                          type="button"
-                          className="rounded-md border border-border/70 bg-background/28 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground hover:border-primary/28 hover:text-foreground"
-                          onClick={() => setCommand(item)}
-                        >
-                          {item}
-                        </button>
+                        <Button key={item} variant="secondary" onClick={() => setCommand(item)}>{item}</Button>
                       ))}
                     </div>
                   ) : null}
                 </div>
 
                 <div className="grid gap-2">
-                  <label className="argus-surface-label">Params (JSON)</label>
-                  <Textarea value={paramsText} onChange={(event) => setParamsText(event.target.value)} className="min-h-[16rem]" />
+                  <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-params">Params (JSON)</label>
+                  <Textarea id="node-params" value={paramsText} onChange={(event) => setParamsText(event.target.value)} className="min-h-[16rem]" />
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -325,7 +294,11 @@ export default function NodesPage() {
 
             <PanelCard eyebrow="Result" title="Latest response" subtitle="Raw invoke output from the node proxy." contentClassName="space-y-3">
               {invokeError ? <InlineError message={invokeError} /> : null}
-              <Textarea value={invokeOut} readOnly className="min-h-[28rem] font-mono text-xs" />
+              <pre data-glass-skip="" tabIndex={0} aria-label="Latest response"
+                className="rounded-2xl border border-black/10 bg-black/5 p-3 font-mono outline-offset-2 dark:border-white/10 dark:bg-white/5 min-h-32 max-h-[28rem] overflow-auto whitespace-pre text-xs">{invokeOut || "No response yet."}</pre>
+              {invokeOut ? <Button variant="secondary" onClick={() => void navigator.clipboard.writeText(invokeOut).then(
+                () => toast.success("Response copied"), () => toast.error("Copy failed"),
+              )}>Copy response</Button> : null}
             </PanelCard>
           </div>
 
@@ -337,12 +310,12 @@ export default function NodesPage() {
             <div className="grid gap-4">
               <div className="grid gap-3 md:grid-cols-2">
                 <div className="grid gap-2">
-                  <label className="argus-surface-label">Job ID</label>
-                  <Input value={jobId} onChange={(event) => setJobId(event.target.value)} />
+                  <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-job">Job ID</label>
+                  <Input id="node-job" value={jobId} onValueChange={setJobId} />
                 </div>
                 <div className="grid gap-2">
-                  <label className="argus-surface-label">Logs tail bytes</label>
-                  <Input value={tailBytes} onChange={(event) => setTailBytes(event.target.value)} />
+                  <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-logs">Logs tail bytes</label>
+                  <Input id="node-logs" value={tailBytes} onValueChange={setTailBytes} />
                 </div>
               </div>
 
@@ -374,8 +347,8 @@ export default function NodesPage() {
 
               <div className="grid gap-4 xl:grid-cols-2">
                 <div className="grid gap-2">
-                  <label className="argus-surface-label">Write data</label>
-                  <Textarea value={writeData} onChange={(event) => setWriteData(event.target.value)} className="min-h-[7rem]" />
+                  <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-write">Write data</label>
+                  <Textarea id="node-write" value={writeData} onChange={(event) => setWriteData(event.target.value)} className="min-h-[7rem]" />
                   <div>
                     <Button
                       type="button"
@@ -389,16 +362,9 @@ export default function NodesPage() {
                 </div>
 
                 <div className="grid gap-2">
-                  <label className="argus-surface-label">Paste text</label>
-                  <Textarea value={pasteText} onChange={(event) => setPasteText(event.target.value)} className="min-h-[7rem]" />
-                  <label className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={pasteBracketed}
-                      onChange={(event) => setPasteBracketed(event.target.checked)}
-                    />
-                    Use bracketed paste markers
-                  </label>
+                  <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-paste">Paste text</label>
+                  <Textarea id="node-paste" value={pasteText} onChange={(event) => setPasteText(event.target.value)} className="min-h-[7rem]" />
+                  <Checkbox label="Use bracketed paste markers" checked={pasteBracketed} onChange={setPasteBracketed} />
                   <div>
                     <Button
                       type="button"
@@ -414,12 +380,12 @@ export default function NodesPage() {
 
               <div className="grid gap-3 md:grid-cols-2">
                 <div className="grid gap-2">
-                  <label className="argus-surface-label">Send keys (comma separated)</label>
-                  <Input value={sendKeys} onChange={(event) => setSendKeys(event.target.value)} />
+                  <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-send">Send keys (comma separated)</label>
+                  <Input id="node-send" value={sendKeys} onValueChange={setSendKeys} />
                 </div>
                 <div className="grid gap-2">
-                  <label className="argus-surface-label">Literal text</label>
-                  <Input value={sendLiteral} onChange={(event) => setSendLiteral(event.target.value)} />
+                  <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-literal">Literal text</label>
+                  <Input id="node-literal" value={sendLiteral} onValueChange={setSendLiteral} />
                 </div>
               </div>
 

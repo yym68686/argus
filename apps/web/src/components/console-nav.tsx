@@ -1,109 +1,89 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { type LucideIcon, Gauge, KeyRound, Laptop, LayoutDashboard, Server, Settings2, Users2 } from "lucide-react";
+import {
+  Activity, Bot, Gauge, KeyRound, Laptop, LayoutDashboard, Menu,
+  Server, Settings2, Terminal, Users2, type LucideIcon,
+} from "lucide-react";
 
 import { useAuth } from "@/components/admin-gate";
-import { cn } from "@/lib/utils";
+import { Button } from "@/components/argus-ui/controls";
+import {
+  GlassDialog, GlassDialogClose, GlassDialogContent, GlassDialogTitle, GlassDialogTrigger,
+} from "@/components/liquid-glass/glass-dialog";
+import { ConsoleSidebarAccount } from "@/components/console-sidebar-account";
 
-type NavItem = {
-  href: string;
-  label: string;
-  icon: LucideIcon;
-  adminOnly: boolean;
-};
-
-type NavSection = {
-  id: string;
-  label: string;
-  adminOnly?: boolean;
-  items: NavItem[];
-};
-
-const NAV_ITEMS: NavItem[] = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, adminOnly: false },
-  { href: "/api-keys", label: "API Keys", icon: KeyRound, adminOnly: false },
-  { href: "/my-sessions", label: "Sessions", icon: Server, adminOnly: false },
-  { href: "/devices", label: "Devices", icon: Laptop, adminOnly: false },
-  { href: "/usage", label: "Usage", icon: Gauge, adminOnly: true },
-  { href: "/session-fleet", label: "All Sessions", icon: Server, adminOnly: true },
-  { href: "/users", label: "Users", icon: Users2, adminOnly: true },
-  { href: "/settings", label: "Settings", icon: Settings2, adminOnly: true },
+type NavItem = { href: string; label: string; icon: LucideIcon };
+const workspace: NavItem[] = [
+  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/agents", label: "Agents", icon: Bot },
+  { href: "/my-sessions", label: "My sessions", icon: Server },
+  { href: "/devices", label: "Devices", icon: Laptop },
+  { href: "/api-keys", label: "API keys", icon: KeyRound },
+];
+const administration: NavItem[] = [
+  { href: "/workbench", label: "Workbench", icon: Terminal },
+  { href: "/usage", label: "Usage", icon: Gauge },
+  { href: "/session-fleet", label: "All sessions", icon: Server },
+  { href: "/users", label: "Users", icon: Users2 },
+  { href: "/nodes", label: "Nodes", icon: Activity },
+  { href: "/settings", label: "Settings", icon: Settings2 },
 ];
 
-const NAV_SECTIONS: NavSection[] = [
-  {
-    id: "user",
-    label: "User Pages",
-    items: NAV_ITEMS.filter((item) => !item.adminOnly),
-  },
-  {
-    id: "admin",
-    label: "Admin Pages",
-    adminOnly: true,
-    items: NAV_ITEMS.filter((item) => item.adminOnly),
-  },
-];
-
-export function ConsoleNav({ compact = false }: { compact?: boolean }) {
-  void compact;
-  const pathname = usePathname() || "/";
+export function ConsoleNav({ onNavigate }: { onNavigate?: () => void }) {
+  const pathname = usePathname();
   const { user } = useAuth();
-  const isAdmin = Boolean(user?.isAdmin);
-  const sections = NAV_SECTIONS.filter((section) => !section.adminOnly || isAdmin);
+  const groups = user?.isAdmin
+    ? [{ label: "Workspace", items: workspace }, { label: "Administration", items: administration }]
+    : [{ label: "Workspace", items: workspace }];
 
   return (
-    <nav className="flex flex-col gap-5">
-      {sections.map((section) => {
-        return (
-          <div
-            key={section.id}
-            className={cn(
-              section.adminOnly ? "border-t border-border/60 pt-4" : null,
-            )}
-          >
-            <div
-              className={cn(
-                "px-3 text-[11px] font-semibold uppercase tracking-[0.16em]",
-                section.adminOnly ? "text-amber-700 dark:text-amber-200" : "text-muted-foreground",
-              )}
-            >
-              {section.label}
-            </div>
-
-            <div className="mt-2 flex flex-col gap-1">
-              {section.items.map((item) => {
-                const Icon = item.icon;
-                const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
-
-                return (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    aria-current={active ? "page" : undefined}
-                    className={cn(
-                      "group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors",
-                      active
-                        ? "bg-primary/10 text-foreground"
-                        : "text-muted-foreground hover:bg-background/30 hover:text-foreground",
-                    )}
-                  >
-                    {active ? <span className="absolute inset-y-2 left-0 w-px rounded-full bg-primary" /> : null}
-                    <Icon
-                      className={cn(
-                        "h-4 w-4 shrink-0",
-                        active ? "text-primary" : "text-muted-foreground group-hover:text-foreground",
-                      )}
-                    />
-                    <span className="truncate font-medium text-foreground">{item.label}</span>
-                  </Link>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })}
+    <nav className="min-h-0 flex-1 space-y-4 overflow-auto p-3" aria-label="Console">
+      {groups.map(({ label, items }) => (
+        <div key={label} className="grid gap-2 [&>p]:text-xs [&>ul]:grid [&>ul]:gap-2">
+          <p>{label}</p>
+          <ul>
+            {items.map(({ href, label, icon: Icon }) => {
+              const active = pathname === href;
+              return (
+                <li key={href}>
+                  <Button asChild variant={active ? "secondary" : "ghost"} className="w-full justify-start! px-3!">
+                    <Link href={href} prefetch={false} aria-current={active ? "page" : undefined} onClick={onNavigate}>
+                      <Icon aria-hidden="true" />
+                      {label}
+                    </Link>
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
     </nav>
+  );
+}
+
+export function MobileConsoleNav() {
+  const [open, setOpen] = useState(false);
+  return (
+    <GlassDialog open={open} onOpenChange={setOpen}>
+      <GlassDialogTrigger asChild>
+        <Button variant="secondary" className="w-10 px-0!" aria-label="Open navigation">
+          <Menu aria-hidden="true" />
+        </Button>
+      </GlassDialogTrigger>
+      <GlassDialogContent className="max-h-[calc(100dvh-2rem)]">
+        <div className="flex items-center justify-between gap-3">
+          <GlassDialogTitle>Navigation</GlassDialogTitle>
+          <GlassDialogClose>Close</GlassDialogClose>
+        </div>
+        <div className="min-h-0 overflow-y-auto">
+          <ConsoleNav onNavigate={() => setOpen(false)} />
+          <ConsoleSidebarAccount showTheme={false} />
+        </div>
+      </GlassDialogContent>
+    </GlassDialog>
   );
 }

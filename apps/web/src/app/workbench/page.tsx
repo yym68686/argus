@@ -1,34 +1,20 @@
 "use client";
 
 import React from "react";
-import {
-  ArrowUp,
-  Archive,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Link as LinkIcon,
-  MoreHorizontal,
-  Paperclip,
-  PlugZap,
-  RefreshCw,
-  Search,
-  SquarePen,
-  Trash2,
-  XCircle
-} from "lucide-react";
+import { CheckCircle2, RefreshCw, SquarePen, XCircle } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { toast } from "sonner";
+import { toast } from "@/components/argus-ui/notifications";
 
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { useAuth } from "@/components/admin-gate";
 import { ConsoleFrame } from "@/components/console-shell";
 import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { AnimatedDropdown, AnimatedNumber, PageSideBySide, PanelReveal, TextSwap } from "@/components/transitions";
+import { Button, Input, Select } from "@/components/argus-ui/controls";
+import { Disclosure } from "@/components/argus-ui/disclosure";
+import { GlassTabs } from "@/components/liquid-glass/glass-tabs";
+import { Fact, PanelCard } from "@/components/console-primitives";
+import { ChatComposer, HistoryRail, type SessionRow, type ThreadRow } from "./workbench-view";
 import { buildGatewayHeaders, useGatewayWsUrlState, withGatewayAdminToken } from "@/lib/gateway";
 
 const ARGUS_WEB_VERSION = process.env.NEXT_PUBLIC_ARGUS_VERSION || "0.0.0";
@@ -104,22 +90,6 @@ type ChatMessage =
   | { id: string; role: "assistant"; text: string; turnId?: string }
   | { id: string; role: "reasoning"; text: string; turnId?: string }
   | { id: string; role: "tool"; text: string; meta: ToolMessageMeta; turnId?: string };
-
-interface SessionRow {
-  sessionId?: string;
-  containerId?: string;
-  name?: string;
-  status?: string;
-}
-
-interface ThreadRow {
-  id: string;
-  preview: string;
-  modelProvider?: string;
-  createdAt?: number;
-  updatedAt?: number;
-  path?: string;
-}
 
 interface ThreadChatState {
   messages: ChatMessage[];
@@ -732,8 +702,6 @@ export default function Page() {
   const [sessionsError, setSessionsError] = React.useState<string | null>(null);
   const [historyQuery, setHistoryQuery] = React.useState<string>("");
   const [expandedSessions, setExpandedSessions] = React.useState<Record<string, boolean>>({});
-  const [sessionMenuOpenFor, setSessionMenuOpenFor] = React.useState<string | null>(null);
-  const [threadMenuOpenFor, setThreadMenuOpenFor] = React.useState<string | null>(null);
 
   const [threadsBySession, setThreadsBySession] = React.useState<Record<string, ThreadRow[] | null>>(
     {}
@@ -762,7 +730,6 @@ export default function Page() {
   const [cancelBusyByThreadKey, setCancelBusyByThreadKey] = React.useState<Record<string, boolean>>({});
 
   const chatScrollRef = React.useRef<HTMLDivElement | null>(null);
-  const composingRef = React.useRef<boolean>(false);
   const followupQueuesRef = React.useRef<Map<string, string[]>>(new Map());
   const followupStartInFlightRef = React.useRef<Set<string>>(new Set());
 
@@ -837,7 +804,6 @@ export default function Page() {
     return msgs.length;
   }, [activeChat?.turnInProgress, activeChat?.turnId, displayMessages]);
 
-  const canSend = !!prompt.trim();
 
   React.useEffect(() => {
     chatScrollRef.current?.scrollTo({ top: chatScrollRef.current.scrollHeight });
@@ -877,12 +843,6 @@ export default function Page() {
     autoExpandedRef.current = true;
   }, [activeSessionId]);
 
-  React.useEffect(() => {
-    if (!sessionMenuOpenFor) return;
-    const onDoc = () => setSessionMenuOpenFor(null);
-    document.addEventListener("click", onDoc);
-    return () => document.removeEventListener("click", onDoc);
-  }, [sessionMenuOpenFor]);
 
   // Refresh expanded thread groups when their backing data is still unloaded.
   React.useEffect(() => {
@@ -2485,717 +2445,176 @@ export default function Page() {
     [connBySession]
   );
 
-  const workbenchRail = (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="border-b border-border/68 px-4 py-4">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            className="pl-9"
-            value={historyQuery}
-            onChange={(e) => setHistoryQuery(e.target.value)}
-            placeholder="Search sessions or threads…"
-            spellCheck={false}
-          />
-        </div>
+  const hasEndpoint = Boolean(wsUrl.trim());
+  const reportError = (error: unknown) => toast.error(error instanceof Error ? error.message : String(error));
 
-        <div className="mt-4 space-y-1.5">
-          <SidebarNavItem
-            icon={<SquarePen className="h-4 w-4" />}
-            label="Threads"
-            active={activePane === "chat"}
-            onClick={() => setActivePane("chat")}
-          />
-          <SidebarNavItem
-            icon={<LinkIcon className="h-4 w-4" />}
-            label="Connection"
-            active={activePane === "connection"}
-            onClick={() => setActivePane("connection")}
-          />
-        </div>
+  const newSession = () => {
+    setActivePane("chat");
+    void connectNewSession().catch(reportError);
+  };
 
-        <div className="mt-4 grid grid-cols-2 gap-2">
-          <RailStat
-            label="Connected"
-            value={sessionsLoaded ? String(connectedSessionCount) : "…"}
-            status={connectedSessionCount > 0 ? "ok" : "idle"}
-          />
-          <RailStat label="Sessions" value={sessionsLoaded ? String(sessionsList.length) : "…"} />
-          <RailStat label="Threads" value={String(loadedThreadCount)} />
-          <RailStat label="Policy" value={approvalPolicy} mono />
-        </div>
-      </div>
-
-      <div
-        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-3"
-        onClick={() => {
-          setSessionMenuOpenFor(null);
-          setThreadMenuOpenFor(null);
-        }}
-      >
-        <div className="mb-3 flex items-center justify-between gap-2 px-1">
-          <div className="text-sm font-medium text-foreground">Sessions</div>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              disabled={sessionsBusy || !wsUrl.trim()}
-              onClick={() => void refreshSessions()}
-              aria-label="Refresh sessions"
-            >
-              <RefreshCw className={cn("h-4 w-4", sessionsBusy ? "animate-spin" : null)} />
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() =>
-                void (async () => {
-                  setActivePane("chat");
-                  await connectNewSession();
-                })().catch((e) => toast.error((e as Error)?.message || String(e)))
-              }
-              disabled={!wsUrl.trim()}
-            >
-              New
-            </Button>
-          </div>
-        </div>
-
-        {sessions === null ? (
-          <div className="rounded-[18px] border border-border/70 bg-background/24 px-3.5 py-3 text-sm text-muted-foreground">
-            {sessionsError ? (
-              <>
-                Failed to load sessions: <code className="break-words font-mono">{sessionsError}</code>
-              </>
-            ) : (
-              <span className="inline-flex items-center gap-2">
-                <RefreshCw className="h-4 w-4 animate-spin" />
-                Connecting…
-              </span>
-            )}
-          </div>
-        ) : sessionsFiltered.length === 0 ? (
-          <div className="rounded-[18px] border border-border/70 bg-background/24 px-3.5 py-3 text-sm text-muted-foreground">
-            No sessions match the current query.
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {sessionsFiltered.map((s) => {
-              const sid = s.sessionId ?? "";
-              const isCurrent = sid && sid === activeSessionId;
-              const isExpanded = sid ? !!expandedSessions[sid] : false;
-              const isMenuOpen = sid && sessionMenuOpenFor === sid;
-              const conn = sid ? connBySession[sid] : undefined;
-              const connText = conn?.text ?? "disconnected";
-              const connOk = !!conn?.ok;
-              const threads = sid ? threadsBySession[sid] : null;
-              const threadsBusy = sid ? !!threadsBusyBySession[sid] : false;
-              const threadsError = sid ? threadsErrorBySession[sid] : null;
-
-              return (
-                <React.Fragment key={sid || s.containerId || Math.random().toString(16)}>
-                  <div
-                    className={cn(
-                      "group flex items-center gap-2 border-l border-border/58 bg-background/10 transition-colors",
-                      isCurrent ? "border-primary/70 bg-primary/10" : "hover:border-border/70 hover:bg-background/24"
-                    )}
-                  >
-                    <button
-                      type="button"
-                      className="flex min-w-0 flex-1 items-center gap-2 px-3 py-3 text-left focus-visible:outline-none"
-                      onClick={() => {
-                        if (!sid) return;
-                        setActivePane("chat");
-                        const nextExpanded = !expandedSessions[sid];
-                        setExpandedSessions((prev) => ({ ...prev, [sid]: nextExpanded }));
-                        setActiveSessionId(sid);
-                        if (nextExpanded && !threadsBusy && threads == null) {
-                          void refreshThreadsForSession(sid, { silent: true });
-                        }
-                      }}
-                    >
-                      {sid ? (
-                        isExpanded ? (
-                          <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-                        ) : (
-                          <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-                        )
-                      ) : (
-                        <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground opacity-40" />
-                      )}
-                      <span className="argus-status-dot shrink-0" data-state={connOk ? "ok" : connText === "connecting…" ? "warn" : "idle"} />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-mono text-xs text-foreground">{sid || "-"}</span>
-                        <span className="mt-1 block text-[11px] leading-4 text-muted-foreground">{connText}</span>
-                      </span>
-                      {isCurrent ? <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-primary">current</span> : null}
-                    </button>
-
-                    <div className="relative shrink-0 pr-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={!sid}
-                        className={cn(
-                          "h-8 w-8 rounded-lg border border-transparent p-0 text-muted-foreground",
-                          isMenuOpen ? "border-border/70 bg-background/36 text-foreground" : "hover:border-border/70 hover:bg-background/36 hover:text-foreground"
-                        )}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (!sid) return;
-                          setSessionMenuOpenFor((prev) => (prev === sid ? null : sid));
-                        }}
-                        aria-label="Session menu"
-                      >
-                        <MoreHorizontal className="h-4 w-4" />
-                      </Button>
-                      <AnimatedDropdown
-                        open={Boolean(sid && isMenuOpen)}
-                        origin="top-right"
-                        className="absolute right-0 top-full z-50 mt-2 w-48 overflow-hidden rounded-[16px] border border-border/70 bg-background/96 shadow-[0_18px_42px_oklch(0%_0_0/0.22)]"
-                      >
-                        <div onClick={(e) => e.stopPropagation()}>
-                          <button
-                            type="button"
-                            className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-foreground transition-colors hover:bg-background/40"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSessionMenuOpenFor(null);
-                              copyText(sid);
-                            }}
-                          >
-                            <Copy className="h-4 w-4 text-primary" />
-                            Copy session id
-                          </button>
-                          <button
-                            type="button"
-                            className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-foreground transition-colors hover:bg-background/40"
-                            disabled={!wsUrl.trim()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSessionMenuOpenFor(null);
-                              setActivePane("chat");
-                              void startThreadInSession(sid);
-                            }}
-                          >
-                            <PlugZap className="h-4 w-4 text-primary" />
-                            New thread
-                          </button>
-                          <button
-                            type="button"
-                            className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-destructive transition-colors hover:bg-destructive/10"
-                            disabled={sessionsBusy}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setSessionMenuOpenFor(null);
-                              void deleteSession(sid);
-                            }}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                            Delete session
-                          </button>
-                        </div>
-                      </AnimatedDropdown>
-                    </div>
-                  </div>
-
-                  {sid ? (
-                    <PanelReveal open={isExpanded} className="mt-1 pl-4" travel="10px">
-                      <div className="space-y-2">
-                      {threadsBusy && threads == null ? (
-                        <div className="flex items-center gap-2 rounded-[14px] px-2 py-1.5 text-sm text-muted-foreground">
-                          <RefreshCw className="h-4 w-4 animate-spin" />
-                          Loading threads…
-                        </div>
-                      ) : threadsError ? (
-                        <div className="break-words rounded-[14px] border border-destructive/36 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                          {threadsError}
-                        </div>
-                      ) : !threads ? (
-                        <div className="rounded-[14px] px-2 py-1.5 text-sm text-muted-foreground">Loading threads…</div>
-                      ) : threads.length === 0 ? (
-                        <div className="rounded-[14px] px-2 py-1.5 text-sm text-muted-foreground">No threads.</div>
-                      ) : (
-                        <div className="flex flex-col gap-1.5">
-                          {threads.map((t) => {
-                            const isCurrentThread = t.id === (currentThreadBySession[sid] ?? null);
-                            const label = t.preview?.trim() ? t.preview.trim() : "(no preview)";
-                            const threadKeyId = `${sid}:${t.id}`;
-                            const isThreadRunning = Boolean(chatByThreadKey[threadKeyId]?.turnInProgress);
-                            const isThreadMenuOpen = threadMenuOpenFor === threadKeyId;
-                            return (
-                              <div
-                                key={t.id}
-                                className={cn(
-                              "group flex items-center gap-2 border-l border-border/58 bg-background/10 transition-colors",
-                              isCurrentThread ? "border-primary/70 bg-primary/10" : "hover:border-primary/70 hover:bg-primary/10"
-                            )}
-                          >
-                            <button
-                              type="button"
-                              title={label}
-                              className="min-w-0 flex-1 px-3 py-2 text-left focus-visible:outline-none"
-                              onClick={() => {
-                                setThreadMenuOpenFor(null);
-                                void openThreadInSession(sid, t.id);
-                                  }}
-                                >
-                                  <span className="flex min-w-0 items-center gap-2">
-                                    <span
-                                      className={cn(
-                                        "h-1.5 w-1.5 shrink-0 rounded-full",
-                                        isThreadRunning ? "bg-emerald-500" : "bg-muted-foreground/60"
-                                      )}
-                                      title={isThreadRunning ? "Running" : "Idle"}
-                                    />
-                                    <span className="min-w-0 flex-1 truncate text-sm text-foreground">{label}</span>
-                                  </span>
-                                </button>
-
-                                <div className="relative shrink-0 pr-2">
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    className={cn(
-                                      "h-8 w-8 rounded-lg border border-transparent p-0 text-muted-foreground",
-                                      isThreadMenuOpen ? "border-border/70 bg-background/36 text-foreground" : "hover:border-border/70 hover:bg-background/36 hover:text-foreground"
-                                    )}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setSessionMenuOpenFor(null);
-                                      setThreadMenuOpenFor((prev) => (prev === threadKeyId ? null : threadKeyId));
-                                    }}
-                                    aria-label="Thread menu"
-                                  >
-                                    <MoreHorizontal className="h-4 w-4" />
-                                  </Button>
-
-                                  <AnimatedDropdown
-                                    open={isThreadMenuOpen}
-                                    origin="top-right"
-                                    className="absolute right-0 top-full z-50 mt-2 w-48 overflow-hidden rounded-[16px] border border-border/70 bg-background/96 shadow-[0_18px_42px_oklch(0%_0_0/0.22)]"
-                                  >
-                                    <div onClick={(e) => e.stopPropagation()}>
-                                      <button
-                                        type="button"
-                                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-foreground transition-colors hover:bg-background/40"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setThreadMenuOpenFor(null);
-                                          copyText(t.id);
-                                        }}
-                                      >
-                                        <Copy className="h-4 w-4 text-primary" />
-                                        Copy thread id
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-foreground transition-colors hover:bg-background/40"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setThreadMenuOpenFor(null);
-                                          void archiveThread(sid, t.id, t.path);
-                                        }}
-                                      >
-                                        <Archive className="h-4 w-4 text-primary" />
-                                        Archive thread
-                                      </button>
-                                    </div>
-                                  </AnimatedDropdown>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                      </div>
-                    </PanelReveal>
-                  ) : null}
-                </React.Fragment>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-
-  const connectionHeader = (
-    <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
-      <div className="min-w-0">
-        <h1 className="text-[clamp(1.75rem,2.5vw,2.5rem)] font-semibold tracking-[-0.05em] text-foreground">Connection</h1>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <IdPill label="state" value={activeConnStatus?.text ?? "disconnected"} tone={activeConnStatus?.ok ? "ok" : "idle"} />
-        <IdPill label="session" value={activeSessionId} />
-      </div>
-    </div>
-  );
-
-  const chatHeader = (
-    <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
-      <div className="min-w-0">
-        <h1 className="text-[clamp(1.75rem,2.5vw,2.5rem)] font-semibold tracking-[-0.05em] text-foreground">
-          {activeThreadTitle}
-        </h1>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <IdPill
-          label="state"
-          value={activeChat?.turnInProgress ? "working" : activeConnStatus?.text ?? "disconnected"}
-          tone={activeChat?.turnInProgress || activeConnStatus?.ok ? "ok" : "idle"}
-        />
-        <IdPill label="session" value={activeSessionId} />
-        <IdPill label="thread" value={activeThreadId} />
-        <Button
-          type="button"
-          onClick={() =>
-            void (async () => {
-              if (!activeSessionId) {
-                setActivePane("connection");
-                toast.error("No session connected");
-                return;
-              }
-              await startThreadInSession(activeSessionId);
-            })().catch((e) => toast.error((e as Error)?.message || String(e)))
-          }
-        >
-          <SquarePen className="h-4 w-4" />
-          New thread
-        </Button>
-      </div>
-    </div>
-  );
+  const newThread = (sessionId: string) => {
+    setActivePane("chat");
+    void startThreadInSession(sessionId).catch(reportError);
+  };
 
   return (
     <ConsoleFrame
-      contextRail={workbenchRail}
-      header={activePane === "connection" ? connectionHeader : chatHeader}
-      bodyClassName="relative overflow-hidden"
-    >
-      <PageSideBySide
-        page={activePane === "connection" ? "2" : "1"}
-        className="h-full min-h-0"
-        pageTwo={
-          <div className="h-full overflow-auto p-4 scrollbar-hide md:p-6">
-            <div className="grid gap-4 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
-          <div className="argus-shell-panel-soft rounded-[22px] p-4 md:p-5">
-            <div className="border-b border-border/60 pb-3">
-              <div className="text-sm font-semibold tracking-[-0.02em] text-foreground">Connection</div>
+      contextRail={
+        <HistoryRail
+          query={historyQuery}
+          onQueryChange={setHistoryQuery}
+          sessions={sessionsFiltered}
+          totalSessions={sessionsLoaded ? sessionsList.length : null}
+          connectedSessions={connectedSessionCount}
+          totalThreads={loadedThreadCount}
+          sessionError={sessionsError}
+          busy={sessionsBusy}
+          hasEndpoint={hasEndpoint}
+          activeSessionId={activeSessionId}
+          activeThreads={currentThreadBySession}
+          expanded={expandedSessions}
+          connections={connBySession}
+          threadsBySession={threadsBySession}
+          threadsBusy={threadsBusyBySession}
+          threadsError={threadsErrorBySession}
+          isThreadRunning={(sid, tid) => Boolean(chatByThreadKey[threadKey(sid, tid)]?.turnInProgress)}
+          onRefresh={() => void refreshSessions()}
+          onNewSession={newSession}
+          onToggleSession={(sid) => {
+            setActivePane("chat");
+            const next = !expandedSessions[sid];
+            setExpandedSessions((prev) => ({ ...prev, [sid]: next }));
+            setActiveSessionId(sid);
+            if (next && !threadsBusyBySession[sid] && threadsBySession[sid] == null) {
+              void refreshThreadsForSession(sid, { silent: true });
+            }
+          }}
+          onOpenThread={(sid, tid) => void openThreadInSession(sid, tid).catch(reportError)}
+          onNewThread={newThread}
+          onDeleteSession={(sid) => void deleteSession(sid)}
+          onArchiveThread={(sid, thread) => void archiveThread(sid, thread.id, thread.path)}
+          onCopy={copyText}
+        />
+      }
+      header={
+        <div className="grid min-w-0 gap-3 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm text-neutral-600 dark:text-neutral-400">Workbench</p>
+              <h1 className="break-words text-2xl font-semibold">{activePane === "connection" ? "Connection" : activeThreadTitle}</h1>
             </div>
-
-            <div className="mt-4 grid gap-4">
-              <div className="grid gap-1.5">
-                <FieldLabel icon={<LinkIcon className="h-4 w-4" />} label="WebSocket URL" />
-                <Input value={wsUrl} onChange={(e) => setWsUrl(e.target.value)} spellCheck={false} />
+            <div className="flex flex-wrap items-center gap-2">
+              <GlassTabs
+                aria-label="Workbench view"
+                value={activePane}
+                onValueChange={setActivePane}
+                options={[{ value: "chat", label: "Chat" }, { value: "connection", label: "Connection" }]}
+              />
+              <Button icon={<SquarePen aria-hidden="true" />} iconPosition="start" onClick={() => {
+                if (activeSessionId) newThread(activeSessionId);
+                else setActivePane("connection");
+              }}>New thread</Button>
+            </div>
+          </div>
+          <p className="break-all text-xs text-neutral-600 dark:text-neutral-400">
+            {activeChat?.turnInProgress ? "Working" : activeConnStatus?.text ?? "Disconnected"}
+            {activeSessionId ? ` · Session ${activeSessionId}` : ""}
+            {activeThreadId ? ` · Thread ${activeThreadId}` : ""}
+          </p>
+        </div>
+      }
+      bodyClassName="min-h-0 min-w-0 flex-1"
+      pageClassName="xl:h-dvh"
+    >
+      {activePane === "connection" ? (
+        <section className="grid h-full min-h-0 content-start gap-3 overflow-auto p-3 2xl:grid-cols-2" aria-label="Connection settings">
+          <PanelCard title="Gateway connection">
+            <div className="grid gap-3">
+              <label className="grid gap-2 text-sm font-medium">WebSocket URL
+                <Input value={wsUrl} onValueChange={setWsUrl} clearable={false} spellCheck={false} />
+              </label>
+              <div className="grid items-end gap-3 sm:grid-cols-2">
+                <label className="grid gap-2 text-sm font-medium">CWD
+                  <Input size="lg" value={cwd} onValueChange={setCwd} spellCheck={false} />
+                </label>
+                <Select
+                  label="Approval policy"
+                  value={approvalPolicy}
+                  onValueChange={(value) => setApprovalPolicy(value as ApprovalPolicy)}
+                  options={(["never", "on-request", "on-failure", "untrusted"] as const).map((value) => ({ value, label: value }))}
+                />
               </div>
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="grid gap-1.5">
-                  <FieldLabel label="CWD" />
-                  <Input value={cwd} onChange={(e) => setCwd(e.target.value)} spellCheck={false} />
-                </div>
-                <div className="grid gap-1.5">
-                  <FieldLabel label="Approval policy" />
-                  <select
-                    className="argus-select"
-                    value={approvalPolicy}
-                    onChange={(e) => setApprovalPolicy(e.target.value as ApprovalPolicy)}
-                  >
-                    <option value="never">never</option>
-                    <option value="on-request">on-request</option>
-                    <option value="on-failure">on-failure</option>
-                    <option value="untrusted">untrusted</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant={activeConnStatus?.ok ? "destructive" : "default"}
-                  onClick={() =>
-                    void (async () => {
-                      if (activeConnStatus?.ok && activeSessionId) {
-                        await disconnectSession(activeSessionId);
-                        return;
-                      }
-                      await connectOrCreateForUi();
-                    })().catch((e) => toast.error((e as Error)?.message || String(e)))
-                  }
-                  disabled={!wsUrl.trim() || sessionsBusy}
-                >
-                  <TextSwap value={activeConnStatus?.ok ? "Disconnect" : "Connect"} />
+              <div>
+                <Button variant={activeConnStatus?.ok ? "destructive" : "default"}
+                  disabled={!hasEndpoint || sessionsBusy}
+                  onClick={() => {
+                    const request = activeConnStatus?.ok && activeSessionId
+                      ? disconnectSession(activeSessionId)
+                      : connectOrCreateForUi();
+                    void request.catch(reportError);
+                  }}>
+                  {activeConnStatus?.ok ? "Disconnect" : "Connect"}
                 </Button>
               </div>
             </div>
-          </div>
+          </PanelCard>
+          <PanelCard title="Connection status">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Fact label="Connected" value={sessionsLoaded ? String(connectedSessionCount) : "—"} />
+              <Fact label="Threads" value={String(loadedThreadCount)} />
+              <Fact label="Session" value={activeSessionId || "—"} mono />
+              <Fact label="CWD" value={cwd || "—"} mono />
+              <Fact label="Policy" value={approvalPolicy} mono />
+              <Fact label="State" value={activeConnStatus?.text ?? "disconnected"} />
+            </div>
+          </PanelCard>
+        </section>
+      ) : null}
 
-          <div className="argus-shell-panel-soft rounded-[22px] p-4 md:p-5">
-            <div className="text-sm font-semibold tracking-[-0.02em] text-foreground">Status</div>
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <ConnectionFact label="Connected" value={sessionsLoaded ? String(connectedSessionCount) : "…"} />
-              <ConnectionFact label="Threads" value={String(loadedThreadCount)} />
-              <ConnectionFact label="Session" value={activeSessionId || "—"} mono />
-              <ConnectionFact label="CWD" value={cwd || "—"} mono />
-              <ConnectionFact label="Policy" value={approvalPolicy} mono />
-              <ConnectionFact label="State" value={activeConnStatus?.text ?? "disconnected"} />
-            </div>
-          </div>
-            </div>
-          </div>
-        }
-        pageOne={
-          <>
-          <div
-            ref={chatScrollRef}
-            className="h-full overflow-auto px-4 pb-32 pt-4 scrollbar-hide md:px-6 md:pb-36 md:pt-5"
-          >
-            <div className="mx-auto grid w-full max-w-[76rem] grid-cols-1 gap-3">
-              {showChatEmptyState ? (
-                <div className="argus-shell-panel-soft mt-4 rounded-[22px] p-5 md:mt-8 md:p-6">
-                  <h2 className="text-[clamp(1.55rem,2vw,2rem)] font-semibold tracking-[-0.05em] text-foreground">
-                    No thread
-                  </h2>
-                  <div className="mt-5 flex flex-wrap gap-2">
-                    <Button type="button" onClick={() => setActivePane("connection")}>
-                      Connection
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={!wsUrl.trim()}
-                      onClick={() =>
-                        void connectNewSession().catch((e) => toast.error((e as Error)?.message || String(e)))
-                      }
-                    >
-                      New session
-                    </Button>
-                  </div>
+      <section className={cn("h-[max(28rem,63dvh)] min-h-0 grid-rows-[minmax(0,1fr)_auto] gap-3 p-3 xl:h-full",
+        activePane === "chat" ? "grid" : "hidden")} aria-label="Chat">
+        <div ref={chatScrollRef} className="min-h-0 overflow-auto" aria-label="Conversation">
+          <div className="mx-auto grid w-full max-w-5xl gap-3 px-1 py-2">
+            {showChatEmptyState ? (
+              <PanelCard title="No thread" subtitle="Select a thread from History, or create a new session.">
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="secondary" onClick={() => setActivePane("connection")}>Connection settings</Button>
+                  <Button disabled={!hasEndpoint || sessionsBusy} onClick={newSession}>New session</Button>
                 </div>
-              ) : null}
-              {displayMessages.map((m, idx) => (
-                <React.Fragment key={m.id}>
-                  {activeChat?.turnInProgress && turnProgressInsertIndex === idx ? (
-                    <TurnProgress summary={activeChat.reasoningSummary} tools={activeTurnTools} />
-                  ) : null}
-                  <Bubble
-                    message={m}
-                    turnTools={m.role === "reasoning" && isNonEmptyString(m.turnId) ? toolsByTurnId[m.turnId] : undefined}
-                  />
-                </React.Fragment>
-              ))}
-              {activeChat?.turnInProgress && turnProgressInsertIndex === displayMessages.length ? (
-                <TurnProgress summary={activeChat.reasoningSummary} tools={activeTurnTools} />
-              ) : null}
-            </div>
-          </div>
-
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 px-4 pb-4 md:px-6">
-            <div className="mx-auto max-w-[76rem]">
-              <div className="argus-shell-panel-soft pointer-events-auto rounded-[20px] px-3 py-3 shadow-[0_18px_42px_oklch(0%_0_0/0.16)]">
-                <div className="flex items-end gap-3">
-                  <button
-                    type="button"
-                    className={cn(
-                      "flex h-10 w-10 items-center justify-center rounded-lg border border-border/70 bg-background/30 text-muted-foreground",
-                      "hover:border-border hover:bg-background/40 hover:text-foreground",
-                      "focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-ring/20",
-                      "disabled:opacity-50"
-                    )}
-                    disabled={!canSend}
-                    aria-label="Attach"
-                  >
-                    <Paperclip className="h-4 w-4" />
-                  </button>
-
-                  <textarea
-                    value={prompt}
-                    onChange={(e) => setPrompt(e.target.value)}
-                    onCompositionStart={() => {
-                      composingRef.current = true;
-                    }}
-                    onCompositionEnd={() => {
-                      composingRef.current = false;
-                    }}
-                    placeholder="Message Argus…"
-                    rows={1}
-                    className={cn(
-                      "min-h-11 max-h-44 flex-1 resize-none bg-transparent px-1 py-2 text-sm leading-6 text-foreground outline-none",
-                      "placeholder:text-muted-foreground/70"
-                    )}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        const native = e.nativeEvent as KeyboardEvent;
-                        const keyCode = (native as unknown as { keyCode?: number }).keyCode;
-                        if (composingRef.current || native.isComposing || keyCode === 229) return;
-                        e.preventDefault();
-                        void sendTurn();
-                      }
-                    }}
-                  />
-
-                  {activeChat?.turnInProgress ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() => {
-                        if (!activeSessionId || !activeThreadId) return;
-                        void cancelActiveTurn(activeSessionId, activeThreadId);
-                      }}
-                      disabled={
-                        !activeSessionId ||
-                        !activeThreadId ||
-                        (activeThreadKey ? !!cancelBusyByThreadKey[activeThreadKey] : false)
-                      }
-                      className="h-10 w-10 rounded-lg p-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                      aria-label="Stop"
-                      title="Stop"
-                    >
-                      <XCircle className="h-4 w-4" />
-                    </Button>
-                  ) : null}
-
-                  <Button
-                    type="button"
-                    onClick={() => void sendTurn()}
-                    disabled={!canSend}
-                    className="h-10 w-10 rounded-lg p-0"
-                    aria-label="Send"
-                  >
-                    <ArrowUp className="h-4 w-4" />
-                  </Button>
-                </div>
-
-                {prompt.trim().length ? (
-                  <div className="mt-2 flex justify-end text-[11px] text-muted-foreground">
-                    <span>{`${prompt.trim().length} chars`}</span>
-                  </div>
+              </PanelCard>
+            ) : null}
+            {displayMessages.map((message, index) => (
+              <React.Fragment key={message.id}>
+                {activeChat?.turnInProgress && turnProgressInsertIndex === index ? (
+                  <TurnProgress summary={activeChat.reasoningSummary} tools={activeTurnTools} />
                 ) : null}
-              </div>
-            </div>
+                <Bubble message={message}
+                  turnTools={message.role === "reasoning" && isNonEmptyString(message.turnId) ? toolsByTurnId[message.turnId] : undefined} />
+              </React.Fragment>
+            ))}
+            {activeChat?.turnInProgress && turnProgressInsertIndex === displayMessages.length ? (
+              <TurnProgress summary={activeChat.reasoningSummary} tools={activeTurnTools} />
+            ) : null}
           </div>
-          </>
-        }
-      />
+        </div>
+
+        <ChatComposer prompt={prompt} onPromptChange={setPrompt} onSend={() => void sendTurn()}
+          onStop={activeChat?.turnInProgress ? () => {
+            if (activeSessionId && activeThreadId) void cancelActiveTurn(activeSessionId, activeThreadId);
+          } : undefined}
+          stopDisabled={!activeSessionId || !activeThreadId || Boolean(activeThreadKey && cancelBusyByThreadKey[activeThreadKey])}
+        />
+      </section>
       {confirmDialog}
     </ConsoleFrame>
-  );
-}
-
-interface SidebarNavItemProps {
-  icon: React.ReactNode;
-  label: string;
-  active?: boolean;
-  onClick?: () => void;
-}
-
-function SidebarNavItem({ icon, label, active = false, onClick }: SidebarNavItemProps) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-current={active ? "page" : undefined}
-      className={cn(
-        "group relative flex w-full items-center gap-3 rounded-[12px] px-2.5 py-2.5 text-left transition-colors",
-        active
-          ? "bg-primary/10"
-          : "bg-transparent hover:bg-background/24"
-      )}
-    >
-      {active ? <span className="absolute inset-y-2 left-0 w-px rounded-full bg-primary" /> : null}
-      <span
-        className={cn(
-          "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border",
-          active
-            ? "border-primary/24 bg-primary/12 text-primary"
-            : "border-border/65 bg-background/24 text-muted-foreground group-hover:border-border/85 group-hover:text-foreground"
-        )}
-      >
-        {icon}
-      </span>
-      <span className="truncate text-sm font-medium text-foreground">{label}</span>
-    </button>
-  );
-}
-
-function FieldLabel({ label, icon }: { label: string; icon?: React.ReactNode }) {
-  return (
-    <div className="mb-1.5 inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-muted-foreground">
-      {icon ? <span className="text-primary">{icon}</span> : null}
-      <TextSwap value={label} />
-    </div>
-  );
-}
-
-function IdPill({
-  label,
-  value,
-  tone = "default"
-}: {
-  label: string;
-  value: string | null;
-  tone?: "default" | "ok" | "idle";
-}) {
-  return (
-    <div
-      className={cn(
-        "inline-flex items-center gap-2 rounded-lg border px-3 py-1.5",
-        tone === "ok" ? "border-emerald-500/28 bg-emerald-500/10 text-emerald-400" : null,
-        tone === "idle" ? "border-border/70 bg-background/24 text-muted-foreground" : null,
-        tone === "default" ? "border-border/70 bg-background/24 text-muted-foreground" : null
-      )}
-    >
-      <span className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">{label}</span>
-      <code className="font-mono text-xs text-foreground">
-        <TextSwap value={value ?? "-"} />
-      </code>
-    </div>
-  );
-}
-
-function RailStat({
-  label,
-  value,
-  mono = false,
-  status = "idle"
-}: {
-  label: string;
-  value: string;
-  mono?: boolean;
-  status?: "ok" | "warn" | "idle";
-}) {
-  return (
-    <div className="argus-rail-stat rounded-[16px] px-3 py-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="argus-surface-label">{label}</div>
-        <span className="argus-status-dot" data-state={status} />
-      </div>
-      <div className={cn("mt-2 text-sm font-medium text-foreground", mono ? "font-mono text-[12.5px]" : null)}>
-        {mono ? <TextSwap value={value} /> : <AnimatedNumber value={value} />}
-      </div>
-    </div>
-  );
-}
-
-function ConnectionFact({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <div className="min-w-0 border-l border-border/58 py-1.5 pl-3">
-      <div className="argus-surface-label">{label}</div>
-      <div className={cn("mt-2 text-sm font-medium text-foreground", mono ? "font-mono text-[12.5px]" : null)}>
-        {mono ? <TextSwap value={value} /> : <AnimatedNumber value={value} />}
-      </div>
-    </div>
   );
 }
 
 const markdownComponents = {
   p: ({ children }: any) => <p className="my-2 whitespace-pre-wrap leading-7">{children}</p>,
   a: ({ href, children }: any) => (
-    <a href={href} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-foreground">
+    <a href={href} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-neutral-900 dark:hover:text-white">
       {children}
     </a>
   ),
@@ -3203,18 +2622,18 @@ const markdownComponents = {
   ol: ({ children }: any) => <ol className="my-2 list-decimal space-y-1 pl-5">{children}</ol>,
   li: ({ children }: any) => <li className="min-w-0">{children}</li>,
   blockquote: ({ children }: any) => (
-    <blockquote className="my-3 border-l-2 border-border/70 pl-4 text-foreground/85">{children}</blockquote>
+    <blockquote className="my-3 border-l-2 border-black/10 dark:border-white/10 pl-4 text-neutral-900/85 dark:text-white/85">{children}</blockquote>
   ),
-  h1: ({ children }: any) => <h1 className="my-3 text-lg font-semibold text-foreground">{children}</h1>,
-  h2: ({ children }: any) => <h2 className="my-3 text-base font-semibold text-foreground">{children}</h2>,
-  h3: ({ children }: any) => <h3 className="my-3 text-sm font-semibold text-foreground">{children}</h3>,
-  hr: () => <hr className="my-4 border-border/70" />,
+  h1: ({ children }: any) => <h1 className="my-3 text-lg font-semibold text-neutral-900 dark:text-white">{children}</h1>,
+  h2: ({ children }: any) => <h2 className="my-3 text-base font-semibold text-neutral-900 dark:text-white">{children}</h2>,
+  h3: ({ children }: any) => <h3 className="my-3 text-sm font-semibold text-neutral-900 dark:text-white">{children}</h3>,
+  hr: () => <hr className="my-4 border-black/10 dark:border-white/10" />,
   code: ({ className, children, ...props }: any) => {
     const isBlock = typeof className === "string" && className.includes("language-");
     if (!isBlock) {
       return (
         <code
-          className="rounded-md border border-border/60 bg-background/50 px-1.5 py-0.5 font-mono text-[0.85em] text-foreground"
+          className="rounded-md border border-black/10 dark:border-white/10 bg-white/50 dark:bg-neutral-900/50 px-1.5 py-0.5 font-mono text-[0.85em] text-neutral-900 dark:text-white"
           {...props}
         >
           {children}
@@ -3222,26 +2641,26 @@ const markdownComponents = {
       );
     }
     return (
-      <code className={cn("font-mono text-[0.85em] text-foreground", className)} {...props}>
+      <code className={cn("font-mono text-[0.85em] text-neutral-900 dark:text-white", className)} {...props}>
         {children}
       </code>
     );
   },
   pre: ({ children }: any) => (
-    <pre className="my-3 overflow-x-auto rounded-[18px] border border-border/70 bg-background/32 p-4 font-mono text-[0.85em] leading-relaxed text-foreground shadow-[inset_0_1px_0_0_oklch(var(--foreground)/0.06)]">
+    <pre className="my-3 overflow-x-auto rounded-[18px] border border-black/10 dark:border-white/10 bg-white/32 dark:bg-neutral-900/32 p-4 font-mono text-[0.85em] leading-relaxed text-neutral-900 dark:text-white ">
       {children}
     </pre>
   ),
   table: ({ children }: any) => (
-    <div className="my-3 overflow-x-auto rounded-[18px] border border-border/70 bg-background/32">
+    <div className="my-3 overflow-x-auto rounded-[18px] border border-black/10 dark:border-white/10 bg-white/32 dark:bg-neutral-900/32">
       <table className="w-full border-collapse text-sm">{children}</table>
     </div>
   ),
-  thead: ({ children }: any) => <thead className="bg-background/40">{children}</thead>,
+  thead: ({ children }: any) => <thead className="bg-white/40 dark:bg-neutral-900/40">{children}</thead>,
   th: ({ children }: any) => (
-    <th className="border-b border-border/60 px-3 py-2 text-left font-medium text-foreground">{children}</th>
+    <th className="border-b border-black/10 dark:border-white/10 px-3 py-2 text-left font-medium text-neutral-900 dark:text-white">{children}</th>
   ),
-  td: ({ children }: any) => <td className="border-b border-border/60 px-3 py-2 align-top">{children}</td>
+  td: ({ children }: any) => <td className="border-b border-black/10 dark:border-white/10 px-3 py-2 align-top">{children}</td>
 };
 
 function TurnProgress({
@@ -3270,26 +2689,17 @@ function TurnProgress({
   return (
     <div className="w-full">
       <div className="max-w-[78ch]">
-        <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-muted-foreground">
-          <RefreshCw className="h-3.5 w-3.5 animate-spin text-primary" />
+        <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">
+          <RefreshCw className="h-3.5 w-3.5 animate-spin text-blue-700 dark:text-blue-300" />
           <span>Working…</span>
         </div>
         {hasSummary || hasTools ? (
-          <details className="group mt-2 rounded-[18px] border border-border/70 bg-background/24 px-4 py-3 shadow-[inset_0_1px_0_0_oklch(var(--foreground)/0.04)]" open>
-            <summary
-              className={cn(
-                "flex cursor-pointer list-none items-center gap-2 text-xs font-medium text-muted-foreground",
-                "select-none [&::-webkit-details-marker]:hidden"
-              )}
-            >
-              <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" />
-              <span>Reasoning trace</span>
-            </summary>
+          <Disclosure label="Reasoning trace" className="mt-2" initiallyOpen>
             <div className="mt-2 space-y-2">
               {segments.map((seg, idx) => {
                 if (seg.kind === "markdown") {
                   return (
-                    <div key={`md_${idx}`} className="break-words text-sm leading-relaxed text-foreground/70">
+                    <div key={`md_${idx}`} className="break-words text-sm leading-relaxed text-neutral-900/70 dark:text-white/70">
                       <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                         {seg.text}
                       </ReactMarkdown>
@@ -3301,7 +2711,7 @@ function TurnProgress({
                 return <ToolBubble key={msg.id} message={msg} />;
               })}
               {!segments.length && hasSummary ? (
-                <div className="break-words text-sm leading-relaxed text-foreground/70">
+                <div className="break-words text-sm leading-relaxed text-neutral-900/70 dark:text-white/70">
                   <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                     {summary}
                   </ReactMarkdown>
@@ -3314,7 +2724,7 @@ function TurnProgress({
                 ? remainingTools.map((t) => <ToolBubble key={t.id} message={t} />)
                 : null}
             </div>
-          </details>
+          </Disclosure>
         ) : null}
       </div>
     </div>
@@ -3326,14 +2736,14 @@ function ToolStatusBadge({ status }: { status: ToolMessageStatus }) {
     status === "inProgress" ? "running" : status === "completed" ? "done" : status === "failed" ? "failed" : status;
   const className =
     status === "inProgress"
-      ? "border-primary/25 bg-primary/10 text-primary"
+      ? "border-blue-600/25 dark:border-blue-400/25 bg-blue-600/10 text-blue-700 dark:text-blue-300"
       : status === "completed"
         ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-400"
         : status === "failed"
-          ? "border-destructive/45 bg-destructive/15 text-destructive"
+          ? "border-red-600/45 dark:border-red-400/45 bg-red-600/15 text-red-700 dark:text-red-300"
           : status === "declined"
-            ? "border-border/60 bg-background/40 text-muted-foreground"
-            : "border-border/60 bg-background/40 text-muted-foreground";
+            ? "border-black/10 dark:border-white/10 bg-white/40 dark:bg-neutral-900/40 text-neutral-600 dark:text-neutral-400"
+            : "border-black/10 dark:border-white/10 bg-white/40 dark:bg-neutral-900/40 text-neutral-600 dark:text-neutral-400";
 
   return (
     <span className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]", className)}>
@@ -3375,8 +2785,8 @@ const ToolBubble = React.memo(function ToolBubble({
   return (
     <div className="w-full">
       <div className="max-w-[78ch]">
-        <div className="relative overflow-hidden rounded-[18px] border border-border/70 bg-background/24 shadow-[inset_0_1px_0_0_oklch(var(--foreground)/0.06)]">
-          <div className="pointer-events-none absolute left-4 top-3 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+        <div className="relative overflow-hidden rounded-[18px] border border-black/10 dark:border-white/10 bg-white/24 dark:bg-neutral-900/24 ">
+          <div className="pointer-events-none absolute left-4 top-3 text-[10px] font-semibold uppercase tracking-[0.08em] text-neutral-600 dark:text-neutral-400">
             {label}
           </div>
           <div className="absolute right-4 top-3">
@@ -3385,7 +2795,7 @@ const ToolBubble = React.memo(function ToolBubble({
 
           <div className="px-4 pb-4 pt-10">
             {meta.kind === "mcpToolCall" && (meta.server.trim() || meta.tool.trim()) ? (
-              <div className="text-xs text-muted-foreground">
+              <div className="text-xs text-neutral-600 dark:text-neutral-400">
                 <span className="font-mono">{meta.server}</span>
                 {meta.server && meta.tool ? <span> · </span> : null}
                 <span className="font-mono">{meta.tool}</span>
@@ -3393,7 +2803,7 @@ const ToolBubble = React.memo(function ToolBubble({
             ) : null}
 
             {meta.kind === "fileChange" && meta.files.length ? (
-              <div className="text-xs text-muted-foreground">
+              <div className="text-xs text-neutral-600 dark:text-neutral-400">
                 {meta.files.slice(0, 3).map((f) => f.path).join(", ")}
                 {meta.files.length > 3 ? ` +${meta.files.length - 3}` : ""}
               </div>
@@ -3402,7 +2812,7 @@ const ToolBubble = React.memo(function ToolBubble({
             {preBody.trim() ? (
               <pre
                 className={cn(
-                  "max-h-64 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-foreground",
+                  "max-h-64 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-neutral-900 dark:text-white",
                   meta.kind === "mcpToolCall" || (meta.kind === "fileChange" && meta.files.length) ? "mt-2" : "mt-0"
                 )}
               >
@@ -3412,14 +2822,11 @@ const ToolBubble = React.memo(function ToolBubble({
           </div>
 
           {meta.kind === "fileChange" && meta.diffs.trim() ? (
-            <details className="border-t border-border/60 px-4 py-3">
-              <summary className="cursor-pointer select-none text-xs text-muted-foreground hover:text-foreground">
-                View diffs
-              </summary>
-              <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-foreground">
+            <Disclosure label="View diffs" className="p-3">
+              <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-neutral-900 dark:text-white">
                 {meta.diffs}
               </pre>
-            </details>
+            </Disclosure>
           ) : null}
         </div>
       </div>
@@ -3453,13 +2860,8 @@ const Bubble = React.memo(function Bubble({
   if (message.role === "user") {
     return (
       <div className="flex w-full justify-end">
-        <div
-          className={cn(
-            "w-fit max-w-[86%] rounded-[18px] border border-primary/25 bg-primary/10 px-4 py-3.5",
-            "shadow-[inset_0_1px_0_0_oklch(var(--foreground)/0.06)]"
-          )}
-        >
-          <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">{message.text}</div>
+        <div data-message-surface="user" className="max-w-[86%] px-4 py-3">
+          <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-neutral-900 dark:text-white">{message.text}</div>
         </div>
       </div>
     );
@@ -3468,7 +2870,7 @@ const Bubble = React.memo(function Bubble({
   if (message.role === "assistant") {
     return (
       <div className="w-full">
-        <div className="max-w-[78ch] break-words text-sm leading-relaxed text-foreground/92">
+        <div data-message-surface="assistant" className="max-w-[78ch] break-words px-4 py-3 text-sm leading-relaxed">
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
             {message.text}
           </ReactMarkdown>
@@ -3482,22 +2884,13 @@ const Bubble = React.memo(function Bubble({
     const { toolById, segments, remainingTools } = reasoningData;
     return (
       <div className="w-full">
-        <details className="group max-w-[78ch] rounded-[18px] border border-border/70 bg-background/24 px-4 py-3 shadow-[inset_0_1px_0_0_oklch(var(--foreground)/0.04)]">
-          <summary
-            className={cn(
-              "flex cursor-pointer list-none items-center gap-2 text-xs font-medium text-muted-foreground",
-              "select-none [&::-webkit-details-marker]:hidden"
-            )}
-          >
-            <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" />
-            <span>Reasoning trace</span>
-          </summary>
+        <Disclosure label="Reasoning trace" className="max-w-[78ch]">
           <div className="mt-2 space-y-2">
             {segments.length
               ? segments.map((seg, idx) => {
                   if (seg.kind === "markdown") {
                     return (
-                      <div key={`md_${idx}`} className="break-words text-sm leading-relaxed text-foreground/70">
+                      <div key={`md_${idx}`} className="break-words text-sm leading-relaxed text-neutral-900/70 dark:text-white/70">
                         <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                           {seg.text}
                         </ReactMarkdown>
@@ -3509,7 +2902,7 @@ const Bubble = React.memo(function Bubble({
                   return <ToolBubble key={msg.id} message={msg} />;
                 })
               : (
-                  <div className="break-words text-sm leading-relaxed text-foreground/70">
+                  <div className="break-words text-sm leading-relaxed text-neutral-900/70 dark:text-white/70">
                     <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                       {message.text}
                     </ReactMarkdown>
@@ -3519,7 +2912,7 @@ const Bubble = React.memo(function Bubble({
               ? remainingTools.map((t) => <ToolBubble key={t.id} message={t} />)
               : null}
           </div>
-        </details>
+        </Disclosure>
       </div>
     );
   }

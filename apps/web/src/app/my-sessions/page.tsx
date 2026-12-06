@@ -2,14 +2,14 @@
 
 import * as React from "react";
 import { RefreshCw, Trash2, UserPlus, Users, X } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
+import { GlassPopover, GlassPopoverContent, GlassPopoverTitle, GlassPopoverTrigger } from "@/components/liquid-glass/glass-popover";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { Badge, EmptyState, InlineError, PanelCard, Skeleton, StatCard } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Button, Input } from "@/components/argus-ui/controls";
 import type { AdminAgentEntry, AdminSessionRow } from "@/lib/admin";
 import { formatInt } from "@/lib/format";
 import { useGatewayWsUrlState } from "@/lib/gateway";
@@ -271,7 +271,7 @@ export default function SessionsPage() {
         </div>
 
         <PanelCard title="Your sessions" contentClassName="space-y-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
             <Badge tone="default">{formatInt(sessions.length)} total</Badge>
             <Badge tone="default">{formatInt(runningCount)} running</Badge>
             <Badge tone="default">{formatInt(containerCount)} containers</Badge>
@@ -282,7 +282,7 @@ export default function SessionsPage() {
               {Array.from({ length: 5 }).map((_, index) => (
                 <div
                   key={index}
-                  className="grid gap-3 border-t border-border/54 px-4 py-3 first:border-t-0 md:grid-cols-[1.4fr_1fr_1.35fr_1fr_0.8fr_0.7fr]"
+                  className="grid gap-3 border-t border-black/10 dark:border-white/10 px-4 py-3 first:border-t-0 md:grid-cols-[1.4fr_1fr_1.35fr_1fr_0.8fr_0.7fr]"
                 >
                   {Array.from({ length: 6 }).map((__, cellIndex) => (
                     <Skeleton key={cellIndex} className="h-4 w-full" />
@@ -291,9 +291,9 @@ export default function SessionsPage() {
               ))}
             </div>
           ) : sessions.length ? (
-            <div className="argus-table-shell">
+            <div className="argus-data-table">
               <table className="w-full border-collapse text-sm">
-                <thead className="argus-table-head text-left text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                <thead className="bg-black/5 dark:bg-white/5 text-left text-[10px] uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">
                   <tr>
                     <th className="px-4 py-3">Session</th>
                     <th className="px-4 py-3">Agent</th>
@@ -313,12 +313,12 @@ export default function SessionsPage() {
                     const shareUserIds = agentShareUserIds(agent);
                     const canShare = Boolean(agent?.isOwner && agent.agentId);
                     return (
-                      <tr key={sessionId || `${label}:${session.containerId || ""}:${index}`} className="border-t border-border/60">
+                      <tr key={sessionId || `${label}:${session.containerId || ""}:${index}`} className="border-t border-black/10 dark:border-white/10">
                         <td className="px-4 py-3">
                           <div className="min-w-0">
-                            <div className="truncate font-medium text-foreground">{label}</div>
+                            <div className="truncate font-medium text-neutral-900 dark:text-white">{label}</div>
                             {sessionId && label !== sessionId ? (
-                              <div className="mt-1 truncate font-mono text-[12.5px] text-muted-foreground">
+                              <div className="mt-1 truncate font-mono text-[12.5px] text-neutral-600 dark:text-neutral-400">
                                 {sessionId}
                               </div>
                             ) : null}
@@ -331,16 +331,24 @@ export default function SessionsPage() {
                         </td>
                         <td className="px-4 py-3">
                           <div className="min-w-0">
-                            <div className="truncate font-medium text-foreground">{agent?.shortName || sessionValue(session.agentId)}</div>
+                            <div className="truncate font-medium text-neutral-900 dark:text-white">{agent?.shortName || sessionValue(session.agentId)}</div>
                             {agentId ? (
-                              <div className="mt-1 truncate font-mono text-[12.5px] text-muted-foreground">{agentId}</div>
+                              <div className="mt-1 truncate font-mono text-[12.5px] text-neutral-600 dark:text-neutral-400">{agentId}</div>
                             ) : null}
                           </div>
                         </td>
                         <td className="px-4 py-3">
                           {canShare && agent ? (
-                            <div className="grid min-w-[260px] gap-2">
-                              <div className="flex flex-wrap gap-1.5">
+                            <GlassPopover>
+                              <div className="flex items-center gap-2">
+                                <GlassPopoverTrigger  aria-label={`Manage sharing for ${label}`}>
+                                  <Users aria-hidden="true" /> Manage
+                                </GlassPopoverTrigger>
+                                <span className="whitespace-nowrap text-xs text-neutral-600 dark:text-neutral-400">{shareUserIds.length} shared</span>
+                              </div>
+                              <GlassPopoverContent side="bottom" align="start" className="w-[min(21rem,calc(100vw-2rem))]">
+                                <GlassPopoverTitle>Manage sharing</GlassPopoverTitle>
+                                <div className="flex flex-wrap gap-2">
                                 {shareUserIds.length ? (
                                   shareUserIds.map((targetUserId) => {
                                     const sharedUser = sharedUsersById[String(targetUserId)] ?? null;
@@ -349,60 +357,58 @@ export default function SessionsPage() {
                                     return (
                                       <span
                                         key={targetUserId}
-                                        className="inline-flex max-w-full items-center gap-1 rounded-[999px] border border-border/70 bg-background/30 px-2 py-1 text-xs text-foreground"
+                                        className="inline-flex max-w-full items-center gap-1 rounded-[999px] border border-black/10 dark:border-white/10 bg-white/30 dark:bg-neutral-900/30 px-2 py-1 text-xs text-neutral-900 dark:text-white"
                                       >
-                                        <Users className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                        <Users className="h-3.5 w-3.5 shrink-0 text-neutral-600 dark:text-neutral-400" />
                                         <span className="max-w-[11rem] truncate">{sharedUserLabel(sharedUser, targetUserId)}</span>
-                                        <button
+                                        <Button
                                           type="button"
-                                          className="rounded-full p-0.5 text-muted-foreground transition hover:bg-destructive/12 hover:text-destructive"
+                                          size="sm"
+                                          variant="ghost"
+                                          className="w-8 px-0!"
                                           disabled={removing || loading || sharingAgentId === agent.agentId}
                                           onClick={() => void handleUnshare(agent, targetUserId)}
                                           aria-label={`Remove ${sharedUserLabel(sharedUser, targetUserId)}`}
                                         >
                                           <X className="h-3.5 w-3.5" />
-                                        </button>
+                                        </Button>
                                       </span>
                                     );
                                   })
                                 ) : (
-                                  <span className="text-xs text-muted-foreground">No shares</span>
+                                  <span className="text-xs text-neutral-600 dark:text-neutral-400">No shares</span>
                                 )}
                               </div>
-                              <div className="flex gap-2">
+                              <form className="grid gap-2" onSubmit={(event) => {
+                                event.preventDefault();
+                                if (!loading && sharingAgentId === null) void handleShare(agent.agentId);
+                              }}>
                                 <Input
-                                  className="h-8 text-xs"
+                                  aria-label="Account to share with"
                                   value={shareDraftByAgentId[agent.agentId] ?? ""}
-                                  onChange={(event) =>
+                                  onValueChange={(value) =>
                                     setShareDraftByAgentId((current) => ({
                                       ...current,
-                                      [agent.agentId]: event.target.value,
+                                      [agent.agentId]: value,
                                     }))
                                   }
-                                  onKeyDown={(event) => {
-                                    if (event.key === "Enter") {
-                                      event.preventDefault();
-                                      void handleShare(agent.agentId);
-                                    }
-                                  }}
                                   placeholder="email or username"
                                 />
                                 <Button
-                                  type="button"
-                                  size="sm"
+                                  type="submit"
                                   variant="secondary"
-                                  disabled={loading || sharingAgentId === agent.agentId || !String(shareDraftByAgentId[agent.agentId] || "").trim()}
-                                  onClick={() => void handleShare(agent.agentId)}
+                                  disabled={loading || sharingAgentId !== null || !String(shareDraftByAgentId[agent.agentId] || "").trim()}
                                 >
                                   <UserPlus className="h-4 w-4" />
                                   Share
                                 </Button>
-                              </div>
-                            </div>
+                              </form>
+                              </GlassPopoverContent>
+                            </GlassPopover>
                           ) : agent ? (
                             <Badge tone="default">{agent.isOwner ? "not owned" : "shared"}</Badge>
                           ) : (
-                            <span className="text-xs text-muted-foreground">-</span>
+                            <span className="text-xs text-neutral-600 dark:text-neutral-400">-</span>
                           )}
                         </td>
                         <td className="px-4 py-3 font-mono text-[12.5px]">{sessionValue(session.containerId)}</td>

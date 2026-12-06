@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
-import { AnimatedNumber } from "@/components/transitions";
+import { GlassBadge } from "@/components/liquid-glass/glass-badge";
+import { GlassCard } from "@/components/liquid-glass/glass-card";
 import { cn } from "@/lib/utils";
 
 export function PanelCard({
@@ -20,15 +21,14 @@ export function PanelCard({
   className?: string;
   contentClassName?: string;
 }) {
-  void eyebrow;
-  void subtitle;
-
   return (
-    <section className={cn("argus-shell-panel-soft rounded-[22px] p-4 md:p-5", className)}>
-      <div className="mb-4 border-b border-border/60 pb-3">
+    <section className={cn("min-w-0 rounded-2xl border border-black/10 bg-black/5 dark:border-white/10 dark:bg-white/5 rounded-[22px] p-4 md:p-5", className)}>
+      <div className="mb-4 border-b border-black/10 dark:border-white/10 pb-3">
         <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
           <div className="min-w-0">
-            <div className="text-[1.02rem] font-semibold tracking-[-0.02em] text-foreground">{title}</div>
+            {eyebrow ? <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400 mb-1.5">{eyebrow}</p> : null}
+            <h2 className="text-sm font-semibold">{title}</h2>
+            {subtitle ? <p className="mt-1 max-w-prose text-sm text-neutral-600 dark:text-neutral-400">{subtitle}</p> : null}
           </div>
           {action ? <div className="w-full md:w-auto md:max-w-[min(100%,40rem)]">{action}</div> : null}
         </div>
@@ -51,22 +51,17 @@ export function StatCard({
   hint?: string;
   className?: string;
 }) {
-  void hint;
-
-  return (
-    <div
-      className={cn(
-        "argus-metric-card rounded-[20px] px-4 py-4 md:px-[1.125rem] md:py-[1.125rem]",
-        tone === "primary" ? "argus-metric-card-primary" : null,
-        className,
-      )}
-    >
-      <div className="argus-surface-label">{label}</div>
-      <div className="mt-2 text-[clamp(1.5rem,2.1vw,2.3rem)] font-semibold tracking-[-0.05em] text-foreground">
-        <AnimatedNumber value={value} />
-      </div>
+  const summary = (
+    <div className="relative grid min-w-0 gap-1.5">
+      <div className="block text-sm font-medium text-neutral-700 dark:text-neutral-300">{label}</div>
+      <div className="break-words text-[clamp(1.45rem,2.3vw,2.45rem)] font-semibold leading-tight tracking-tight tabular-nums">{value}</div>
+      {hint ? <p className="text-xs text-neutral-600 dark:text-neutral-400">{hint}</p> : null}
     </div>
   );
+  const classes = cn("min-w-0 rounded-2xl border border-black/10 bg-black/5 dark:border-white/10 dark:bg-white/5 rounded-[18px] p-4 md:p-5", tone === "primary" && "", className);
+  return tone === "primary"
+    ? <GlassCard className={classes} tint={0.78} blur={2}>{summary}</GlassCard>
+    : <div className={classes}>{summary}</div>;
 }
 
 export function Fact({
@@ -79,11 +74,11 @@ export function Fact({
   mono?: boolean;
 }) {
   return (
-    <div className="min-w-0 border-l border-border/58 py-1.5 pl-3">
-      <div className="argus-surface-label">{label}</div>
+    <div className="min-w-0 border-l border-black/10 dark:border-white/10 py-1.5 pl-3">
+      <div className="block text-sm font-medium text-neutral-700 dark:text-neutral-300">{label}</div>
       <div
         className={cn(
-          "mt-2 break-words text-sm font-medium leading-6 text-foreground",
+          "mt-2 break-words text-sm font-medium leading-6 text-neutral-900 dark:text-white",
           mono ? "font-mono text-[12.5px]" : null,
         )}
       >
@@ -94,23 +89,22 @@ export function Fact({
 }
 
 export function EmptyState({ title, body }: { title: string; body?: string }) {
-  void body;
-
   return (
-    <div className="border-y border-dashed border-border/62 px-4 py-8 text-center">
-      <div className="mx-auto h-9 w-9 rounded-lg border border-border/58 bg-background/20" />
-      <div className="mt-4 text-base font-medium text-foreground">{title}</div>
+    <div className="border-y border-dashed border-black/10 dark:border-white/10 px-4 py-8 text-center">
+      <span className="mx-auto grid size-10 place-items-center rounded-xl border border-black/10 dark:border-white/10 bg-neutral-200 dark:bg-neutral-700 text-blue-700 dark:text-blue-300" aria-hidden="true">–</span>
+      <p className="mt-3 text-base font-medium text-neutral-900 dark:text-white">{title}</p>
+      {body ? <p className="mx-auto mt-1 max-w-prose text-sm text-neutral-600 dark:text-neutral-400">{body}</p> : null}
     </div>
   );
 }
 
 export function Skeleton({ className }: { className?: string }) {
-  return <div aria-hidden className={cn("argus-skeleton rounded-xl", className)} />;
+  return <div aria-hidden className={cn("bg-black/10 dark:bg-white/10 rounded-xl", className)} />;
 }
 
 export function InlineError({ message }: { message: string }) {
   return (
-    <div className="rounded-[18px] border border-destructive/36 bg-destructive/10 px-4 py-3 text-sm leading-6 text-destructive shadow-[inset_0_1px_0_0_oklch(var(--foreground)/0.04)]">
+    <div role="alert" className="rounded-[18px] border border-red-600/36 dark:border-red-400/36 bg-red-600/10 px-4 py-3 text-sm leading-6 text-red-700 dark:text-red-300 ">
       <div>{message}</div>
     </div>
   );
@@ -123,26 +117,14 @@ export function Badge({
   children: ReactNode;
   tone: "primary" | "success" | "warning" | "default";
 }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center rounded-md border px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]",
-        tone === "primary" ? "border-primary/28 bg-primary/10 text-primary" : null,
-        tone === "success" ? "border-emerald-500/28 bg-emerald-500/10 text-emerald-400" : null,
-        tone === "warning" ? "border-amber-500/28 bg-amber-500/10 text-amber-300" : null,
-        tone === "default" ? "border-border/72 bg-background/36 text-muted-foreground" : null,
-      )}
-    >
-      {children}
-    </span>
-  );
-}
-
-export function InfoPill({ label, value }: { label: string; value: string }) {
-  return (
-    <span className="inline-flex items-center gap-2 rounded-lg border border-border/70 bg-background/28 px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
-      <span className="text-muted-foreground/70">{label}</span>
-      <span className="text-foreground/85">{value}</span>
-    </span>
-  );
+  const textClass = {
+    primary: "bg-blue-600/10 text-blue-700 dark:text-blue-300",
+    success: "bg-green-600/10 text-green-700 dark:text-green-300",
+    warning: "bg-amber-600/10 text-amber-800 dark:text-amber-300",
+    default: "bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400",
+  }[tone];
+  if (typeof children === "string" && /^(web|tg|beta|new)$/i.test(children)) {
+    return <GlassBadge className={textClass}>{children}</GlassBadge>;
+  }
+  return <span className={cn("inline-flex items-center rounded-md px-2 py-1 text-xs font-semibold", textClass)}>{children}</span>;
 }

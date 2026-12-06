@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { AtSign, LockKeyhole, PlugZap } from "lucide-react";
+import { AtSign, LockKeyhole } from "lucide-react";
 
 import type { ConsoleUser, IssuedDeveloperApiKey } from "@/lib/auth";
 import { fetchAuthMe, fetchAuthStatus, loginWithPassword, logoutSession, registerWithPassword } from "@/lib/auth";
@@ -13,9 +13,10 @@ import {
   useStoredGatewayAuthToken,
   useStoredGatewayWsUrl,
 } from "@/lib/gateway";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { cn } from "@/lib/utils";
+import { Button, Input } from "@/components/argus-ui/controls";
+import { Brand } from "@/components/argus-ui/brand";
+import { ThemeButton } from "@/components/argus-ui/theme-button";
+import { GlassTabs } from "@/components/liquid-glass/glass-tabs";
 
 interface AdminGateProps {
   children: React.ReactNode;
@@ -196,153 +197,107 @@ export function AdminGate({ children }: AdminGateProps) {
     [allowRegistration, hasUsers, hydrated, loading, logout, refresh, storedToken, user]
   );
 
-  if (!hydrated || loading) {
+  if (!hydrated || loading || (adminRouteRequested && user && !user.isAdmin)) {
     return (
-      <div className="grid min-h-dvh place-items-center px-4 py-6">
-        <main className="w-full max-w-[22rem]">
-          <section className="argus-shell-panel-soft rounded-[28px] px-6 py-8">
-            <div className="flex items-center gap-3">
-              <span className="argus-shell-glyph flex h-11 w-11 items-center justify-center rounded-[14px] border border-border/72">
-                <PlugZap className="h-[18px] w-[18px] text-primary" />
-              </span>
-              <div className="text-sm font-semibold uppercase tracking-[0.2em] text-foreground">Argus</div>
-            </div>
-          </section>
-        </main>
-      </div>
+      <main id="argus-main" tabIndex={-1} className="grid min-h-dvh place-items-center p-4" aria-busy="true">
+        <section className="min-w-0 w-full max-w-md rounded-2xl border border-black/10 bg-white p-4 dark:border-white/10 dark:bg-white/5" role="status">
+          <Brand />
+          <p className="mt-5 text-sm text-neutral-600 dark:text-neutral-400">{user && adminRouteRequested && !user.isAdmin ? "Redirecting…" : "Loading workspace…"}</p>
+        </section>
+      </main>
     );
   }
 
   if (!user) {
     return (
       <AuthContext.Provider value={contextValue}>
-        <div className="grid min-h-dvh place-items-center px-4 py-6">
-          <main className="w-full max-w-[26rem]">
-            <section className="argus-shell-panel-soft rounded-[30px] px-6 py-7 md:px-7 md:py-8">
-              <div className="flex items-center gap-3">
-                <span className="argus-shell-glyph flex h-11 w-11 items-center justify-center rounded-[14px] border border-border/72">
-                  <PlugZap className="h-[18px] w-[18px] text-primary" />
-                </span>
-                <div className="text-sm font-semibold uppercase tracking-[0.2em] text-foreground">Argus</div>
-              </div>
+        <main id="argus-main" tabIndex={-1} className="mx-auto grid min-h-dvh w-full max-w-5xl content-center items-start gap-3 p-3 lg:grid-cols-2">
+          <div className="grid min-w-0 content-start gap-3 rounded-2xl border border-black/10 bg-black/5 p-4 dark:border-white/10 dark:bg-white/5">
+            <div className="flex items-center justify-between gap-4">
+              <Brand />
+              <ThemeButton />
+            </div>
+            <div>
+              <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400"><span /> Gateway operations</p>
+              <p className="text-2xl font-semibold">Your agent workspace.</p>
+              <p className="max-w-prose text-sm text-neutral-600 dark:text-neutral-400">Connect devices, manage agents and credentials, and follow gateway activity in one place.</p>
+            </div>
+          </div>
 
-              <div className="mt-6 flex gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={mode === "login" ? "default" : "secondary"}
-                  className="min-w-[6.5rem]"
-                  onClick={() => {
-                    setMode("login");
-                    setError(null);
-                  }}
-                >
-                  Sign in
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={mode === "register" ? "default" : "secondary"}
-                  className="min-w-[8rem]"
-                  disabled={!allowRegistration}
-                  onClick={() => {
-                    if (!allowRegistration) return;
-                    setMode("register");
-                    setError(null);
-                  }}
-                >
-                  Create account
-                </Button>
-              </div>
+          <section className="min-w-0 w-full max-w-md rounded-2xl border border-black/10 bg-white p-4 dark:border-white/10 dark:bg-white/5" aria-labelledby="mx-auto grid min-h-dvh w-full max-w-5xl content-center items-start gap-3 p-3 lg:grid-cols-2-title">
+            <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">Workspace access</p>
+            <h1 id="mx-auto grid min-h-dvh w-full max-w-5xl content-center items-start gap-3 p-3 lg:grid-cols-2-title" className="mt-2 text-3xl font-semibold tracking-tight">
+              {mode === "register" ? "Create your account" : "Sign in to Argus"}
+            </h1>
 
-              {!allowRegistration ? (
-                <div className="mt-4 rounded-[18px] border border-border/70 bg-background/24 px-4 py-3 text-sm leading-6 text-muted-foreground">
-                  Registration is disabled on this gateway. Sign in with an existing account.
+            {allowRegistration ? (
+              <GlassTabs
+                aria-label="Account access"
+                className="mt-5"
+                size="lg"
+                value={mode}
+                options={[
+                  { value: "login", label: "Sign in" },
+                  { value: "register", label: "Create account" },
+                ]}
+                onValueChange={(next) => {
+                  setMode(next);
+                  setPassword("");
+                  setError(null);
+                }}
+              />
+            ) : (
+              <p className="mt-3 text-sm leading-6 text-neutral-600 dark:text-neutral-400">
+                Registration is disabled on this gateway. Sign in with an existing account.
+              </p>
+            )}
+
+            <form className="mt-6 grid gap-4" onSubmit={handleSubmit} aria-busy={submitting}>
+              <div className="grid gap-2">
+                <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="argus-email">
+                  {mode === "login" ? "Email or Telegram ID" : "Email"}
+                </label>
+                <Input
+                  id="argus-email"
+                  name="email"
+                  size="lg"
+                  type={mode === "login" ? "text" : "email"}
+                  autoComplete={mode === "login" ? "username" : "email"}
+                  value={email}
+                  onValueChange={setEmail}
+                  placeholder={mode === "login" ? "name@example.com or Telegram ID" : "name@example.com"}
+                  spellCheck={false}
+                />
+              </div>
+              <div className="grid gap-2">
+                <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="argus-password">Password</label>
+                <Input
+                  id="argus-password"
+                  name="password"
+                  size="lg"
+                  type="password"
+                  autoComplete={mode === "login" ? "current-password" : "new-password"}
+                  value={password}
+                  onValueChange={setPassword}
+                  placeholder="Password"
+                  spellCheck={false}
+                />
+              </div>
+              {mode === "register" && requireInvite ? (
+                <div className="grid gap-2">
+                  <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="argus-invite">Invite code</label>
+                  <Input id="argus-invite" name="invite" size="lg" value={inviteCode} onValueChange={setInviteCode}
+                    clearable={false} placeholder="Invite code" autoComplete="off" spellCheck={false} />
                 </div>
               ) : null}
-
-              <form className="mt-6 space-y-4" onSubmit={handleSubmit}>
-                <div className="grid gap-1.5">
-                  <label className="argus-surface-label" htmlFor="argus-email">
-                    {mode === "login" ? "Email or Telegram ID" : "Email"}
-                  </label>
-                  <Input
-                    id="argus-email"
-                    type={mode === "login" ? "text" : "email"}
-                    autoComplete={mode === "login" ? "username" : "email"}
-                    value={email}
-                    onChange={(event) => setEmail(event.target.value)}
-                    placeholder={mode === "login" ? "name@company.com or 123456789" : "name@company.com"}
-                    spellCheck={false}
-                  />
-                </div>
-
-                <div className="grid gap-1.5">
-                  <label className="argus-surface-label" htmlFor="argus-password">
-                    Password
-                  </label>
-                  <Input
-                    id="argus-password"
-                    type="password"
-                    autoComplete={mode === "login" ? "current-password" : "new-password"}
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                    placeholder="Password"
-                    spellCheck={false}
-                  />
-                </div>
-
-                {mode === "register" && requireInvite ? (
-                  <div className="grid gap-1.5">
-                    <label className="argus-surface-label" htmlFor="argus-invite">
-                      Invite Code
-                    </label>
-                    <Input
-                      id="argus-invite"
-                      value={inviteCode}
-                      onChange={(event) => setInviteCode(event.target.value)}
-                      placeholder="invite code"
-                      autoComplete="off"
-                      spellCheck={false}
-                    />
-                  </div>
-                ) : null}
-
-                {error ? (
-                  <div className="rounded-[18px] border border-destructive/36 bg-destructive/10 px-4 py-3 text-sm leading-6 text-destructive">
-                    {error}
-                  </div>
-                ) : null}
-
-                <Button
-                  type="submit"
-                  size="lg"
-                  className="w-full justify-center"
-                  disabled={submitting || (mode === "register" && !allowRegistration)}
-                >
-                  {mode === "register" ? <AtSign className="h-4 w-4" /> : <LockKeyhole className="h-4 w-4" />}
-                  <span className={cn(submitting ? "opacity-80" : null)}>
-                    {submitting ? "Working…" : mode === "register" ? "Create account" : "Sign in"}
-                  </span>
-                </Button>
-              </form>
-            </section>
-          </main>
-        </div>
-      </AuthContext.Provider>
-    );
-  }
-
-  if (adminRouteRequested && !user.isAdmin) {
-    return (
-      <AuthContext.Provider value={contextValue}>
-        <div className="grid min-h-dvh place-items-center px-4 py-6">
-          <main className="w-full max-w-[20rem]">
-            <section className="argus-shell-panel-soft rounded-[28px] px-6 py-8">
-              <div className="text-sm font-medium text-foreground">Redirecting…</div>
-            </section>
-          </main>
-        </div>
+              {error ? <p role="alert" className="rounded-xl border border-red-600/40 dark:border-red-400/40 bg-red-600/10 p-3 text-sm text-red-700 dark:text-red-300">{error}</p> : null}
+              <Button type="submit" size="lg" className="w-full" disabled={submitting || (mode === "register" && !allowRegistration)}
+                iconPosition="start" icon={mode === "register" ? <AtSign aria-hidden="true" /> : <LockKeyhole aria-hidden="true" />}>
+                {submitting ? "Working…" : mode === "register" ? "Create account" : "Sign in"}
+              </Button>
+            </form>
+          </section>
+        </main>
       </AuthContext.Provider>
     );
   }

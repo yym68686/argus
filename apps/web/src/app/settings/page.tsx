@@ -2,13 +2,13 @@
 
 import React from "react";
 import { Bot, CheckCircle2, KeyRound, RefreshCw, Save, Trash2, XCircle } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
+import { useConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState, Fact, InlineError, PanelCard, Skeleton, StatCard } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Button, Input } from "@/components/argus-ui/controls";
 import {
   type AdminOverviewResponse,
   type GatewayApiAccessSettingsResponse,
@@ -36,6 +36,7 @@ export default function SettingsPage() {
 }
 
 function AdminSettingsPage() {
+  const { confirm, confirmDialog } = useConfirmDialog();
   const [wsUrl, setWsUrl] = useGatewayWsUrlState();
   const [overview, setOverview] = React.useState<AdminOverviewResponse | null>(null);
   const [gatewayAccess, setGatewayAccess] = React.useState<GatewayApiAccessSettingsResponse | null>(null);
@@ -134,6 +135,7 @@ function AdminSettingsPage() {
 
   const clearGatewayApiKey = React.useCallback(async () => {
     if (!wsUrl.trim()) return;
+    if (!await confirm({ title: "Clear gateway API key override?", confirmLabel: "Clear key" })) return;
     setGatewayApiBusy(true);
     try {
       const next = await updateGatewayApiSettings(wsUrl, { apiKey: null });
@@ -146,10 +148,11 @@ function AdminSettingsPage() {
     } finally {
       setGatewayApiBusy(false);
     }
-  }, [wsUrl]);
+  }, [confirm, wsUrl]);
 
   const clearGatewayBaseUrl = React.useCallback(async () => {
     if (!wsUrl.trim()) return;
+    if (!await confirm({ title: "Clear gateway base URL override?", confirmLabel: "Clear URL" })) return;
     setGatewayApiBusy(true);
     try {
       const next = await updateGatewayApiSettings(wsUrl, { baseUrl: null });
@@ -161,7 +164,7 @@ function AdminSettingsPage() {
     } finally {
       setGatewayApiBusy(false);
     }
-  }, [wsUrl]);
+  }, [confirm, wsUrl]);
 
   const saveTelegramToken = React.useCallback(async () => {
     if (!wsUrl.trim()) return;
@@ -185,6 +188,7 @@ function AdminSettingsPage() {
 
   const clearTelegramToken = React.useCallback(async () => {
     if (!wsUrl.trim()) return;
+    if (!await confirm({ title: "Clear Telegram bot token override?", confirmLabel: "Clear token" })) return;
     setTelegramTokenBusy(true);
     try {
       const next = await updateTelegramBotTokenSettings(wsUrl, null);
@@ -196,7 +200,7 @@ function AdminSettingsPage() {
     } finally {
       setTelegramTokenBusy(false);
     }
-  }, [wsUrl]);
+  }, [confirm, wsUrl]);
 
   return (
     <ConsoleShell
@@ -205,7 +209,7 @@ function AdminSettingsPage() {
         <div className="flex flex-wrap items-center gap-2">
           <Input
             value={wsUrl}
-            onChange={(event) => setWsUrl(event.target.value)}
+            onValueChange={setWsUrl}
             className="w-[min(30rem,100%)]"
             placeholder="Gateway wss://.../ws"
             spellCheck={false}
@@ -217,13 +221,14 @@ function AdminSettingsPage() {
         </div>
       }
     >
+      {confirmDialog}
       {error ? <InlineError message={error} /> : null}
 
       <div className="grid gap-4">
         {showSkeleton ? (
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             {Array.from({ length: 4 }).map((_, index) => (
-              <div key={index} className="argus-metric-card rounded-[20px] p-4">
+              <div key={index} className="min-w-0 rounded-2xl border border-black/10 bg-black/5 dark:border-white/10 dark:bg-white/5 rounded-[20px] p-4">
                 <Skeleton className="h-3 w-24 rounded-full" />
                 <Skeleton className="mt-3 h-8 w-28" />
                 <Skeleton className="mt-3 h-3 w-full max-w-[14rem]" />
@@ -267,7 +272,7 @@ function AdminSettingsPage() {
                   {Array.from({ length: 4 }).map((_, index) => (
                     <div
                       key={index}
-                      className="min-w-0 border-l border-border/58 py-1.5 pl-3"
+                      className="min-w-0 border-l border-black/10 dark:border-white/10 py-1.5 pl-3"
                     >
                       <Skeleton className="h-3 w-20 rounded-full" />
                       <Skeleton className="mt-3 h-5 w-24" />
@@ -308,28 +313,28 @@ function AdminSettingsPage() {
                   >
                     <div className="grid gap-3 lg:grid-cols-[minmax(0,1.2fr)_minmax(13rem,0.8fr)]">
                       <div className="grid gap-1.5">
-                        <label htmlFor="gateway-openai-base-url" className="text-xs font-medium text-muted-foreground">
+                        <label htmlFor="gateway-openai-base-url" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
                           Base URL
                         </label>
                         <Input
                           id="gateway-openai-base-url"
                           type="url"
                           value={gatewayBaseUrlDraft}
-                          onChange={(event) => setGatewayBaseUrlDraft(event.target.value)}
+                          onValueChange={setGatewayBaseUrlDraft}
                           placeholder="https://api.openai.com/v1"
                           autoComplete="off"
                           spellCheck={false}
                         />
                       </div>
                       <div className="grid gap-1.5">
-                        <label htmlFor="gateway-openai-api-key" className="text-xs font-medium text-muted-foreground">
+                        <label htmlFor="gateway-openai-api-key" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
                           API key
                         </label>
                         <Input
                           id="gateway-openai-api-key"
                           type="password"
                           value={gatewayApiKeyDraft}
-                          onChange={(event) => setGatewayApiKeyDraft(event.target.value)}
+                          onValueChange={setGatewayApiKeyDraft}
                           placeholder={gatewayAccess?.hasStoredGatewayOpenaiApiKey ? "Replace stored key" : "Set API key"}
                           autoComplete="off"
                           spellCheck={false}
@@ -372,7 +377,7 @@ function AdminSettingsPage() {
             <PanelCard
               title="Telegram Bot"
               action={
-                <div className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-border/70 bg-background/28 px-3 text-xs font-medium text-muted-foreground">
+                <div className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-black/10 dark:border-white/10 bg-white/28 dark:bg-neutral-900/28 px-3 text-xs font-medium text-neutral-600 dark:text-neutral-400">
                   <Bot className="h-4 w-4" />
                   {telegramBotToken?.source || "unknown"}
                 </div>
@@ -383,7 +388,7 @@ function AdminSettingsPage() {
                   {Array.from({ length: 3 }).map((_, index) => (
                     <div
                       key={index}
-                      className="min-w-0 border-l border-border/58 py-1.5 pl-3"
+                      className="min-w-0 border-l border-black/10 dark:border-white/10 py-1.5 pl-3"
                     >
                       <Skeleton className="h-3 w-24 rounded-full" />
                       <Skeleton className="mt-3 h-5 w-28" />
@@ -412,7 +417,7 @@ function AdminSettingsPage() {
                     <Input
                       type="password"
                       value={telegramTokenDraft}
-                      onChange={(event) => setTelegramTokenDraft(event.target.value)}
+                      onValueChange={setTelegramTokenDraft}
                       placeholder="123456789:AA..."
                       autoComplete="off"
                       spellCheck={false}
@@ -435,13 +440,13 @@ function AdminSettingsPage() {
               )}
             </PanelCard>
 
-            <PanelCard title="Connection" className="argus-data-grid">
+            <PanelCard title="Connection" >
               {showSkeleton ? (
                 <div className="grid gap-3 lg:grid-cols-2">
                   {Array.from({ length: 6 }).map((_, index) => (
                     <div
                       key={index}
-                      className="min-w-0 border-l border-border/58 py-1.5 pl-3"
+                      className="min-w-0 border-l border-black/10 dark:border-white/10 py-1.5 pl-3"
                     >
                       <Skeleton className="h-3 w-24 rounded-full" />
                       <Skeleton className="mt-3 h-5 w-full" />
@@ -485,7 +490,7 @@ function AdminSettingsPage() {
                   {Array.from({ length: 4 }).map((_, index) => (
                     <div
                       key={index}
-                      className="min-w-0 border-l border-border/58 py-1.5 pl-3"
+                      className="min-w-0 border-l border-black/10 dark:border-white/10 py-1.5 pl-3"
                     >
                       <Skeleton className="h-3 w-24 rounded-full" />
                       <Skeleton className="mt-3 h-5 w-32" />
@@ -512,21 +517,21 @@ function AdminSettingsPage() {
 
 function ContractRow({ label, ok, detail }: { label: string; ok: boolean; detail: string }) {
   return (
-    <div className="flex items-center justify-between gap-3 border-l border-border/58 py-2.5 pl-3 pr-1">
+    <div className="flex items-center justify-between gap-3 border-l border-black/10 dark:border-white/10 py-2.5 pl-3 pr-1">
       <div className="flex min-w-0 items-center gap-3">
         <div
           className={cn(
             "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border",
             ok
               ? "border-emerald-500/28 bg-emerald-500/10 text-emerald-400"
-              : "border-border/70 bg-background/40 text-muted-foreground"
+              : "border-black/10 dark:border-white/10 bg-white/40 dark:bg-neutral-900/40 text-neutral-600 dark:text-neutral-400"
           )}
         >
           {ok ? <CheckCircle2 className="h-4 w-4" /> : <XCircle className="h-4 w-4" />}
         </div>
-        <div className="font-medium text-foreground">{label}</div>
+        <div className="font-medium text-neutral-900 dark:text-white">{label}</div>
       </div>
-      <code className="text-xs text-muted-foreground">{detail}</code>
+      <code className="text-xs text-neutral-600 dark:text-neutral-400">{detail}</code>
     </div>
   );
 }
