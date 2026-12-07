@@ -32,7 +32,7 @@ const administration: NavItem[] = [
   { href: "/settings", label: "Settings", icon: Settings2 },
 ];
 
-function ConsoleNav({ onNavigate }: { onNavigate: () => void }) {
+export function ConsoleNav({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const { user } = useAuth();
   const groups = user?.isAdmin
@@ -42,19 +42,23 @@ function ConsoleNav({ onNavigate }: { onNavigate: () => void }) {
   return (
     <nav className="grid gap-4" aria-label="Console">
       {groups.map(({ label, items }) => (
-        <div key={label} className="grid gap-2 [&>p]:text-xs [&>ul]:grid [&>ul]:gap-2">
-          <p>{label}</p>
+        <div key={label} className="grid gap-2 [&>ul]:grid [&>ul]:gap-2">
+          <p className="px-2 text-xs font-medium text-neutral-600 dark:text-neutral-400">{label}</p>
           <ul>
             {items.map(({ href, label, icon: Icon }) => {
               const active = pathname === href;
               return (
                 <li key={href}>
-                  <Button asChild variant={active ? "secondary" : "ghost"} className="w-full justify-start! px-3!">
-                    <Link href={href} prefetch={false} aria-current={active ? "page" : undefined} onClick={onNavigate}>
-                      <Icon aria-hidden="true" />
-                      {label}
-                    </Link>
-                  </Button>
+                  <Link
+                    href={href}
+                    prefetch={false}
+                    aria-current={active ? "page" : undefined}
+                    onClick={onNavigate}
+                    className="flex min-h-8 items-center gap-2 border-l-2 border-transparent px-2 py-1.5 text-sm font-medium hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#3291ff] aria-[current=page]:border-blue-600 aria-[current=page]:font-semibold aria-[current=page]:text-blue-700 dark:aria-[current=page]:border-blue-400 dark:aria-[current=page]:text-blue-300"
+                  >
+                    <Icon className="size-4 shrink-0" aria-hidden="true" />
+                    {label}
+                  </Link>
                 </li>
               );
             })}
@@ -65,7 +69,7 @@ function ConsoleNav({ onNavigate }: { onNavigate: () => void }) {
   );
 }
 
-export function ConsoleNavigation() {
+export function MobileConsoleNavigation() {
   const [open, setOpen] = useState(false);
   return (
     <GlassDialog open={open} onOpenChange={setOpen}>

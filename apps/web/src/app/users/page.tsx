@@ -786,7 +786,7 @@ export default function UsersPage() {
           eyebrow="Fleet roster"
           title={rosterTitle}
           action={
-            <div className="grid gap-2">
+            <div className="grid items-center gap-2 @lg:grid-cols-[auto_minmax(0,1fr)_auto]">
               <Button
                 type="button"
                 variant="secondary"
@@ -828,7 +828,7 @@ export default function UsersPage() {
                     key={user.userId}
                     className="border-t border-black/10 dark:border-white/10"
                   >
-                    <dl className="grid min-w-0 gap-3 py-4">
+                    <dl className="grid min-w-0 gap-3 py-4 @md:grid-cols-2 @xl:grid-cols-3 @4xl:grid-cols-4">
                       <RecordField label="User">
                         <div className="grid justify-items-start gap-2">
                           <Button variant={active ? "secondary" : "ghost"} aria-pressed={active} onClick={() => selectUser(user.userId)}
@@ -907,7 +907,7 @@ export default function UsersPage() {
                 subtitle={userIdentitySubtitle(detail.user)}
 
                 action={
-                  <div className="grid justify-items-start gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {detail.user.email ? <Badge tone="default">web</Badge> : null}
                     {detail.user.telegramProfile ? <Badge tone="default">tg</Badge> : null}
                     {detail.user.initialized ? (
@@ -920,7 +920,7 @@ export default function UsersPage() {
                   </div>
                 }
               >
-                <div className="grid gap-3">
+                <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
                   <Fact label="Email" value={detail.user.email || "—"} />
                   <Fact
                     label="Telegram ID"
@@ -957,7 +957,7 @@ export default function UsersPage() {
                       }}
                     >
                       <span className="text-sm font-medium text-neutral-900 dark:text-white">Agent creation limit</span>
-                      <div className="grid gap-2">
+                      <div className="grid items-end gap-2 @3xl:grid-cols-[minmax(0,1fr)_auto_auto]">
                         <Input
                           value={agentLimitDraft}
                           onValueChange={setAgentLimitDraft}
@@ -983,7 +983,7 @@ export default function UsersPage() {
                       </div>
                     </form>
 
-                    <div className="grid gap-3 border-t border-black/10 pt-4 dark:border-white/10">
+                    <div className="flex flex-wrap items-center gap-2 border-t border-black/10 pt-4 dark:border-white/10">
                       <div className="max-w-[48rem] text-sm leading-6 text-neutral-600 dark:text-neutral-400">
                         Remove this user and their agents, channel settings, Telegram profile, and console sessions.
                       </div>
@@ -1047,7 +1047,7 @@ export default function UsersPage() {
                       const state = agentProvisioningState(agent);
                       return (
                         <article key={agent.agentId} className="border-b border-black/10 py-4 dark:border-white/10">
-                          <div className="grid gap-4">
+                          <div className="grid gap-4 @xl:grid-cols-[minmax(0,1fr)_auto]">
                             <div className="min-w-0">
                               <div className="grid gap-2 justify-items-start">
                                 <div className="min-w-0 truncate font-medium text-neutral-900 dark:text-white">{agent.shortName || agent.agentId}</div>
@@ -1067,7 +1067,7 @@ export default function UsersPage() {
                               ) : null}
                             </div>
 
-                            <div className="grid gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               {!isCurrent ? (
                                 <Button
                                   type="button"
@@ -1093,7 +1093,7 @@ export default function UsersPage() {
                               {!agent.isDefault ? (
                                 <label className="grid gap-2">
                                   <span className="text-sm font-medium text-neutral-900 dark:text-white">Display name</span>
-                                  <div className="grid gap-2">
+                                  <div className="grid items-center gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
                                     <Input
                                       value={agentNameDraftById[agent.agentId] ?? agent.shortName ?? agent.agentId}
                                       onChange={(event) =>
@@ -1130,7 +1130,7 @@ export default function UsersPage() {
                                   </Button>
                                 </div>
 
-                              <div className="grid gap-3 border-t border-black/10 pt-4 dark:border-white/10">
+                              <div className="flex flex-wrap items-center gap-2 border-t border-black/10 pt-4 dark:border-white/10">
                                 <div className="text-xs leading-5 text-neutral-600 dark:text-neutral-400">
                                   <div className="break-all">
                                     agent id <code className="font-mono">{agent.agentId}</code>
@@ -1181,7 +1181,7 @@ export default function UsersPage() {
                           void createChannel();
                         }}
                       >
-                        <div className="grid gap-4">
+                        <div className="grid gap-4 min-w-0 @lg:grid-cols-2">
                           <label className="grid gap-2">
                             <span className="text-sm font-medium text-neutral-900 dark:text-white">Channel name</span>
                             <Input
@@ -1199,7 +1199,7 @@ export default function UsersPage() {
                               type="url"
                             />
                           </label>
-                          <label className="grid gap-2 md:col-span-2">
+                          <label className="grid gap-2 @lg:col-span-2">
                             <span className="text-sm font-medium text-neutral-900 dark:text-white">API key</span>
                             <Input
                               value={newChannelApiKey}
@@ -1223,7 +1223,7 @@ export default function UsersPage() {
 
                     {detail.channels.channels.length ? detail.channels.channels.map((channel) => (
                         <article key={channel.channelId} className="border-b border-black/10 py-4 dark:border-white/10">
-                          <div className="grid gap-4">
+                          <div className="grid gap-4 @xl:grid-cols-[minmax(0,1fr)_auto]">
                             <div className="min-w-0">
                               <div className="grid gap-2 justify-items-start">
                                 <div className="min-w-0 truncate font-medium text-neutral-900 dark:text-white">{channel.name}</div>
@@ -1251,7 +1251,7 @@ export default function UsersPage() {
                               ) : null}
                             </div>
 
-                            <div className="grid gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               {!channel.selected && channel.ready ? (
                                 <Button
                                   type="button"
@@ -1271,7 +1271,7 @@ export default function UsersPage() {
                               {channel.canRename ? (
                                 <label className="grid gap-2">
                                   <span className="text-sm font-medium text-neutral-900 dark:text-white">Display name</span>
-                                  <div className="grid gap-2">
+                                  <div className="grid items-center gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
                                     <Input
                                       value={channelNameDraftById[channel.channelId] ?? channel.name}
                                       onChange={(event) =>
@@ -1294,7 +1294,7 @@ export default function UsersPage() {
                               {channel.canSetKey ? (
                                 <label className="grid gap-2">
                                   <span className="text-sm font-medium text-neutral-900 dark:text-white">API key</span>
-                                  <div className="grid gap-2">
+                                  <div className="grid items-center gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
                                     <Input
                                       value={channelKeyDraftById[channel.channelId] ?? ""}
                                       onChange={(event) =>
@@ -1316,7 +1316,7 @@ export default function UsersPage() {
                                 </label>
                               ) : null}
 
-                              <div className="grid gap-2 border-t border-black/10 pt-4 dark:border-white/10">
+                              <div className="flex flex-wrap items-center gap-2 border-t border-black/10 pt-4 dark:border-white/10">
                                 {channel.canAdminToggleAccess
                                   ? gatewayAccessActions(channel).map((action) => (
                                       <Button
@@ -1370,7 +1370,7 @@ export default function UsersPage() {
                       ].join(":")}
                       className="border-t border-black/10 dark:border-white/10"
                     >
-                      <dl className="grid min-w-0 gap-3 py-4">
+                      <dl className="grid min-w-0 gap-3 py-4 @md:grid-cols-2 @xl:grid-cols-3 @4xl:grid-cols-4">
                         <RecordField label="When" className="text-neutral-600 dark:text-neutral-400">{formatWhen(entry.createdAtMs)}</RecordField>
                         <RecordField label="Agent" className="font-mono text-[12.5px]">{entry.agentId || "—"}</RecordField>
                         <RecordField label="Channel">{entry.channelName || entry.channelId || "—"}</RecordField>
@@ -1467,7 +1467,7 @@ function UserDetailSkeleton({ label }: { label: string }) {
         title={label}
 
       >
-        <div className="grid gap-3">
+        <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
           {Array.from({ length: 8 }).map((_, index) => (
             <div
               key={index}

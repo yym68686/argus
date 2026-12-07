@@ -13,7 +13,6 @@ import { cn } from "@/lib/utils";
 import { Button, Input, Select } from "@/components/argus-ui/controls";
 import { Disclosure } from "@/components/argus-ui/disclosure";
 import { Fact, ContentSection } from "@/components/console-primitives";
-import { labelMarkdownTables } from "./markdown-tables";
 import { ChatComposer, WorkbenchHistory, type SessionRow, type ThreadRow } from "./workbench-view";
 import { buildGatewayHeaders, useGatewayWsUrlState, withGatewayAdminToken } from "@/lib/gateway";
 
@@ -2499,12 +2498,12 @@ export default function Page() {
       }
       header={
         <div className="grid min-w-0 gap-3">
-          <div className="grid gap-3">
+          <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="min-w-0">
-              <h1 className="break-words text-2xl font-semibold">Workbench</h1>
+              <h1 className="wrap-anywhere text-3xl font-semibold tracking-tight">Workbench</h1>
               {activePane === "chat" && activeThreadId ? <p className="mt-1 wrap-anywhere text-sm">{activeThreadTitle}</p> : null}
             </div>
-            <div className="grid gap-2">
+            <div className="grid min-w-0 items-end gap-2 @lg:grid-cols-[minmax(10rem,1fr)_auto]">
               <Select
                 label="Workbench view"
                 value={activePane}
@@ -2532,7 +2531,7 @@ export default function Page() {
               <label className="grid gap-2 text-sm font-medium">WebSocket URL
                 <Input value={wsUrl} onValueChange={setWsUrl} clearable={false} spellCheck={false} />
               </label>
-              <div className="grid gap-3">
+              <div className="grid min-w-0 gap-3 @lg:grid-cols-2">
                 <label className="grid gap-2 text-sm font-medium">CWD
                   <Input size="lg" value={cwd} onValueChange={setCwd} spellCheck={false} />
                 </label>
@@ -2558,7 +2557,7 @@ export default function Page() {
             </div>
           </ContentSection>
           <ContentSection title="Connection status">
-            <div className="grid gap-3">
+            <div className="grid gap-3 @lg:grid-cols-2 @3xl:grid-cols-3">
               <Fact label="Connected" value={sessionsLoaded ? String(connectedSessionCount) : "—"} />
               <Fact label="Threads" value={String(loadedThreadCount)} />
               <Fact label="Session" value={activeSessionId || "—"} mono />
@@ -2570,17 +2569,19 @@ export default function Page() {
         </section>
       ) : null}
 
-      <section className={cn("min-h-[65dvh] min-w-0 grid-rows-[minmax(0,1fr)_auto] gap-3",
+      <section className={cn("h-[min(48rem,80dvh)] min-h-[25rem] min-w-0 grid-rows-[minmax(0,1fr)_auto] gap-3 border-t border-black/10 pt-5 dark:border-white/10",
         activePane === "chat" ? "grid" : "hidden")} aria-label="Chat">
         <div ref={chatScrollRef} className="min-h-0 overflow-auto" aria-label="Conversation">
           <div className="mx-auto grid w-full max-w-5xl gap-3 px-1 py-2">
             {showChatEmptyState ? (
-              <ContentSection title="No thread" subtitle="Select a thread from History, or create a new session.">
-                <div className="grid gap-2">
+              <div className="grid justify-items-start gap-3 py-2">
+                <h2 className="text-lg font-semibold">No thread</h2>
+                <p className="text-sm text-neutral-600 dark:text-neutral-400">Select a thread from History or create a new session.</p>
+                <div className="flex flex-wrap gap-2">
                   <Button variant="secondary" onClick={() => setActivePane("connection")}>Connection settings</Button>
                   <Button disabled={!hasEndpoint || sessionsBusy} onClick={newSession}>New session</Button>
                 </div>
-              </ContentSection>
+              </div>
             ) : null}
             {displayMessages.map((message, index) => (
               <React.Fragment key={message.id}>
@@ -2649,23 +2650,21 @@ const markdownComponents = {
       {children}
     </pre>
   ),
-  table: ({ children }) => <table role="table" className="my-3 block w-full text-sm">{children}</table>,
-  thead: ({ children }) => <thead role="rowgroup" className="sr-only">{children}</thead>,
-  tbody: ({ children }) => <tbody role="rowgroup" className="block">{children}</tbody>,
-  tr: ({ children }) => <tr role="row" className="grid min-w-0 gap-3 border-t border-black/10 py-3 dark:border-white/10">{children}</tr>,
-  th: ({ children }) => <th role="columnheader" scope="col">{children}</th>,
-  td: ({ children, node }) => (
-    <td role="cell" className="grid min-w-0 gap-1">
-      {node?.properties.dataLabel ? (
-        <span aria-hidden="true" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">{String(node.properties.dataLabel)}</span>
-      ) : null}
-      {children}
-    </td>
+  table: ({ children }) => (
+    <div className="my-3 min-w-0 max-w-full overflow-x-auto">
+      <table className="w-full border-collapse text-sm">{children}</table>
+    </div>
+  ),
+  th: ({ children, style }) => (
+    <th scope="col" style={style} className="border-b border-black/10 px-3 py-2 text-left font-semibold dark:border-white/10">{children}</th>
+  ),
+  td: ({ children, style }) => (
+    <td style={style} className="border-b border-black/10 px-3 py-2 align-top dark:border-white/10">{children}</td>
   ),
 } satisfies Components;
 
 function WorkbenchMarkdown({ children }: { children: string }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[labelMarkdownTables]} components={markdownComponents}>{children}</ReactMarkdown>;
+  return <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{children}</ReactMarkdown>;
 }
 
 function TurnProgress({

@@ -1,8 +1,8 @@
 # Liquid Glass migration
 
 - Official React source: [Liquid Glass UI at 240f035](https://github.com/bilalgursen/liquid-glass/tree/240f035e2157ef829b8855ea11abe10dda4d57c6/src/components/liquid-glass), copied verbatim into `src/components/liquid-glass` with its MIT license. Update the official files and their UI SDK dependencies together; do not edit the renderer in this repository.
-- `src/components/argus-ui` adapts props and business semantics. Argus uses a single vertical column at every width, with headings and dividers between sections. The official screen guidance covers the interaction components and their spacing. [Building a screen](https://liquidglass.onemorethink.dev/docs/layout)
-- Native HTML provides labeled records, Markdown, inline errors, loading placeholders and multiline editing. Markdown tables keep their headers and present each row vertically. Chat messages and multiline fields use the flat styles in `editor-surfaces.css`.
+- `src/components/argus-ui` adapts props and business semantics. The desktop shell shows the navigation sidebar by default. Main content flows vertically through flat sections separated by headings, spacing and divider lines. Related fields and controls can use multiple columns within a section. [Building a screen](https://liquidglass.onemorethink.dev/docs/layout)
+- Native HTML provides navigation links, section headings, labeled records, Markdown tables, inline errors, loading placeholders and multiline editing. Chat messages and multiline fields use the styles in `editor-surfaces.css`.
 
 | Surface | Official interaction components |
 | --- | --- |

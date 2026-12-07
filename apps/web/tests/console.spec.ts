@@ -113,6 +113,29 @@ const routes = {
   dashboard: "Dashboard", agents: "Agents", "my-sessions": "Sessions", devices: "Devices", "api-keys": "API Keys",
   usage: "Usage", "session-fleet": "All Sessions", users: "Users", settings: "Settings", nodes: "Nodes", workbench: "Workbench",
 };
+
+async function expectFlatContent(page: Page) {
+  await expect.poll(() => page.locator("main").evaluate((main) => {
+    const sections = [...main.querySelectorAll("section, article, form")]
+      .filter((section) => section.getClientRects().length > 0);
+    const framed = sections.filter((section) => {
+      const style = getComputedStyle(section);
+      const corners = [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius];
+      const borders = [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth];
+      return corners.some((corner) => corner !== "0px") || borders.every((width) => width !== "0px") ||
+        style.boxShadow !== "none" || style.backgroundColor !== "rgba(0, 0, 0, 0)";
+    });
+    const regions = sections.filter((section) => section.matches("section") && !section.querySelector("section"));
+    const bounds = regions.map((region) => region.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+    return {
+      overflow: document.documentElement.scrollWidth > innerWidth,
+      cards: main.querySelectorAll("[data-glass-card]").length,
+      framed: framed.map((section) => section.getAttribute("aria-label") ?? section.className),
+      sideBySide: bounds.some((region, index) => index > 0 && region.top < bounds[index - 1].bottom - 1),
+    };
+  })).toEqual({ overflow: false, cards: 0, framed: [], sideBySide: false });
+}
+
 for (const [route, title] of Object.entries(routes)) {
   test(`/${route} hydrates for an administrator`, async ({ page }) => {
     const errors: string[] = [];
@@ -121,31 +144,45 @@ for (const [route, title] of Object.entries(routes)) {
     if (route === "workbench") await mockWorkbench(page);
     expect((await page.goto(`/${route}`, { waitUntil: "domcontentloaded" }))?.status()).toBe(200);
     await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
-    for (const width of [1440, 375]) {
+    const sidebar = page.getByRole("complementary", { name: "Workspace sidebar", includeHidden: true });
+    for (const width of [1920, 1440, 1024, 768, 375]) {
       await page.setViewportSize({ width, height: 900 });
-      await expect.poll(() => page.evaluate(() => {
-        const main = document.querySelector("main")!;
-        const content = [main, ...main.querySelectorAll<HTMLElement>("section, header, div, form, ul, li, dl, tr")];
-        return {
-          overflow: document.documentElement.scrollWidth > innerWidth,
-          columns: content.filter((element) => {
-            const style = getComputedStyle(element);
-            return style.display === "grid" && style.gridTemplateColumns.trim().split(/\s+/).length > 1;
-          }).map((element) => element.className),
-          cards: main.querySelectorAll("[data-glass-card], aside").length,
-        };
-      })).toEqual({ overflow: false, columns: [], cards: 0 });
+      if (width >= 1024) {
+        await expect(sidebar).toBeVisible();
+        await expect(sidebar.locator('a[aria-current="page"]')).toHaveAttribute("href", `/${route}`);
+      } else {
+        await expect(sidebar).toBeHidden();
+      }
+      await expectFlatContent(page);
     }
-    await page.getByRole("button", { name: "Open navigation" }).click();
-    await expect(page.getByRole("navigation", { name: "Console" })).toBeVisible();
     expect(errors).toEqual([]);
     expect(unknown).toEqual([]);
   });
 }
 
+test("dashboard metrics use columns within a flat section and stack on narrow screens", async ({ page }) => {
+  await mockGateway(page, { webgl: false });
+  await page.goto("/dashboard");
+  const overview = page.getByRole("region", { name: "Activity overview" });
+  const account = page.getByRole("region", { name: "Account" });
+  const capacity = page.getByRole("region", { name: "Capacity" });
+  const agents = overview.getByText("Agents", { exact: true });
+  const tokens = overview.getByText("24h tokens", { exact: true });
+  const spend = overview.getByText("Est. spend", { exact: true });
+  await expect(spend).toBeVisible();
+  expect((await tokens.boundingBox())!.x).toBeGreaterThan((await agents.boundingBox())!.x);
+  expect((await spend.boundingBox())!.y).toBeCloseTo((await agents.boundingBox())!.y, 0);
+  const accountBox = (await account.boundingBox())!;
+  expect((await capacity.boundingBox())!.y).toBeGreaterThanOrEqual(accountBox.y + accountBox.height);
+  await page.setViewportSize({ width: 375, height: 900 });
+  expect((await spend.boundingBox())!.y).toBeGreaterThan((await agents.boundingBox())!.y);
+});
+
 test("sign-in, registration mode and non-admin scope", async ({ page }) => {
   const { requests } = await mockGateway(page, { admin: false, signedIn: false, registration: true });
   await page.goto("/dashboard");
+  await expect(page.getByRole("heading", { name: "Sign in to Argus" })).toBeVisible();
+  await expectFlatContent(page);
   await page.getByRole("combobox", { name: "Account access" }).click();
   await page.getByRole("option", { name: "Create account" }).click();
   await expect(page.getByLabel("Invite code")).toBeVisible();
@@ -262,6 +299,6 @@ test("Workbench restores threads, filters locally and does not send during compo
   await expect(table.getByRole("columnheader", { name: "Service" })).toHaveCount(1);
   const gateway = table.getByRole("cell", { name: "Gateway" });
   const healthy = table.getByRole("cell", { name: "Healthy" });
-  await expect(gateway).toHaveText("ServiceGateway");
-  expect((await gateway.boundingBox())!.y).toBeLessThan((await healthy.boundingBox())!.y);
+  await expect(gateway).toContainText("Gateway");
+  expect((await gateway.boundingBox())!.x).toBeLessThan((await healthy.boundingBox())!.x);
 });

@@ -7,7 +7,7 @@ import { toast } from "@/components/argus-ui/notifications";
 import { useAuth } from "@/components/admin-gate";
 import { GlassPopover, GlassPopoverContent, GlassPopoverTitle, GlassPopoverTrigger } from "@/components/liquid-glass/glass-popover";
 import { useConfirmDialog } from "@/components/confirm-dialog";
-import { Badge, EmptyState, InlineError, ContentSection, RecordField, Skeleton, Stat } from "@/components/console-primitives";
+import { Badge, EmptyState, InlineError, ContentSection, RecordField, Skeleton, Stat, MetricsSection } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input } from "@/components/argus-ui/controls";
 import type { AdminAgentEntry, AdminSessionRow } from "@/lib/admin";
@@ -263,12 +263,12 @@ export default function SessionsPage() {
       <div className="grid gap-4">
         {error ? <InlineError message={error} /> : null}
 
-        <div className="grid gap-3">
+        <MetricsSection title="Session overview">
           <Stat label="Sessions" value={formatInt(sessions.length)} tone="primary" />
           <Stat label="Running" value={formatInt(runningCount)} />
           <Stat label="Agents" value={formatInt(agentCount)} />
           <Stat label="Providers" value={formatInt(providerCount)} />
-        </div>
+        </MetricsSection>
 
         <ContentSection title="Your sessions" contentClassName="space-y-3">
           <div className="grid justify-items-start gap-2 text-xs text-neutral-600 dark:text-neutral-400">
@@ -303,7 +303,7 @@ export default function SessionsPage() {
                 const canShare = Boolean(agent?.isOwner && agent.agentId);
                 return (
                   <li key={sessionId || `${label}:${session.containerId || ""}:${index}`} className="border-t border-black/10 dark:border-white/10">
-                    <dl className="grid min-w-0 gap-3 py-4">
+                    <dl className="grid min-w-0 gap-3 py-4 @md:grid-cols-2 @xl:grid-cols-3 @4xl:grid-cols-4">
                       <RecordField label="Session">
                         <div className="min-w-0">
                           <div className="truncate font-medium text-neutral-900 dark:text-white">{label}</div>

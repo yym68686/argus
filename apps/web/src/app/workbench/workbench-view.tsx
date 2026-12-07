@@ -65,26 +65,24 @@ export function WorkbenchHistory(props: HistoryProps) {
   return (
     <div className="grid min-w-0 gap-3">
       <div className="grid gap-3 border-b border-black/10 pb-3 dark:border-white/10">
-        <div className="grid gap-2">
-          <h2 className="text-sm font-semibold">History</h2>
-          <div className="grid gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Input value={props.query} onValueChange={props.onQueryChange} start={<Search aria-hidden="true" />}
+            aria-label="Filter sessions" placeholder="Filter sessions…" clearLabel="Clear session filter" spellCheck={false}
+            className="@lg:max-w-sm" />
+          <div className="flex flex-wrap gap-2">
             <Button variant="secondary" aria-label="Refresh sessions"
               disabled={props.busy || !props.hasEndpoint} onClick={props.onRefresh}>
               <RefreshCw aria-hidden="true" className={cn(props.busy && "motion-safe:animate-spin")} />
               Refresh sessions
             </Button>
             <Button aria-label="New session" disabled={!props.hasEndpoint || props.busy} onClick={props.onNewSession}
-              icon={<Plus aria-hidden="true" />} iconPosition="start">New</Button>
+              icon={<Plus aria-hidden="true" />} iconPosition="start">New session</Button>
           </div>
         </div>
         <p className="text-xs text-neutral-600 dark:text-neutral-400">{props.connectedSessions} connected · {props.totalSessions ?? "—"} sessions · {props.totalThreads} threads</p>
       </div>
 
-      <div id={id} className="grid min-w-0 gap-3">
-        <div>
-          <Input value={props.query} onValueChange={props.onQueryChange} start={<Search aria-hidden="true" />}
-            aria-label="Filter sessions" placeholder="Filter sessions…" clearLabel="Clear session filter" spellCheck={false} />
-        </div>
+      <div className="grid min-w-0 gap-3">
         <div className="max-h-[45dvh] overflow-auto">
           {props.sessionError ? <p className="break-words p-3 text-sm text-red-700 dark:text-red-300" role="alert">{props.sessionError}</p> : null}
           {props.totalSessions === null && !props.sessionError ? (
@@ -103,15 +101,15 @@ export function WorkbenchHistory(props: HistoryProps) {
               const subtree = `${id}-session-${index}`;
               return (
                 <li key={sid || session.containerId || index} className={cn("grid gap-2 border-b border-black/10 py-3 dark:border-white/10", current && "border-l-2 border-blue-600 pl-3 dark:border-blue-400")}>
-                  <div className="grid gap-2">
-                    <Button className="w-full justify-start! px-0!" variant={current ? "secondary" : "ghost"}
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+                    <Button className="w-full justify-start! px-3!" variant={current ? "secondary" : "ghost"}
                       disabled={!sid} aria-expanded={expanded} aria-controls={subtree} onClick={() => props.onToggleSession(sid)}
                       title={name} icon={expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />} iconPosition="start">
                       <span className="truncate">{name}</span>
                     </Button>
                     <GlassDropdownMenu>
-                      <GlassDropdownMenuTrigger aria-label={`Session menu for ${name}`} disabled={!sid} className="w-full justify-start! px-0!">
-                        <MoreHorizontal aria-hidden="true" /> Session actions
+                      <GlassDropdownMenuTrigger aria-label={`Session menu for ${name}`} disabled={!sid} className="w-10 px-0!">
+                        <MoreHorizontal aria-hidden="true" />
                       </GlassDropdownMenuTrigger>
                       <GlassDropdownMenuContent align="end">
                         <GlassDropdownMenuItem onClick={() => props.onCopy(sid)}><Copy aria-hidden="true" /> Copy session ID</GlassDropdownMenuItem>
@@ -138,17 +136,17 @@ export function WorkbenchHistory(props: HistoryProps) {
                           const title = thread.preview.trim() || "Untitled thread";
                           const running = props.isThreadRunning(sid, thread.id);
                           return (
-                            <li key={thread.id} className="grid min-w-0 gap-2">
+                            <li key={thread.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-2">
                               <Button variant={selected ? "secondary" : "ghost"} aria-pressed={selected} title={title}
-                                className="w-full justify-start! px-0!" onClick={() => {
+                                className="w-full justify-start! px-3!" onClick={() => {
                                   props.onOpenThread(sid, thread.id);
                                 }}>
                                 {running ? <span className="inline-block size-1.5 rounded-full bg-neutral-400 data-[state=ok]:bg-green-600 dark:data-[state=ok]:bg-green-400 data-[state=warn]:bg-amber-500 shrink-0" data-state="ok" aria-label="Running" /> : null}
                                 <span className="truncate">{title}</span>
                               </Button>
                               <GlassDropdownMenu>
-                              <GlassDropdownMenuTrigger aria-label={`Thread menu for ${title}`} className="w-full justify-start! px-0!">
-                                <MoreHorizontal aria-hidden="true" /> Thread actions
+                                <GlassDropdownMenuTrigger aria-label={`Thread menu for ${title}`} className="w-10 px-0!">
+                                  <MoreHorizontal aria-hidden="true" />
                                 </GlassDropdownMenuTrigger>
                                 <GlassDropdownMenuContent align="end">
                                   <GlassDropdownMenuItem onClick={() => props.onCopy(thread.id)}><Copy aria-hidden="true" /> Copy thread ID</GlassDropdownMenuItem>
@@ -196,13 +194,15 @@ export function ChatComposer({
             event.preventDefault();
             if (prompt.trim()) onSend();
           }} />
-        {onStop ? <Button type="button" variant="destructive" aria-label="Stop"
-          onClick={onStop} disabled={stopDisabled}><XCircle aria-hidden="true" /> Stop</Button> : null}
-        <Button type="submit" disabled={!prompt.trim()} aria-label="Send">
-          <ArrowUp aria-hidden="true" /> Send
-        </Button>
+        <div className="flex flex-wrap justify-end gap-2">
+          {onStop ? <Button type="button" variant="destructive" aria-label="Stop"
+            onClick={onStop} disabled={stopDisabled}><XCircle aria-hidden="true" /> Stop</Button> : null}
+          <Button type="submit" disabled={!prompt.trim()} aria-label="Send">
+            <ArrowUp aria-hidden="true" /> Send
+          </Button>
+        </div>
       </div>
-      <div className="grid gap-1 px-1 text-xs text-neutral-600 dark:text-neutral-400">
+      <div className="flex flex-wrap justify-between gap-2 px-1 text-xs text-neutral-600 dark:text-neutral-400">
         <span>Shift + Enter for a new line</span>
         {prompt.trim().length ? <span>{prompt.trim().length} chars</span> : null}
       </div>

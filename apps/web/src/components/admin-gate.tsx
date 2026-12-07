@@ -213,7 +213,7 @@ export function AdminGate({ children }: AdminGateProps) {
       <AuthContext.Provider value={contextValue}>
         <main id="argus-main" tabIndex={-1} className="mx-auto grid min-h-dvh w-full max-w-xl content-center gap-6 overflow-x-clip px-6 py-8">
           <div className="grid min-w-0 content-start gap-3 border-b border-black/10 pb-6 dark:border-white/10">
-            <div className="grid justify-items-start gap-3">
+            <div className="flex items-center justify-between gap-3">
               <Brand />
               <ThemeButton />
             </div>

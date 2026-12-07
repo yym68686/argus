@@ -6,7 +6,7 @@ import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
 import { useConfirmDialog } from "@/components/confirm-dialog";
-import { EmptyState, Fact, InlineError, ContentSection, Skeleton, Stat } from "@/components/console-primitives";
+import { EmptyState, Fact, InlineError, ContentSection, Skeleton, Stat, MetricsSection } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input } from "@/components/argus-ui/controls";
 import {
@@ -206,7 +206,7 @@ function AdminSettingsPage() {
     <ConsoleShell
       title="Settings"
       actions={
-        <div className="grid justify-items-start gap-2">
+        <div className="flex flex-wrap items-end gap-2">
           <Input
             value={wsUrl}
             onValueChange={setWsUrl}
@@ -225,28 +225,30 @@ function AdminSettingsPage() {
       {error ? <InlineError message={error} /> : null}
 
       <div className="grid gap-4">
-        {showSkeleton ? (
-          <div className="grid gap-3">
-            {Array.from({ length: 4 }).map((_, index) => (
-              <div key={index} className="min-w-0 border-b border-black/10 py-3 dark:border-white/10">
-                <Skeleton className="h-3 w-24 rounded-full" />
-                <Skeleton className="mt-3 h-8 w-28" />
-                <Skeleton className="mt-3 h-3 w-full max-w-[14rem]" />
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="grid gap-3">
-            <Stat
-              label="Gateway health"
-              value={health?.ok ? "Healthy" : "Unknown"}
-              tone={health?.ok ? "primary" : "default"}
-            />
-            <Stat label="Gateway version" value={overview?.version || "unknown"} />
-            <Stat label="Tracked users" value={formatInt(overview?.totals.userCount)} />
-            <Stat label="Live sessions" value={formatInt(overview?.totals.sessionCount)} />
-          </div>
-        )}
+        <MetricsSection title="Gateway overview">
+          {showSkeleton ? (
+            <>
+              {Array.from({ length: 4 }).map((_, index) => (
+                <div key={index} className="min-w-0 border-b border-black/10 py-3 dark:border-white/10">
+                  <Skeleton className="h-3 w-24 rounded-full" />
+                  <Skeleton className="mt-3 h-8 w-28" />
+                  <Skeleton className="mt-3 h-3 w-full max-w-[14rem]" />
+                </div>
+              ))}
+            </>
+          ) : (
+            <>
+              <Stat
+                label="Gateway health"
+                value={health?.ok ? "Healthy" : "Unknown"}
+                tone={health?.ok ? "primary" : "default"}
+              />
+              <Stat label="Gateway version" value={overview?.version || "unknown"} />
+              <Stat label="Tracked users" value={formatInt(overview?.totals.userCount)} />
+              <Stat label="Live sessions" value={formatInt(overview?.totals.sessionCount)} />
+            </>
+          )}
+        </MetricsSection>
 
         <div className="grid gap-6">
           <section className="space-y-4">
@@ -268,7 +270,7 @@ function AdminSettingsPage() {
               }
             >
               {showSkeleton ? (
-                <div className="grid gap-3">
+                <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
                   {Array.from({ length: 4 }).map((_, index) => (
                     <div
                       key={index}
@@ -281,7 +283,7 @@ function AdminSettingsPage() {
                 </div>
               ) : (
                 <div className="grid gap-4">
-                  <div className="grid gap-3">
+                  <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
                     <Fact
                       label="Default access"
                       value={
@@ -311,7 +313,7 @@ function AdminSettingsPage() {
                       void saveGatewayApi();
                     }}
                   >
-                    <div className="grid gap-3">
+                    <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
                       <div className="grid gap-1.5">
                         <label htmlFor="gateway-openai-base-url" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
                           Base URL
@@ -341,7 +343,7 @@ function AdminSettingsPage() {
                         />
                       </div>
                     </div>
-                    <div className="grid justify-items-start gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button type="submit" disabled={gatewayApiBusy || !gatewayBaseUrlDraft.trim()}>
                         <Save className="h-4 w-4" />
                         {gatewayApiBusy ? "Saving…" : "Save API"}
@@ -366,7 +368,7 @@ function AdminSettingsPage() {
                       </Button>
                     </div>
                   </form>
-                  <div className="grid gap-3">
+                  <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
                     <Fact label="Responses URL" value={gatewayAccess?.gatewayOpenaiResponsesUrl || "—"} mono />
                     <Fact label="Models URL" value={gatewayAccess?.gatewayOpenaiModelsUrl || "—"} mono />
                   </div>
@@ -383,7 +385,7 @@ function AdminSettingsPage() {
               }
             >
               {showSkeleton ? (
-                <div className="grid gap-3">
+                <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
                   {Array.from({ length: 3 }).map((_, index) => (
                     <div
                       key={index}
@@ -396,7 +398,7 @@ function AdminSettingsPage() {
                 </div>
               ) : (
                 <div className="grid gap-4">
-                  <div className="grid gap-3">
+                  <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
                     <Fact label="Status" value={telegramBotToken?.configured ? "configured" : "missing"} />
                     <Fact label="Active token" value={telegramBotToken?.tokenMasked || "—"} mono />
                     <Fact
@@ -407,7 +409,7 @@ function AdminSettingsPage() {
                   </div>
                   {telegramBotToken?.error ? <InlineError message={telegramBotToken.error} /> : null}
                   <form
-                    className="grid gap-2"
+                    className="grid gap-2 @2xl:grid-cols-[minmax(0,1fr)_auto_auto]"
                     onSubmit={(event) => {
                       event.preventDefault();
                       void saveTelegramToken();
@@ -441,7 +443,7 @@ function AdminSettingsPage() {
 
             <ContentSection title="Connection" >
               {showSkeleton ? (
-                <div className="grid gap-3">
+                <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
                   {Array.from({ length: 6 }).map((_, index) => (
                     <div
                       key={index}
@@ -453,7 +455,7 @@ function AdminSettingsPage() {
                   ))}
                 </div>
               ) : (
-                <div className="grid gap-3">
+                <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
                   <Fact label="WebSocket" value={wsUrl || "—"} mono />
                   <Fact label="Version" value={overview?.version || "unknown"} />
                   <Fact label="Health" value={health?.ok ? "ok" : "unknown"} />
@@ -485,7 +487,7 @@ function AdminSettingsPage() {
 
             <ContentSection title="Deploy">
               {showSkeleton ? (
-                <div className="grid gap-3">
+                <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
                   {Array.from({ length: 4 }).map((_, index) => (
                     <div
                       key={index}
@@ -497,7 +499,7 @@ function AdminSettingsPage() {
                   ))}
                 </div>
               ) : overview ? (
-                <div className="grid gap-3">
+                <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
                   <Fact label="Tracked agents" value={formatInt(overview.totals.agentCount)} />
                   <Fact label="Channels" value={formatInt(overview.totals.channelCount)} />
                   <Fact label="24h requests" value={formatInt(overview.usage24h.requestCount)} />

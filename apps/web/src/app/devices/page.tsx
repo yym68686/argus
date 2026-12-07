@@ -182,14 +182,14 @@ export default function DevicesPage() {
                   const online = hostIsOnline(host);
                   return (
                     <div key={host.hostId} className="border-l border-black/10 dark:border-white/10 px-3 py-2.5">
-                      <div className="grid justify-items-start gap-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
                           <div className="font-medium text-neutral-900 dark:text-white">{hostLabel(host)}</div>
                           <div className="text-xs text-neutral-600 dark:text-neutral-400">{host.hostId}</div>
                         </div>
                         <Badge tone={online ? "success" : "default"}>{online ? "Connected" : "Offline"}</Badge>
                       </div>
-                      <div className="mt-3 grid gap-2">
+                      <div className="mt-3 grid gap-2 min-w-0 @lg:grid-cols-2">
                         <Fact label="Platform" value={host.platform || "unknown"} />
                         <Fact label="Last seen" value={formatStamp(host.lastSeenAtMs)} />
                       </div>
@@ -222,7 +222,7 @@ function ConnectCommandActions({
     detectedPlatform === "windows" ? ["windows", "unix"] : ["unix", "windows"];
 
   return (
-    <div className="grid justify-items-start gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       {platforms.map((platform) => (
         <Button
           key={platform}

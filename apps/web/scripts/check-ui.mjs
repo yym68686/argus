@@ -10,7 +10,6 @@ const nativeExceptions = new Map([
 ]);
 const rules = [
   { match: /<GlassCard\b|@\/components\/liquid-glass\/glass-card\b/, message: "Use flat content sections" },
-  { match: /\b(?:grid-cols-(?:[2-9]|\d{2,})\b|grid-cols-\[|flex-row\b|flex-wrap\b)/, message: "Keep page layout in a single column" },
   { match: /(?:["']sonner["']|@\/components\/(?:transitions|ui\/))/, message: "Use the official Liquid Glass components through argus-ui or their source path" },
   { match: /<(button|input|select|details|dialog|textarea)\b/g, message: "Unapproved native interaction control" },
 ];

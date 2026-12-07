@@ -4,7 +4,7 @@ import React from "react";
 import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
-import { Badge, EmptyState, Fact, InlineError, ContentSection, RecordField, Skeleton, Stat } from "@/components/console-primitives";
+import { Badge, EmptyState, Fact, InlineError, ContentSection, RecordField, Skeleton, Stat, MetricsSection } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Input, Select } from "@/components/argus-ui/controls";
 import { EntityOption } from "@/components/argus-ui/entity-option";
@@ -150,7 +150,7 @@ function AdminUsagePage() {
         <ContentSection
           title={selectedUserLabel || "Global"}
           action={
-            <div className="grid gap-3">
+            <div className="grid gap-3 @lg:grid-cols-[minmax(10rem,1fr)_6rem_6rem]">
               <Select
                 label="Account"
                 value={selectedUserId}
@@ -176,7 +176,7 @@ function AdminUsagePage() {
           }
 
         >
-          <div className="grid gap-3">
+          <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
             <Fact label="Selected user" value={selectedUserLabel || "All users"} />
             <Fact label="Window" value={hours.trim() ? `${hours.trim()}h` : "all"} />
             <Fact label="Rows" value={usageUnavailable ? "unavailable" : formatInt(usage?.events.length)} />
@@ -188,26 +188,30 @@ function AdminUsagePage() {
           <ContentSection title="Usage unavailable">
             <InlineError message={usageError || "Usage ledger is unavailable."} />
           </ContentSection>
-        ) : showUsageSkeleton ? (
-          <div className="grid gap-3">
-            {Array.from({ length: 4 }).map((_, index) => (
-              <div key={index} className="min-w-0 border-b border-black/10 py-3 dark:border-white/10">
-                <Skeleton className="h-3 w-24 rounded-full" />
-                <Skeleton className="mt-3 h-8 w-28" />
-                <Skeleton className="mt-3 h-3 w-full max-w-[14rem]" />
-              </div>
-            ))}
-          </div>
         ) : (
-          <div className="grid gap-3">
-            <Stat label="Filtered tokens" value={formatCompact(filteredSummary?.totalTokens)} tone="primary" />
-            <Stat label="Filtered requests" value={formatInt(filteredSummary?.requestCount)} />
-            <Stat
-              label="Input / output"
-              value={`${formatCompact(filteredSummary?.inputTokens)} / ${formatCompact(filteredSummary?.outputTokens)}`}
-            />
-            <Stat label="Est. cost" value={formatUsd(filteredSummary?.estimatedCostUsd)} />
-          </div>
+          <MetricsSection title="Usage totals">
+            {showUsageSkeleton ? (
+              <>
+                {Array.from({ length: 4 }).map((_, index) => (
+                  <div key={index} className="min-w-0 border-b border-black/10 py-3 dark:border-white/10">
+                    <Skeleton className="h-3 w-24 rounded-full" />
+                    <Skeleton className="mt-3 h-8 w-28" />
+                    <Skeleton className="mt-3 h-3 w-full max-w-[14rem]" />
+                  </div>
+                ))}
+              </>
+            ) : (
+              <>
+                <Stat label="Filtered tokens" value={formatCompact(filteredSummary?.totalTokens)} tone="primary" />
+                <Stat label="Filtered requests" value={formatInt(filteredSummary?.requestCount)} />
+                <Stat
+                  label="Input / output"
+                  value={`${formatCompact(filteredSummary?.inputTokens)} / ${formatCompact(filteredSummary?.outputTokens)}`}
+                />
+                <Stat label="Est. cost" value={formatUsd(filteredSummary?.estimatedCostUsd)} />
+              </>
+            )}
+          </MetricsSection>
         )}
 
         {!usageUnavailable ? (
@@ -257,7 +261,7 @@ function AdminUsagePage() {
 
             <section className="space-y-4">
               <ContentSection title="Recent calls" contentClassName="space-y-3">
-                <div className="grid justify-items-start gap-2 text-xs text-neutral-600 dark:text-neutral-400">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
                   <Badge tone="default">{selectedUserLabel || "all users"}</Badge>
                   <Badge tone="default">{hours.trim() ? `${hours.trim()}h` : "all time"}</Badge>
                   <Badge tone="default">{formatInt(usage?.events.length)} rows</Badge>
@@ -288,7 +292,7 @@ function AdminUsagePage() {
                         ].join(":")}
                         className="border-t border-black/10 dark:border-white/10"
                       >
-                        <dl className="grid min-w-0 gap-3 py-4">
+                        <dl className="grid min-w-0 gap-3 py-4 @md:grid-cols-2 @xl:grid-cols-3 @4xl:grid-cols-4">
                           <RecordField label="When" className="text-neutral-600 dark:text-neutral-400">{formatWhen(event.createdAtMs)}</RecordField>
                           <RecordField label="User">{labelForUserId(event.ownerUserId)}</RecordField>
                           <RecordField label="Agent" className="font-mono text-[12.5px]">{event.agentId || "—"}</RecordField>

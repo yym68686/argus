@@ -373,7 +373,7 @@ export default function ApiKeysPage() {
 
       <div className="grid gap-4">
         <ContentSection title={user.email || user.username || `User ${user.userId}`} >
-          <div className="grid gap-3">
+          <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
             <Fact label="Default Provider" value={channelsState?.currentChannel?.name || "—"} />
             <Fact label="Providers" value={String(channels.length)} />
             <Fact label="Ready" value={`${readyCount}/${channels.length || 0}`} />
@@ -404,7 +404,7 @@ export default function ApiKeysPage() {
         <ContentSection
           title="Argus API keys"
           action={
-            <div className="grid gap-2">
+            <div className="grid gap-2 @lg:grid-cols-[minmax(11rem,1fr)_auto]">
               <label htmlFor="developer-key-name" className="sr-only">
                 Argus API key name
               </label>
@@ -428,18 +428,18 @@ export default function ApiKeysPage() {
           {developerKeys.length ? (
             <div className="space-y-2">
               {developerKeys.map((key) => (
-                <div key={key.keyId} className="grid gap-3 border-b border-black/10 py-3 dark:border-white/10">
+                <div key={key.keyId} className="grid gap-3 @lg:grid-cols-[minmax(0,1fr)_auto] @lg:items-start border-b border-black/10 py-3 dark:border-white/10">
                   <div className="min-w-0">
                     <div className="truncate font-medium text-neutral-900 dark:text-white">{key.name}</div>
                     <div className="mt-1 truncate text-xs text-neutral-600 dark:text-neutral-400">{key.keyId}</div>
-                    <div className="mt-2 grid justify-items-start gap-2">
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
                       <Badge tone={key.active ? "success" : "default"}>{key.active ? "active" : "revoked"}</Badge>
                       {key.tokenPreview ? <Badge tone="default">{key.tokenPreview}</Badge> : null}
                       {key.lastUsedAtMs ? <Badge tone="default">used {formatWhen(key.lastUsedAtMs)}</Badge> : null}
                       {key.expiresAtMs ? <Badge tone="warning">expires {formatWhen(key.expiresAtMs)}</Badge> : null}
                     </div>
                   </div>
-                  <div className="grid gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {!key.active ? null : (
                       <Button type="button" size="sm" variant="destructive" disabled={loading || saving} onClick={(event) => void revokeDeveloperKey(key.keyId, event.currentTarget)}>
                         <Trash2 className="h-4 w-4" />
@@ -516,7 +516,7 @@ export default function ApiKeysPage() {
                   autoComplete="off"
                   spellCheck={false}
                 />
-                <div className="grid justify-items-start gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Button type="submit" disabled={loading || saving}>
                     <Plus className="h-4 w-4" />
                     Add Provider
@@ -538,8 +538,8 @@ export default function ApiKeysPage() {
             </form>
           </FormDialog>
 
-          <div className="grid min-w-0 gap-6">
-            <div className="min-w-0 border-b border-black/10 pb-4 dark:border-white/10">
+          <div className="grid min-w-0 gap-6 @4xl:grid-cols-[14rem_minmax(0,1fr)]">
+            <div className="min-w-0 border-b border-black/10 pb-4 @4xl:border-r @4xl:border-b-0 @4xl:pr-4 dark:border-white/10">
               {channels.length ? (
               <ul className="grid gap-2">
                   {channels.map((channel) => {
@@ -568,7 +568,7 @@ export default function ApiKeysPage() {
                   <div className="grid gap-6">
                     <div className="grid gap-3 border-b border-black/10 pb-4 dark:border-white/10">
                       <div className="min-w-0">
-                        <div className="grid gap-2 justify-items-start">
+                        <div className="flex flex-wrap items-center gap-2">
                           <h2 className="min-w-0 truncate text-[clamp(1.45rem,2vw,2rem)] font-semibold tracking-tight text-neutral-900 dark:text-white">
                             {selectedChannel.name}
                           </h2>
@@ -579,7 +579,7 @@ export default function ApiKeysPage() {
                         </div>
                       </div>
 
-                      <div className="grid gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         {!selectedChannel.selected ? (
                           <Button
                             type="button"
@@ -630,7 +630,7 @@ export default function ApiKeysPage() {
                             }}
                           >
                             <SectionHeading title="Provider name" />
-                            <div className="grid gap-2">
+                            <div className="grid gap-2 @4xl:grid-cols-[minmax(0,1fr)_auto]">
                               <Input
                                 id="selected-channel-name"
                                 name="selected-channel-name"
@@ -679,7 +679,7 @@ export default function ApiKeysPage() {
                             <label htmlFor="selected-channel-api-key" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
                               New API key
                             </label>
-                            <div className="grid gap-2">
+                            <div className="grid gap-2 @4xl:grid-cols-[minmax(0,1fr)_auto]">
                               <Input
                                 id="selected-channel-api-key"
                                 name="selected-channel-api-key"
@@ -722,7 +722,7 @@ function SectionHeading({ title }: { title: string }) {
 
 function DetailRow({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div className="grid gap-2 border-b border-black/10 py-3 dark:border-white/10">
+    <div className="grid gap-2 @lg:grid-cols-[7rem_minmax(0,1fr)] border-b border-black/10 py-3 dark:border-white/10">
       <dt className="text-xs font-medium text-neutral-600 dark:text-neutral-400">{label}</dt>
       <dd className={cn("min-w-0 break-words text-sm font-medium leading-6 text-neutral-900 dark:text-white", mono ? "font-mono text-[12.5px]" : null)}>
         {value}

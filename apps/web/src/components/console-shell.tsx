@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 
-import { ConsoleNavigation } from "@/components/console-nav";
+import { ConsoleNav, MobileConsoleNavigation } from "@/components/console-nav";
+import { ConsoleAccount } from "@/components/console-account";
 import { Brand } from "@/components/argus-ui/brand";
+import { ContentSection } from "@/components/console-primitives";
 
 interface ConsoleFrameProps {
   header?: ReactNode;
@@ -32,15 +34,24 @@ const pageCopy: Record<string, [string, string]> = {
 
 export function ConsoleFrame({ header, history, children }: ConsoleFrameProps) {
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-5xl flex-col overflow-x-clip px-6">
-      <header className="grid justify-items-start gap-3 border-b border-black/10 py-4 dark:border-white/10">
-        <Link href="/dashboard" prefetch={false} className="inline-flex w-fit items-center"><Brand /></Link>
-        <ConsoleNavigation />
+    <div className="grid min-h-dvh min-w-0 overflow-x-clip lg:grid-cols-[14rem_minmax(0,1fr)]">
+      <aside aria-label="Workspace sidebar" className="sticky top-0 hidden h-dvh min-w-0 flex-col gap-5 self-start border-r border-black/10 bg-neutral-50 p-4 dark:border-white/10 dark:bg-neutral-900 lg:flex">
+        <Link href="/dashboard" prefetch={false} className="inline-flex w-fit items-center px-2 py-1"><Brand /></Link>
+        <div className="min-h-0 flex-1 overflow-y-auto p-1">
+          <ConsoleNav />
+        </div>
+        <ConsoleAccount />
+      </aside>
+      <header className="flex min-w-0 items-center justify-between gap-3 border-b border-black/10 px-5 py-3 dark:border-white/10 lg:hidden">
+        <Link href="/dashboard" prefetch={false} className="inline-flex items-center"><Brand /></Link>
+        <MobileConsoleNavigation />
       </header>
-      <main id="argus-main" tabIndex={-1} className="grid min-w-0 flex-1 content-start gap-6 py-6">
-        {header ? <header className="grid min-w-0 gap-3">{header}</header> : null}
-        {history ? <section className="min-w-0 border-y border-black/10 py-4 dark:border-white/10" aria-label="Workbench history">{history}</section> : null}
-        {children}
+      <main id="argus-main" tabIndex={-1} className="@container mx-auto w-full max-w-6xl min-w-0 px-5 py-6 md:px-8 lg:py-8">
+        <div className="grid min-w-0 content-start gap-6">
+          {header ? <header className="min-w-0">{header}</header> : null}
+          {history ? <ContentSection title="History">{history}</ContentSection> : null}
+          {children}
+        </div>
       </main>
     </div>
   );
@@ -51,13 +62,13 @@ export function ConsoleShell({ title, subtitle, actions, children }: ConsoleShel
   return (
     <ConsoleFrame
       header={
-        <div className="grid min-w-0 gap-3">
+        <div className="flex min-w-0 flex-wrap items-end justify-between gap-4">
           <div className="min-w-0">
             <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">{category}</p>
-            <h1 className="text-2xl font-semibold">{title}</h1>
+            <h1 className="text-3xl font-semibold tracking-tight">{title}</h1>
             {subtitle || copy ? <p className="mt-1 max-w-prose text-sm text-neutral-600 dark:text-neutral-400">{subtitle || copy}</p> : null}
           </div>
-          {actions ? <div className="grid min-w-0 gap-2">{actions}</div> : null}
+          {actions ? <div className="min-w-0 max-w-full">{actions}</div> : null}
         </div>
       }
     >

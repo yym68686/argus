@@ -5,7 +5,7 @@ import { AtSign, Bot, KeyRound, RefreshCw, Send, Server, WalletCards } from "luc
 import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
-import { Badge, EmptyState, Fact, InlineError, ContentSection, RecordField, Skeleton, Stat } from "@/components/console-primitives";
+import { Badge, EmptyState, Fact, InlineError, ContentSection, RecordField, Skeleton, Stat, MetricsSection } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input } from "@/components/argus-ui/controls";
 import type { AdminAgentEntry, UsageEventEntry, UsageSummary } from "@/lib/admin";
@@ -234,7 +234,7 @@ export default function DashboardPage() {
     <ConsoleShell
       title="Dashboard"
       actions={
-        <div className="grid gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="secondary" onClick={() => void handleTelegramLink()} disabled={telegramLinkBusy || !wsUrl.trim()}>
             <Send className={cn("h-4 w-4", telegramLinkBusy ? "animate-pulse" : null)} />
             {telegramLinkState?.linked ? "Open Telegram" : "Connect Telegram"}
@@ -249,28 +249,30 @@ export default function DashboardPage() {
       <div className="grid gap-4">
         {error ? <InlineError message={error} /> : null}
 
-        {showSkeleton ? (
-          <div className="grid gap-3">
-            {Array.from({ length: 4 }).map((_, index) => (
-              <div key={index} className="min-w-0 border-b border-black/10 py-3 dark:border-white/10">
-                <Skeleton className="h-3 w-24 rounded-full" />
-                <Skeleton className="mt-3 h-8 w-28" />
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="grid gap-3">
-            <Stat label="Agents" value={formatInt(agentCount)} tone="primary" />
-            <Stat label="24h tokens" value={formatCompact(recentSummary?.totalTokens)} />
-            <Stat label="Total tokens" value={formatCompact(totalSummary?.totalTokens)} />
-            <Stat label="Est. spend" value={formatUsd(totalSummary?.estimatedCostUsd)} />
-          </div>
-        )}
+        <MetricsSection title="Activity overview">
+          {showSkeleton ? (
+            <>
+              {Array.from({ length: 4 }).map((_, index) => (
+                <div key={index} className="min-w-0 border-b border-black/10 py-3 dark:border-white/10">
+                  <Skeleton className="h-3 w-24 rounded-full" />
+                  <Skeleton className="mt-3 h-8 w-28" />
+                </div>
+              ))}
+            </>
+          ) : (
+            <>
+              <Stat label="Agents" value={formatInt(agentCount)} tone="primary" />
+              <Stat label="24h tokens" value={formatCompact(recentSummary?.totalTokens)} />
+              <Stat label="Total tokens" value={formatCompact(totalSummary?.totalTokens)} />
+              <Stat label="Est. spend" value={formatUsd(totalSummary?.estimatedCostUsd)} />
+            </>
+          )}
+        </MetricsSection>
 
         <div className="grid gap-6">
           <section className="space-y-4">
             <ContentSection title="Account">
-              <div className="grid gap-3">
+              <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
                 <Fact label="User" value={accountLabel} />
                 <Fact label="Login" value={user?.username || String(user?.userId || "—")} mono />
                 <Fact label="Email" value={user?.email || "—"} />
@@ -298,7 +300,7 @@ export default function DashboardPage() {
             </ContentSection>
 
             <ContentSection title="Capacity">
-              <div className="grid gap-3">
+              <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
                 <DashboardFact icon={<Bot className="h-4 w-4" />} label="Ready agents" value={`${formatInt(readyAgents)} / ${formatInt(agentCount)}`} />
                 <DashboardFact icon={<Server className="h-4 w-4" />} label="Managed sessions" value={`${formatInt(sessionCount)} / ${formatLimit(agentsState?.limits.maxManagedSessions)}`} />
                 <DashboardFact icon={<KeyRound className="h-4 w-4" />} label="Developer keys" value={`${formatInt(keyCount)} / ${formatLimit(keysState?.limits.maxApiKeys)}`} />
@@ -309,7 +311,7 @@ export default function DashboardPage() {
 
           <section className="space-y-4">
             <ContentSection title="Token usage">
-              <div className="grid gap-4">
+              <div className="grid gap-4 min-w-0 @lg:grid-cols-2">
                 <div className="space-y-3">
                   {tokenBreakdown(totalSummary).map((item) => (
                     <div key={item.label} className="border-l border-black/10 dark:border-white/10 px-3 py-2">
@@ -341,12 +343,12 @@ export default function DashboardPage() {
                           <div className="truncate font-medium text-neutral-900 dark:text-white">{agent.shortName || agent.agentId}</div>
                           <div className="mt-1 truncate font-mono text-[12px] text-neutral-600 dark:text-neutral-400">{agent.agentId}</div>
                         </div>
-                        <div className="grid justify-items-start gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           {agent.agentId === agentsState?.currentAgentId ? <Badge tone="primary">current</Badge> : null}
                           <Badge tone={agentProvisioningTone(agent)}>{agentProvisioningLabel(agent)}</Badge>
                         </div>
                       </div>
-              <div className="mt-3 grid gap-2">
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
                         {agent.model ? <Badge tone="default">{agent.model}</Badge> : null}
                         {agent.sessionId ? <Badge tone="default">{agent.sessionId}</Badge> : null}
                         {agent.lastReadyAtMs ? <Badge tone="default">{formatRelative(agent.lastReadyAtMs)}</Badge> : null}
@@ -371,7 +373,7 @@ export default function DashboardPage() {
                       key={[event.createdAtMs, event.responseId || "", event.sessionId || "", event.agentId || ""].join(":")}
                       className="border-t border-black/10 dark:border-white/10"
                     >
-                      <dl className="grid min-w-0 gap-3 py-4">
+                      <dl className="grid min-w-0 gap-3 py-4 @md:grid-cols-2 @xl:grid-cols-3 @4xl:grid-cols-4">
                         <RecordField label="When" className="text-neutral-600 dark:text-neutral-400">{formatWhen(event.createdAtMs)}</RecordField>
                         <RecordField label="Agent" className="font-mono text-[12.5px]">{event.agentId || "—"}</RecordField>
                         <RecordField label="Channel">{event.channelName || event.channelId || "—"}</RecordField>

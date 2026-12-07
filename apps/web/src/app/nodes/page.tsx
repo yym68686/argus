@@ -207,7 +207,7 @@ export default function NodesPage() {
             subtitle="Quick identity snapshot for the currently selected node."
           >
             {selected ? (
-              <div className="grid gap-3">
+              <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
                 <Fact label="Node id" value={selected.nodeId} mono />
                 <Fact label="Platform" value={selected.platform || "—"} />
                 <Fact label="Version" value={selected.version || "—"} />
@@ -231,7 +231,7 @@ export default function NodesPage() {
               subtitle="Send one-off requests to the selected peer. For interactive flows, start with pty=true and yieldMs=0."
             >
               <div className="grid gap-4">
-                <div className="grid gap-3">
+                <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
                   <Select
                     label="Node"
                     value={nodePick}
@@ -250,7 +250,7 @@ export default function NodesPage() {
                   <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-command">Command</label>
                   <Input id="node-command" value={command} onValueChange={setCommand} />
                   {selected?.commands?.length ? (
-                    <div className="grid justify-items-start gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {selected.commands.slice(0, 12).map((item) => (
                         <Button key={item} variant="secondary" onClick={() => setCommand(item)}>{item}</Button>
                       ))}
@@ -263,7 +263,7 @@ export default function NodesPage() {
                   <Textarea id="node-params" value={paramsText} onChange={(event) => setParamsText(event.target.value)} className="min-h-[16rem]" />
                 </div>
 
-                <div className="grid justify-items-start gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Button type="button" onClick={invoke} disabled={loading || !nodePick || !command.trim()}>
                     {loading ? "Invoking…" : "Invoke"}
                   </Button>
@@ -308,7 +308,7 @@ export default function NodesPage() {
             subtitle="Fetch logs, send more input, or terminate the remote process once a command has been started."
           >
             <div className="grid gap-4">
-              <div className="grid gap-3">
+              <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
                 <div className="grid gap-2">
                   <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-job">Job ID</label>
                   <Input id="node-job" value={jobId} onValueChange={setJobId} />
@@ -319,7 +319,7 @@ export default function NodesPage() {
                 </div>
               </div>
 
-              <div className="grid justify-items-start gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button type="button" variant="secondary" onClick={() => invokeForJob("process.get")} disabled={loading || !jobId.trim()}>
                   Get
                 </Button>
@@ -345,7 +345,7 @@ export default function NodesPage() {
                 </Button>
               </div>
 
-              <div className="grid gap-6">
+              <div className="grid gap-6 min-w-0 @lg:grid-cols-2">
                 <div className="grid gap-2">
                   <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-write">Write data</label>
                   <Textarea id="node-write" value={writeData} onChange={(event) => setWriteData(event.target.value)} className="min-h-[7rem]" />
@@ -378,7 +378,7 @@ export default function NodesPage() {
                 </div>
               </div>
 
-              <div className="grid gap-3">
+              <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
                 <div className="grid gap-2">
                   <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-send">Send keys (comma separated)</label>
                   <Input id="node-send" value={sendKeys} onValueChange={setSendKeys} />
@@ -389,7 +389,7 @@ export default function NodesPage() {
                 </div>
               </div>
 
-              <div className="grid justify-items-start gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge tone="default">process.write</Badge>
                 <Badge tone="default">process.send_keys</Badge>
                 <Badge tone="default">process.paste</Badge>
