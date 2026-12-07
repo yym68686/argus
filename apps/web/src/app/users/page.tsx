@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Bot, KeyRound, Pencil, Plus, RadioTower, RefreshCw, RotateCcw, SlidersHorizontal, Trash2, UserRoundCheck } from "lucide-react";
+import { Bot, ChevronLeft, ChevronRight, KeyRound, Pencil, Plus, RadioTower, RefreshCw, RotateCcw, Search, SlidersHorizontal, Trash2, UserRoundCheck } from "lucide-react";
 import { toast } from "@/components/argus-ui/notifications";
 
 import { useConfirmDialog } from "@/components/confirm-dialog";
@@ -18,11 +18,14 @@ import {
   type AdminUserSummary,
   fetchAdminUserDetail,
   fetchAdminUsers,
+  updateAdminUserBan,
   updateAdminUserLimits,
 } from "@/lib/admin";
 import { formatCompact, formatInt, formatRelative, formatWhen } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { gatewayFetchJson, useGatewayWsUrlState } from "@/lib/gateway";
+
+const USERS_PER_PAGE = 10;
 
 function agentProvisioningState(agent: Pick<AdminAgentEntry, "provisioningState">): "pending" | "ready" | "failed" {
   const normalized = String(agent.provisioningState || "").trim().toLowerCase();
@@ -121,6 +124,9 @@ export default function UsersPage() {
   const [detail, setDetail] = React.useState<AdminUserDetailResponse | null>(null);
   const [detailBusy, setDetailBusy] = React.useState(false);
   const [detailError, setDetailError] = React.useState<string | null>(null);
+  const [query, setQuery] = React.useState("");
+  const [page, setPage] = React.useState(1);
+  const [bootstrapOpen, setBootstrapOpen] = React.useState(false);
   const [bootstrapUserId, setBootstrapUserId] = React.useState("");
   const [agentComposerOpen, setAgentComposerOpen] = React.useState(false);
   const [channelComposerOpen, setChannelComposerOpen] = React.useState(false);
@@ -135,6 +141,9 @@ export default function UsersPage() {
   const [channelKeyDraftById, setChannelKeyDraftById] = React.useState<Record<string, string>>({});
   const [pendingActions, setPendingActions] = React.useState<Record<string, boolean>>({});
   const detailTrigger = React.useRef<HTMLButtonElement | null>(null);
+  const searchInput = React.useRef<HTMLInputElement>(null);
+  const bootstrapTrigger = React.useRef<HTMLButtonElement>(null);
+  const usersRequest = React.useRef(0);
   const rosterRegion = React.useRef<HTMLDivElement>(null);
   const detailSelection = React.useRef<number | null>(null);
   const detailRequest = React.useRef(0);
@@ -146,19 +155,23 @@ export default function UsersPage() {
 
   const refreshUsers = React.useCallback(
     async (opts?: { notify?: boolean }) => {
+      const request = ++usersRequest.current;
       setUsersBusy(true);
       setUsersError(null);
       try {
         const response = await fetchAdminUsers(wsUrl);
-        setUsers(response.users ?? []);
+        if (request === usersRequest.current) {
+          setUsers(response.users ?? []);
+        }
       } catch (error) {
+        if (request !== usersRequest.current) return;
         const message = (error as Error)?.message || String(error);
         setUsersError(message);
         if (opts?.notify) {
           toast.error(message);
         }
       } finally {
-        setUsersBusy(false);
+        if (request === usersRequest.current) setUsersBusy(false);
       }
     },
     [wsUrl],
@@ -293,19 +306,24 @@ export default function UsersPage() {
   async function bootstrapUser(): Promise<void> {
     const value = bootstrapUserId.trim();
     const userId = Number(value);
-    if (!Number.isFinite(userId) || userId <= 0) {
+    if (pendingActions.bootstrap) return;
+    if (!/^\d+$/.test(value) || !Number.isSafeInteger(userId) || userId <= 0) {
       toast.error("Enter a valid Telegram user id");
       return;
     }
+    setPendingAction("bootstrap", true);
     try {
       await gatewayFetchJson(wsUrl, `/admin/users/${encodeURIComponent(String(userId))}/bootstrap`, {
         method: "POST",
       });
       toast.success(`Telegram user ${userId} initialized`);
       setBootstrapUserId("");
+      setBootstrapOpen(false);
       await refreshUsers();
     } catch (error) {
       toast.error((error as Error)?.message || String(error));
+    } finally {
+      setPendingAction("bootstrap", false);
     }
   }
 
@@ -366,12 +384,38 @@ export default function UsersPage() {
       }>(wsUrl, `/admin/users/${userId}`, {
         method: "DELETE",
       });
-      if (document.activeElement === trigger) rosterRegion.current?.focus({ preventScroll: true });
+      if (document.activeElement === trigger) searchInput.current?.focus({ preventScroll: true });
       setUsers((current) => current.filter((entry) => entry.userId !== userId));
       await refreshUsers();
       toast.success(
         `Deleted ${label} (${response.deletedAgentIds?.length ?? 0} agents, ${response.deletedCustomChannelIds?.length ?? 0} custom channels)`,
       );
+    } catch (error) {
+      toast.error((error as Error)?.message || String(error));
+    } finally {
+      setPendingAction(actionKey, false);
+    }
+  }
+
+  async function changeUserBan(user: AdminUserSummary, trigger: HTMLElement): Promise<void> {
+    const { userId } = user;
+    const actionKey = `user-ban:${userId}`;
+    if (userId === signedInUser?.userId || pendingActions[actionKey]) return;
+    const banned = !user.banned;
+    const label = userPrimaryLabel(user);
+    if (banned && !await confirm({
+      title: "Ban user?",
+      body: `Ban ${label}? This will sign them out and block access through the web console, API keys, and Telegram.`,
+      confirmLabel: "Ban user",
+      tone: "destructive",
+    }, trigger)) return;
+
+    setPendingAction(actionKey, true);
+    try {
+      const result = await updateAdminUserBan(wsUrl, userId, banned);
+      updateUserSummary(userId, (entry) => ({ ...entry, banned: result.banned }));
+      toast.success(result.banned ? `Banned ${label}` : `Unbanned ${label}`);
+      await refreshUsers();
     } catch (error) {
       toast.error((error as Error)?.message || String(error));
     } finally {
@@ -776,7 +820,16 @@ export default function UsersPage() {
 
   const showUsersSkeleton = usersBusy && !users.length && !usersError;
   const showDetailSkeleton = Boolean(selectedUserId && detailBusy && !detail);
-  const rosterTitle = users.length ? `Users (${users.length})` : "Users";
+  const search = query.trim().toLowerCase().replace(/^@/, "");
+  const matches = search ? users.filter((user) => [
+    user.userId, user.email, user.username, user.telegramProfile?.userId,
+    user.telegramProfile?.username, user.telegramProfile?.displayName, user.privateChatKey,
+  ].some((value) => String(value ?? "").toLowerCase().includes(search))) : users;
+  const pageCount = Math.max(1, Math.ceil(matches.length / USERS_PER_PAGE));
+  const currentPage = Math.min(page, pageCount);
+  if (currentPage !== page) setPage(currentPage);
+  const pageStart = (currentPage - 1) * USERS_PER_PAGE;
+  const visibleUsers = matches.slice(pageStart, pageStart + USERS_PER_PAGE);
   const selectedUser = selectedUserId
     ? detail?.user.userId === selectedUserId
       ? detail.user
@@ -786,91 +839,124 @@ export default function UsersPage() {
   const savingAgentLimit = Boolean(selectedUserId && pendingActions[`user-limits:${selectedUserId}`]);
 
   return (
-    <ConsoleShell title="Users" wide>
-      <div className="min-w-0 space-y-6">
-        <ContentSection
-          eyebrow="Fleet roster"
-          title={rosterTitle}
-          action={
-            <div className="grid items-center gap-2 @lg:grid-cols-[auto_minmax(0,1fr)_auto]">
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={usersBusy}
-                onClick={() => void refreshUsers({ notify: true })}
-              >
-                <RefreshCw className={cn("h-4 w-4", usersBusy ? "animate-spin" : null)} />
-                Refresh
-              </Button>
-              <Input
-                value={bootstrapUserId}
-                onValueChange={setBootstrapUserId}
-                placeholder="Telegram user id"
-                spellCheck={false}
-              />
-              <Button type="button" onClick={() => void bootstrapUser()}>
-                <Plus className="h-4 w-4" />
-                Bootstrap
-              </Button>
-            </div>
-          }
-        >
-          {usersError ? (
-            <div className="px-4 pb-4 pt-4 md:px-5">
-              <InlineError message={usersError} />
-            </div>
+    <ConsoleShell
+      title="Users"
+      compactHeader
+      wide
+      actions={
+        <div className="grid w-[min(100cqw,24rem)] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 @lg:w-[29rem]">
+          <Button
+            type="button"
+            variant="secondary"
+            aria-label="Refresh"
+            className="px-3 @sm:px-4"
+            disabled={usersBusy}
+            onClick={() => void refreshUsers({ notify: true })}
+          >
+            <RefreshCw className={cn("h-4 w-4", usersBusy && "animate-spin")} aria-hidden />
+            <span className="hidden @sm:inline">Refresh</span>
+          </Button>
+          <Input
+            ref={searchInput}
+            type="search"
+            start={<Search aria-hidden />}
+            clearLabel="Clear user search"
+            aria-label="Search users"
+            value={query}
+            onValueChange={(value) => { setQuery(value); setPage(1); }}
+            placeholder="Search users"
+            spellCheck={false}
+          />
+          <Button ref={bootstrapTrigger} type="button" aria-label="New user" className="px-3 @sm:px-4" onClick={() => setBootstrapOpen(true)}>
+            <Plus className="h-4 w-4" aria-hidden />
+            <span className="hidden @sm:inline">New user</span>
+          </Button>
+        </div>
+      }
+    >
+      <div className="min-w-0 space-y-4">
+        {usersError ? <InlineError message={usersError} /> : null}
+        <div ref={rosterRegion} tabIndex={-1} role="region" aria-label="User directory" aria-busy={usersBusy}>
+          {showUsersSkeleton || visibleUsers.length ? (
+            <table className="w-full table-fixed border-collapse text-sm [&_td]:px-1 [&_td]:py-2 [&_th]:px-1 @lg:[&_td]:px-2 @lg:[&_th]:px-2">
+              <caption className="sr-only">User directory</caption>
+              <thead className="text-left text-xs text-neutral-600 dark:text-neutral-400 [&_th]:border-y [&_th]:border-black/10 [&_th]:py-3 [&_th]:font-medium dark:[&_th]:border-white/10">
+                <tr>
+                  <th scope="col">User</th>
+                  <th scope="col" className="w-17 @sm:w-20">Status</th>
+                  <th scope="col" className="hidden @lg:table-cell @lg:w-[10%]">Current agent</th>
+                  <th scope="col" className="hidden @3xl:table-cell @3xl:w-[7%]">Channel</th>
+                  <th scope="col" className="hidden @lg:table-cell @lg:w-[9%]">Model</th>
+                  <th scope="col" className="hidden text-right @3xl:table-cell @3xl:w-[5%]">Agents</th>
+                  <th scope="col" className="hidden text-right @4xl:table-cell @4xl:w-[6%]">Channels</th>
+                  <th scope="col" className="hidden text-right @4xl:table-cell @4xl:w-[6%]">Sessions</th>
+                  <th scope="col" className="hidden text-right @3xl:table-cell @3xl:w-[7%]">24h tokens</th>
+                  <th scope="col" className="hidden text-right @lg:table-cell @lg:w-[8%]">Last active</th>
+                  <th scope="col" className="hidden @5xl:table-cell @5xl:w-[5%]">Source</th>
+                  <th scope="col" className="hidden @6xl:table-cell @6xl:w-[7%]">Username</th>
+                  <th scope="col" className="hidden @min-[90rem]:table-cell @min-[90rem]:w-[6%]">Telegram</th>
+                  <th scope="col" className="hidden @min-[90rem]:table-cell @min-[90rem]:w-[5%]">Private chat</th>
+                  <th scope="col" className="w-29 @lg:w-31"><span className="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody className="[&_td]:border-b [&_td]:border-black/10 [&_th]:border-b [&_th]:border-black/10 dark:[&_td]:border-white/10 dark:[&_th]:border-white/10">
+                {showUsersSkeleton ? <UsersRosterSkeleton /> : visibleUsers.map((user) => (
+                  <UserRosterRow
+                    key={user.userId}
+                    user={user}
+                    canManage={user.userId !== signedInUser?.userId}
+                    deleting={Boolean(pendingActions[`user-delete:${user.userId}`])}
+                    changingBan={Boolean(pendingActions[`user-ban:${user.userId}`])}
+                    onView={(trigger) => openUser(user.userId, trigger)}
+                    onDelete={(trigger) => void deleteUser(user, trigger)}
+                    onChangeBan={(trigger) => void changeUserBan(user, trigger)}
+                  />
+                ))}
+              </tbody>
+            </table>
+          ) : !usersError ? (
+            <EmptyState title={search ? "No matching users" : "No users"} />
           ) : null}
-          {showUsersSkeleton || users.length ? (
-            <div
-              ref={rosterRegion}
-              tabIndex={0}
-              role="region"
-              aria-label="User directory"
-              aria-busy={usersBusy}
-              className="min-w-0 overflow-x-auto overscroll-x-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#3291ff]"
-            >
-              <table className="w-full min-w-[95rem] table-fixed border-separate border-spacing-0 text-sm [&_td]:px-2 [&_td]:py-2 [&_th]:px-2">
-                <caption className="sr-only">User directory</caption>
-                <thead className="text-left text-xs text-neutral-600 dark:text-neutral-400 [&_th]:border-y [&_th]:border-black/10 [&_th]:py-3 [&_th]:font-medium dark:[&_th]:border-white/10">
-                  <tr className="whitespace-nowrap">
-                    <th scope="col" className="w-44">User</th>
-                    <th scope="col" className="w-22">Status</th>
-                    <th scope="col" className="w-34">Current agent</th>
-                    <th scope="col" className="w-23">Channel</th>
-                    <th scope="col" className="w-28">Model</th>
-                    <th scope="col" className="w-15 text-right">Agents</th>
-                    <th scope="col" className="w-18 text-right">Channels</th>
-                    <th scope="col" className="w-17 text-right">Sessions</th>
-                    <th scope="col" className="w-21 text-right">24h tokens</th>
-                    <th scope="col" className="w-28 text-right">Last active</th>
-                    <th scope="col" className="w-16">Source</th>
-                    <th scope="col" className="w-32">Username</th>
-                    <th scope="col">Telegram</th>
-                    <th scope="col" className="w-32">Private chat</th>
-                    <th scope="col" className="sticky right-0 z-10 w-12 border-l border-black/10 bg-white dark:border-white/10 dark:bg-neutral-900">
-                      <span className="sr-only">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="[&_td]:border-b [&_td]:border-black/10 [&_th]:border-b [&_th]:border-black/10 dark:[&_td]:border-white/10 dark:[&_th]:border-white/10">
-                  {showUsersSkeleton ? <UsersRosterSkeleton /> : users.map((user) => (
-                    <UserRosterRow
-                      key={user.userId}
-                      user={user}
-                      canDelete={user.userId !== signedInUser?.userId}
-                      deleting={Boolean(pendingActions[`user-delete:${user.userId}`])}
-                      onView={(trigger) => openUser(user.userId, trigger)}
-                      onDelete={(trigger) => void deleteUser(user, trigger)}
-                    />
-                  ))}
-                </tbody>
-              </table>
+        </div>
+        {matches.length > 0 ? (
+          <nav aria-label="User pagination" className="flex flex-wrap items-center justify-between gap-2">
+            <p role="status" className="text-sm tabular-nums text-neutral-600 dark:text-neutral-400">
+              {pageStart + 1}–{pageStart + visibleUsers.length} of {matches.length}
+            </p>
+            <div className="flex items-center gap-2">
+              <Button type="button" size="sm" variant="secondary" aria-label="Previous page" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>
+                <ChevronLeft aria-hidden />
+              </Button>
+              <span className="text-sm tabular-nums">Page {currentPage} of {pageCount}</span>
+              <Button type="button" size="sm" variant="secondary" aria-label="Next page" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>
+                <ChevronRight aria-hidden />
+              </Button>
             </div>
-          ) : (
-            <EmptyState title="No users" />
-          )}
-        </ContentSection>
+          </nav>
+        ) : null}
       </div>
+
+      <FormDialog
+        title="New user"
+        open={bootstrapOpen}
+        busy={Boolean(pendingActions.bootstrap)}
+        finalFocus={() => bootstrapTrigger.current}
+        onOpenChange={(open) => { setBootstrapOpen(open); if (!open) setBootstrapUserId(""); }}
+      >
+        <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void bootstrapUser(); }}>
+          <Input
+            aria-label="Telegram user ID"
+            value={bootstrapUserId}
+            onValueChange={setBootstrapUserId}
+            placeholder="Telegram user ID"
+            inputMode="numeric"
+            spellCheck={false}
+          />
+          <Button type="submit" disabled={!bootstrapUserId.trim() || Boolean(pendingActions.bootstrap)}>
+            {pendingActions.bootstrap ? "Initializing…" : "Bootstrap"}
+          </Button>
+        </form>
+      </FormDialog>
 
       <FormDialog
         title={selectedUserLabel || "User details"}
@@ -902,7 +988,9 @@ export default function UsersPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     {detail.user.email ? <Badge tone="default">web</Badge> : null}
                     {detail.user.telegramProfile ? <Badge tone="default">tg</Badge> : null}
-                    {detail.user.initialized ? (
+                    {detail.user.banned ? (
+                      <Badge tone="warning">banned</Badge>
+                    ) : detail.user.initialized ? (
                       <Badge tone="success">initialized</Badge>
                     ) : (
                       <Badge tone="warning">pending</Badge>
@@ -914,6 +1002,7 @@ export default function UsersPage() {
               >
                 <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
                   <Fact label="Email" value={detail.user.email || "—"} />
+                  <Fact label="Username" value={detail.user.username || "—"} />
                   <Fact
                     label="Telegram ID"
                     value={detail.user.telegramProfile?.userId ? String(detail.user.telegramProfile.userId) : "—"}
@@ -936,6 +1025,7 @@ export default function UsersPage() {
                   <Fact label="Current channel" value={detail.user.currentChannel?.name || detail.user.currentChannelId || "gateway"} />
                   <Fact label="Current model" value={detail.user.currentModel || "—"} mono />
                   <Fact label="Ready channels" value={`${detail.user.readyChannelCount}/${detail.user.channelCount}`} />
+                  <Fact label="Sessions" value={formatInt(detail.user.sessionCount)} />
                   <Fact label="Last active" value={formatRelative(detail.user.lastActiveMs)} />
                 </div>
               </ContentSection>
@@ -1447,13 +1537,15 @@ function gatewayAccessActions(
 }
 
 function UserRosterRow({
-  user, canDelete, deleting, onView, onDelete,
+  user, canManage, deleting, changingBan, onView, onDelete, onChangeBan,
 }: {
   user: AdminUserSummary;
-  canDelete: boolean;
+  canManage: boolean;
   deleting: boolean;
+  changingBan: boolean;
   onView: (trigger: HTMLButtonElement | null) => void;
   onDelete: (trigger?: HTMLButtonElement) => void;
+  onChangeBan: (trigger: HTMLElement) => void;
 }) {
   const label = userPrimaryLabel(user);
   const agent = user.currentAgentId || user.defaultAgentId || "—";
@@ -1462,39 +1554,55 @@ function UserRosterRow({
   const username = user.username?.trim() || "—";
   const telegram = formatTelegramIdentity(user.telegramProfile) || "—";
   const privateChat = user.privateChatKey?.trim() || "—";
+  const banLabel = user.banned ? "Unban" : "Ban";
   const sources = [user.email && "Web", user.telegramProfile && "TG"].filter(Boolean).join(" · ");
   return (
     <tr className="whitespace-nowrap hover:bg-black/3 dark:hover:bg-white/4">
       <th scope="row" className="text-left font-medium">
         <span className="block truncate" title={label}>{label}</span>
       </th>
-      <td className={cn("text-xs font-medium", user.initialized ? "text-green-700 dark:text-green-400" : "text-amber-700 dark:text-amber-400")}>
-        {user.initialized ? "Initialized" : "Pending"}
+      <td className={cn("text-xs font-medium", user.banned
+        ? "text-red-700 dark:text-red-400"
+        : user.initialized ? "text-green-700 dark:text-green-400" : "text-amber-700 dark:text-amber-400")}>
+        {user.banned ? "Banned" : user.initialized ? "Initialized" : "Pending"}
       </td>
-      <td className="font-mono text-xs"><span className="block truncate" title={agent}>{agent}</span></td>
-      <td><span className="block truncate" title={channel}>{channel}</span></td>
-      <td className="font-mono text-xs"><span className="block truncate" title={model}>{model}</span></td>
-      <td className="text-right tabular-nums">{userAgentLimitLabel(user)}</td>
-      <td className="text-right tabular-nums">
+      <td className="hidden font-mono text-xs @lg:table-cell"><span className="block truncate" title={agent}>{agent}</span></td>
+      <td className="hidden @3xl:table-cell"><span className="block truncate" title={channel}>{channel}</span></td>
+      <td className="hidden font-mono text-xs @lg:table-cell"><span className="block truncate" title={model}>{model}</span></td>
+      <td className="hidden text-right tabular-nums @3xl:table-cell">{userAgentLimitLabel(user)}</td>
+      <td className="hidden text-right tabular-nums @4xl:table-cell">
         <span title={`${user.readyChannelCount} of ${user.channelCount} channels ready`}>
           {formatInt(user.readyChannelCount)}/{formatInt(user.channelCount)}
         </span>
       </td>
-      <td className="text-right tabular-nums">{formatInt(user.sessionCount)}</td>
-      <td className="text-right tabular-nums" title={formatInt(user.usage24h.totalTokens)}>{formatCompact(user.usage24h.totalTokens)}</td>
-      <td className="text-right text-xs text-neutral-600 dark:text-neutral-400" title={formatWhen(user.lastActiveMs)}>
+      <td className="hidden text-right tabular-nums @4xl:table-cell">{formatInt(user.sessionCount)}</td>
+      <td className="hidden text-right tabular-nums @3xl:table-cell" title={formatInt(user.usage24h.totalTokens)}>{formatCompact(user.usage24h.totalTokens)}</td>
+      <td className="hidden text-right text-xs text-neutral-600 dark:text-neutral-400 @lg:table-cell" title={formatWhen(user.lastActiveMs)}>
         <span className="block truncate">{formatRelative(user.lastActiveMs)}</span>
       </td>
-      <td className="text-xs text-neutral-600 dark:text-neutral-400">{sources || "—"}</td>
-      <td><span className="block truncate" title={username}>{username}</span></td>
-      <td><span className="block truncate" title={telegram}>{telegram}</span></td>
-      <td className="font-mono text-xs"><span className="block truncate" title={privateChat}>{privateChat}</span></td>
-      <td className="sticky right-0 z-10 border-l border-black/10 bg-white text-center dark:border-white/10 dark:bg-neutral-900">
-        <RecordMenu label={label} onView={onView} deletion={{
-          label: deleting ? "Deleting…" : "Delete user",
-          disabled: !canDelete || deleting,
-          onSelect: (trigger) => onDelete(trigger ?? undefined),
-        }} />
+      <td className="hidden text-xs text-neutral-600 dark:text-neutral-400 @5xl:table-cell">{sources || "—"}</td>
+      <td className="hidden @6xl:table-cell"><span className="block truncate" title={username}>{username}</span></td>
+      <td className="hidden @min-[90rem]:table-cell"><span className="block truncate" title={telegram}>{telegram}</span></td>
+      <td className="hidden font-mono text-xs @min-[90rem]:table-cell"><span className="block truncate" title={privateChat}>{privateChat}</span></td>
+      <td>
+        <div className="flex items-center justify-end gap-1">
+          <Button
+            type="button"
+            size="sm"
+            variant={user.banned ? "secondary" : "outline"}
+            aria-label={`${banLabel} ${label}`}
+            disabled={!canManage || deleting}
+            aria-disabled={changingBan || undefined}
+            onClick={(event) => onChangeBan(event.currentTarget)}
+          >
+            {banLabel}
+          </Button>
+          <RecordMenu label={label} onView={onView} deletion={{
+            label: deleting ? "Deleting…" : "Delete user",
+            disabled: !canManage || deleting || changingBan,
+            onSelect: (trigger) => onDelete(trigger ?? undefined),
+          }} />
+        </div>
       </td>
     </tr>
   );

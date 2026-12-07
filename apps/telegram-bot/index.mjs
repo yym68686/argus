@@ -1146,7 +1146,9 @@ class ArgusClient {
       });
       if (!res.ok) {
         const text = await res.text().catch(() => "");
-        throw new Error(`Gateway ${method} ${pathName} failed: ${res.status} ${text}`.trim());
+        const error = new Error(`Gateway ${method} ${pathName} failed: ${res.status} ${text}`.trim());
+        error.status = res.status;
+        throw error;
       }
       return await res.json();
     });
@@ -1176,6 +1178,17 @@ class ArgusClient {
       firstName: isNonEmptyString(profile?.firstName) ? String(profile.firstName).trim() : undefined,
       lastName: isNonEmptyString(profile?.lastName) ? String(profile.lastName).trim() : undefined
     });
+  }
+
+  async isTelegramUserBanned(telegramUserId) {
+    try {
+      const data = await this._httpJson("POST", "/automation/user/telegram-access", { telegramUserId });
+      return data?.banned === true;
+    } catch (error) {
+      // Fugue can roll out the bot before the gateway has the access endpoint.
+      if (error?.status === 404) return false;
+      throw error;
+    }
   }
 
   async automationTelegramProfileUpsert(profile) {
@@ -2241,6 +2254,7 @@ function normalizeAvailableModels(models, currentModel) {
 
     err_not_initialized: "No agent yet. Open /menu and press Create Agent.",
     err_forbidden: "error: forbidden.",
+    msg_account_banned: "Your Argus account is banned.",
     err_agent_exists: "error: already exists: {name}",
 
     notice_initialized_created: "Initialized: main created.",
@@ -2457,6 +2471,7 @@ function normalizeAvailableModels(models, currentModel) {
 
     err_not_initialized: "尚未创建 agent：请发送 /menu 并点击“创建 Agent”。",
     err_forbidden: "error: 没有权限。",
+    msg_account_banned: "你的 Argus 账号已被封禁。",
     err_agent_exists: "error: 已存在：{name}",
 
     notice_initialized_created: "已初始化：已创建 main。",
@@ -5257,8 +5272,6 @@ async function main() {
     const localeHint = detectLocaleFromLanguageCode(callbackQuery?.from?.language_code) || "en";
     const S0 = uiStrings(localeHint);
 
-    syncTelegramProfile(callbackQuery?.from);
-
     if (!isNonEmptyString(cbId) || !isNonEmptyString(data) || !msg || typeof msg !== "object") {
       await safeAnswerCallbackQuery(cbId, S0.msg_unsupported_cb);
       return;
@@ -5317,6 +5330,11 @@ async function main() {
       await editMenuMessage({ chatId, messageId, view });
     };
     try {
+      if (actorUserId && await argusHttp.isTelegramUserBanned(actorUserId)) {
+        await answerOnce(S.msg_account_banned);
+        return;
+      }
+      syncTelegramProfile(callbackQuery?.from);
       if (action === "close") {
         await answerOnce();
         clearPendingForActor();
@@ -6449,7 +6467,6 @@ async function main() {
 
       enqueueTelegramMessage(queue, { typing, message, botUsername, settings: state.getChatSettings(chatKey), updateId }, async (trace, traceId) => {
         const S = uiStrings(locale);
-        syncTelegramProfile(message?.from);
         const actorUserId = Number.isFinite(message?.from?.id) ? Math.trunc(message.from.id) : null;
         const actorChatKey = privateChatKeyForUserId(actorUserId);
         const pendingActorUserId = isGroupChatType(chatType) ? actorUserId : undefined;
@@ -6520,6 +6537,12 @@ async function main() {
         };
         try {
           if (slash?.forOtherBot) return;
+          if (actorUserId && await trace("account_access", () => argusHttp.isTelegramUserBanned(actorUserId))) {
+            if (isPrivateChatType(chatType)) await safeSendMessage({ ...target, text: S.msg_account_banned });
+            typing.stop(chatKey);
+            return;
+          }
+          syncTelegramProfile(message?.from);
           if (slash || looksSlash) {
             const pendingBeforeSlash = getPendingAgentInput(chatKey, pendingActorUserId);
             const hadPendingBeforeSlash = !!pendingBeforeSlash;

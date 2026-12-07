@@ -107,6 +107,7 @@ export interface AdminUserSummary {
   limits?: AdminDeveloperLimits | null;
   counts?: AdminDeveloperCounts | null;
   initialized: boolean;
+  banned: boolean;
 }
 
 export interface AdminOverviewResponse {
@@ -315,6 +316,17 @@ export async function updateTelegramBotTokenSettings(
 
 export async function fetchAdminUserDetail(wsUrl: string, userId: number): Promise<AdminUserDetailResponse> {
   return gatewayFetchJson<AdminUserDetailResponse>(wsUrl, `/admin/users/${encodeURIComponent(String(userId))}`);
+}
+
+export async function updateAdminUserBan(
+  wsUrl: string,
+  userId: number,
+  banned: boolean,
+): Promise<{ ok: true; banned: boolean }> {
+  return gatewayFetchJson(wsUrl, `/admin/users/${userId}/ban`, {
+    method: "PUT",
+    body: JSON.stringify({ banned }),
+  });
 }
 
 export async function updateAdminUserLimits(

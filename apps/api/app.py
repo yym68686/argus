@@ -5275,11 +5275,13 @@ class PersistedConsoleSession:
 @dataclass
 class PersistedUserLimits:
     max_agents: Optional[int] = None
+    banned: bool = False
     updated_at_ms: int = field(default_factory=_now_ms)
 
     def to_json(self) -> dict[str, Any]:
         return {
             "maxAgents": int(self.max_agents) if isinstance(self.max_agents, int) and self.max_agents > 0 else None,
+            **({"banned": True} if self.banned else {}),
             "updatedAtMs": int(self.updated_at_ms),
         }
 
@@ -5300,9 +5302,10 @@ class PersistedUserLimits:
             updated_at_ms = int(obj.get("updatedAtMs")) if obj.get("updatedAtMs") is not None else _now_ms()
         except Exception:
             updated_at_ms = _now_ms()
-        if max_agents is None:
+        banned = obj.get("banned") is True
+        if max_agents is None and not banned:
             return None
-        return PersistedUserLimits(max_agents=max_agents, updated_at_ms=updated_at_ms)
+        return PersistedUserLimits(max_agents=max_agents, banned=banned, updated_at_ms=updated_at_ms)
 
 
 def _persisted_user_limits_dict_to_json(user_limits: dict[str, PersistedUserLimits]) -> dict[str, Any]:
@@ -8505,6 +8508,7 @@ class AutomationManager:
         self._last_heartbeat_run_at_ms: dict[tuple[str, str], int] = {}
 
         self._tasks: list[asyncio.Task[None]] = []
+        self._user_websockets: dict[int, set[WebSocket]] = {}
         self._bootstrap_lock = asyncio.Lock()
         self._main_thread_locks: dict[str, asyncio.Lock] = {}
         self._session_backoff_until_ms: dict[str, int] = {}
@@ -9270,7 +9274,7 @@ class AutomationManager:
                 continue
             if user_id > 0:
                 used.add(user_id)
-        for raw_user_id in (st.telegram_user_profiles or {}).keys():
+        for raw_user_id in (st.telegram_user_profiles or {}).keys() | st.user_limits.keys():
             try:
                 user_id = int(raw_user_id)
             except Exception:
@@ -9589,6 +9593,7 @@ class AutomationManager:
             raise ValueError("chatKey does not match Telegram user")
         token_hash = _hash_telegram_link_token(token)
         now_ms = _now_ms()
+        denied = False
         link_out: Optional[PersistedTelegramConsoleLink] = None
         profile_out: Optional[PersistedTelegramUserProfile] = None
 
@@ -9597,7 +9602,7 @@ class AutomationManager:
         last_name_norm = _normalize_telegram_profile_text(last_name)
 
         def _write(st: PersistedGatewayAutomationState) -> None:
-            nonlocal link_out, profile_out
+            nonlocal denied, link_out, profile_out
             st.version = max(int(getattr(st, "version", 1) or 1), AUTOMATION_STATE_VERSION)
             pending = st.telegram_link_tokens.get(token_id) if isinstance(st.telegram_link_tokens, dict) else None
             if not isinstance(pending, PersistedTelegramLinkToken):
@@ -9611,6 +9616,10 @@ class AutomationManager:
             console_user_id = int(pending.console_user_id)
             if console_user_id <= 0 or str(console_user_id) not in (st.console_users or {}):
                 raise ValueError("Unknown console user")
+
+            if self.is_telegram_user_banned(telegram_user_id) or self.is_user_banned(console_user_id):
+                denied = True
+                return
 
             for key, existing in list((st.telegram_console_links or {}).items()):
                 if (
@@ -9658,6 +9667,8 @@ class AutomationManager:
             profile_out = profile
 
         await self._store.update(_write)
+        if denied:
+            raise PermissionError("Account banned")
         if link_out is None or profile_out is None:
             raise RuntimeError("Failed to claim Telegram link")
         return link_out, profile_out
@@ -9690,9 +9701,10 @@ class AutomationManager:
         profile_out: Optional[PersistedTelegramUserProfile] = None
         password_out: Optional[str] = None
         created_user = False
+        denied = False
 
         def _write(st: PersistedGatewayAutomationState) -> None:
-            nonlocal user_out, link_out, profile_out, password_out, created_user
+            nonlocal user_out, link_out, profile_out, password_out, created_user, denied
             st.version = max(int(getattr(st, "version", 1) or 1), AUTOMATION_STATE_VERSION)
 
             existing_link = st.telegram_console_links.get(str(telegram_user_id)) if isinstance(st.telegram_console_links, dict) else None
@@ -9708,6 +9720,9 @@ class AutomationManager:
                 console_user_id_local = console_user_id
                 existing_user = st.console_users.get(str(console_user_id_local))
 
+            if self.is_user_banned(console_user_id_local):
+                denied = True
+                return
             if isinstance(existing_user, PersistedConsoleUser):
                 user = existing_user
                 stored_password = self._resolve_console_bootstrap_password(existing_user)
@@ -9766,9 +9781,42 @@ class AutomationManager:
             profile_out = profile
 
         await self._store.update(_write)
+        if denied:
+            raise PermissionError("Account banned")
         if user_out is None or link_out is None or profile_out is None:
             raise RuntimeError("Failed to bootstrap Telegram console user")
         return user_out, link_out, profile_out, password_out, created_user
+
+    def is_user_banned(self, user_id: int) -> bool:
+        limits = self._store.state.user_limits.get(str(user_id))
+        return bool(limits and limits.banned)
+
+    def is_telegram_user_banned(self, telegram_user_id: int) -> bool:
+        owner_id = self.resolve_console_user_id_for_telegram_user_id(telegram_user_id)
+        return self.is_user_banned(owner_id or telegram_user_id)
+
+    async def set_user_banned(self, *, user_id: int, banned: bool) -> None:
+        def _write(st: PersistedGatewayAutomationState) -> None:
+            key = str(user_id)
+            current = st.user_limits.get(key, PersistedUserLimits())
+            if current.banned == banned:
+                return
+            now_ms = _now_ms()
+            if banned or current.max_agents is not None:
+                st.user_limits[key] = replace(current, banned=banned, updated_at_ms=now_ms)
+            else:
+                st.user_limits.pop(key, None)
+            if banned:
+                for sid, session in st.console_sessions.items():
+                    if session.user_id == user_id and session.revoked_at_ms is None:
+                        st.console_sessions[sid] = replace(session, revoked_at_ms=now_ms, updated_at_ms=now_ms)
+
+        await self._store.update(_write)
+        if banned and self.is_user_banned(user_id):
+            await asyncio.gather(*(
+                socket.close(code=1008, reason="Account banned")
+                for socket in tuple(self._user_websockets.get(user_id, ()))
+            ), return_exceptions=True)
 
     def max_agents_override_for_user(self, *, user_id: int) -> Optional[int]:
         if not isinstance(user_id, int) or user_id <= 0:
@@ -9817,10 +9865,11 @@ class AutomationManager:
             if not isinstance(getattr(st, "user_limits", None), dict):
                 st.user_limits = {}
             key = str(user_id)
-            if next_max_agents is None:
+            current = st.user_limits.get(key, PersistedUserLimits())
+            if next_max_agents is None and not current.banned:
                 st.user_limits.pop(key, None)
                 return
-            st.user_limits[key] = PersistedUserLimits(max_agents=next_max_agents, updated_at_ms=now_ms)
+            st.user_limits[key] = replace(current, max_agents=next_max_agents, updated_at_ms=now_ms)
 
         await self._store.update(_write)
         return next_max_agents
@@ -9928,7 +9977,7 @@ class AutomationManager:
             api_key = (user.developer_api_keys or {}).get(key_id)
             if not isinstance(api_key, PersistedDeveloperApiKey):
                 continue
-            if not api_key.is_active():
+            if not api_key.is_active() or self.is_user_banned(user.user_id):
                 continue
             if not hmac.compare_digest(str(api_key.token_hash or ""), token_hash):
                 continue
@@ -10071,6 +10120,8 @@ class AutomationManager:
             user = self.get_console_user_by_username(normalized_username)
         if user is None or not _verify_console_password(user.password_hash, normalized_password):
             raise PermissionError("Invalid email or password")
+        if self.is_user_banned(user.user_id):
+            raise PermissionError("Account banned")
         return user
 
     def resolve_console_session(self, token: Any) -> Optional[tuple[PersistedConsoleUser, PersistedConsoleSession]]:
@@ -10085,7 +10136,7 @@ class AutomationManager:
         if not hmac.compare_digest(str(session.token_hash or ""), _hash_console_session_token(token)):
             return None
         user = self.get_console_user(session.user_id)
-        if user is None:
+        if user is None or self.is_user_banned(user.user_id):
             return None
         return user, session
 
@@ -10097,13 +10148,17 @@ class AutomationManager:
             raise ValueError("Unknown user")
         created: Optional[PersistedConsoleSession] = None
         issued_token: Optional[str] = None
+        denied = False
         now_ms = _now_ms()
 
         def _write(st: PersistedGatewayAutomationState) -> None:
-            nonlocal created, issued_token
+            nonlocal created, issued_token, denied
             st.version = max(int(getattr(st, "version", 1) or 1), AUTOMATION_STATE_VERSION)
             if str(user_id) not in st.console_users:
                 raise ValueError("Unknown user")
+            if self.is_user_banned(user_id):
+                denied = True
+                return
             session_id, token, expires_at_ms = _issue_console_session_token()
             session = PersistedConsoleSession(
                 session_id=session_id,
@@ -10126,6 +10181,8 @@ class AutomationManager:
             issued_token = token
 
         await self._store.update(_write)
+        if denied:
+            raise PermissionError("Account banned")
         if created is None or issued_token is None:
             raise RuntimeError("Failed to create session")
         return created, issued_token
@@ -12244,6 +12301,7 @@ class AutomationManager:
         ]
         has_state = bool(
             owned_agents
+            or self.is_user_banned(user_id)
             or str(user_id) in (st0.user_channels or {})
             or str(user_id) in (st0.console_users or {})
             or str(user_id) in (st0.telegram_user_profiles or {})
@@ -12357,6 +12415,13 @@ class AutomationManager:
 
             if str(user_id) in (st.user_channels or {}):
                 st.user_channels.pop(str(user_id), None)
+
+            limits = st.user_limits.get(str(user_id))
+            if limits and limits.banned:
+                if limits.max_agents is None:
+                    st.user_limits.pop(str(user_id))
+                else:
+                    st.user_limits[str(user_id)] = replace(limits, banned=False, updated_at_ms=_now_ms())
 
             if str(user_id) in (st.console_users or {}):
                 st.console_users.pop(str(user_id), None)
@@ -15334,6 +15399,10 @@ class AutomationManager:
         source_first_name_norm = _normalize_telegram_profile_text(source_first_name)
         source_last_name_norm = _normalize_telegram_profile_text(source_last_name)
         is_telegram_source = _is_telegram_source_channel(source_channel_norm)
+        if is_telegram_source:
+            telegram_actor = source_telegram_user_id_norm or _parse_telegram_private_user_id(source_chat_key_norm)
+            if telegram_actor is not None and self.is_telegram_user_banned(telegram_actor):
+                raise PermissionError("Account banned")
         trace_fields = None
         if is_telegram_source:
             trace_fields = {"operation": "tg_enqueue"}
@@ -24799,6 +24868,8 @@ async def _automation_agent_resolve_payload(
             "modelError": model_info.get("error"),
         }
 
+    if automation.is_user_banned(user_id):
+        raise HTTPException(status_code=403, detail="Account banned")
     st = automation._store.state
     bound = st.chat_bindings.get(chat_key) if isinstance(getattr(st, "chat_bindings", None), dict) else None
     bound_id = bound.strip() if isinstance(bound, str) and bound.strip() else None
@@ -24964,6 +25035,8 @@ def _automation_owner_user_id_for_chat_key_or_400(
     user_id = automation.resolve_owner_user_id_for_private_chat_key(chat_key)
     if user_id is None:
         raise HTTPException(status_code=400, detail=detail)
+    if automation.is_user_banned(user_id):
+        raise HTTPException(status_code=403, detail="Account banned")
     return user_id
 
 
@@ -25422,6 +25495,7 @@ def _admin_user_summary_payload(
         "limits": developer_limits,
         "counts": developer_counts,
         "initialized": bool(agents),
+        "banned": automation.is_user_banned(user_id),
     }
 
 
@@ -25493,6 +25567,20 @@ async def automation_state(request: Request):
     return {"ok": True, "persisted": st.to_json(redact_secrets=True), "runtime": {"lanes": lanes}}
 
 
+@app.post("/automation/user/telegram-access")
+async def automation_user_telegram_access(request: Request):
+    _http_require_token(request)
+    automation = _get_automation_or_500()
+    try:
+        body = await request.json()
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail="Invalid JSON body") from e
+    telegram_user_id = body.get("telegramUserId") if isinstance(body, dict) else None
+    if type(telegram_user_id) is not int or telegram_user_id <= 0:
+        raise HTTPException(status_code=400, detail="Invalid 'telegramUserId'")
+    return {"ok": True, "banned": automation.is_telegram_user_banned(telegram_user_id)}
+
+
 @app.post("/automation/user/bootstrap")
 async def automation_user_bootstrap(request: Request):
     _http_require_token(request)
@@ -25529,6 +25617,8 @@ async def automation_user_bootstrap(request: Request):
             first_name=body.get("firstName"),
             last_name=body.get("lastName"),
         )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except RuntimeError as e:
@@ -25645,6 +25735,8 @@ async def automation_user_telegram_link_claim(request: Request):
             first_name=body.get("firstName"),
             last_name=body.get("lastName"),
         )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except RuntimeError as e:
@@ -26444,6 +26536,9 @@ async def admin_user_bootstrap(user_id: int, request: Request):
     usage_store = _get_usage_store_or_500()
     if user_id <= 0:
         raise HTTPException(status_code=400, detail="Invalid userId")
+    user_id = automation.resolve_console_user_id_for_telegram_user_id(user_id) or user_id
+    if automation.is_user_banned(user_id):
+        raise HTTPException(status_code=403, detail="Account banned")
     try:
         agent, created_main = await automation.ensure_user_main_agent(user_id=user_id)
     except ValueError as e:
@@ -26563,6 +26658,28 @@ async def admin_user_limits_update(user_id: int, request: Request):
             usage_total=usage_total,
         ),
     }
+
+
+@app.put("/admin/users/{user_id}/ban")
+async def admin_user_ban(user_id: int, request: Request):
+    principal = _http_require_admin(request)
+    automation = _get_automation_or_500()
+    if user_id <= 0:
+        raise HTTPException(status_code=400, detail="Invalid userId")
+    try:
+        body = await request.json()
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail="Invalid JSON body") from e
+    if not isinstance(body, dict) or type(body.get("banned")) is not bool:
+        raise HTTPException(status_code=400, detail="'banned' must be a boolean")
+    banned = body["banned"]
+    if banned and principal.user_id == user_id:
+        raise HTTPException(status_code=400, detail="Cannot ban the current signed-in user")
+    if user_id not in _admin_collect_user_ids(automation):
+        raise HTTPException(status_code=404, detail="Unknown user")
+
+    await automation.set_user_banned(user_id=user_id, banned=banned)
+    return {"ok": True, "banned": automation.is_user_banned(user_id)}
 
 
 @app.delete("/admin/users/{user_id}")
@@ -28150,6 +28267,10 @@ async def ws_proxy(ws: WebSocket):
             await _send_runtime_provision_failure(ws, session_id, e)
             return
 
+        if automation is not None and principal.user_id is not None and automation.is_user_banned(principal.user_id):
+            await ws.close(code=1008, reason="Account banned")
+            return
+
         try:
             await live.attach(ws)
         except RuntimeStorageFullError as exc:
@@ -28159,7 +28280,14 @@ async def ws_proxy(ws: WebSocket):
             await ws.close(code=1011, reason="Upstream session closed")
             return
 
+        user_sockets = None
+        if automation is not None and principal.user_id is not None:
+            user_sockets = automation._user_websockets.setdefault(principal.user_id, set())
+            user_sockets.add(ws)
         try:
+            if user_sockets is not None and automation.is_user_banned(principal.user_id):
+                await ws.close(code=1008, reason="Account banned")
+                return
             try:
                 await ws.send_text(
                     json.dumps(
@@ -28190,6 +28318,9 @@ async def ws_proxy(ws: WebSocket):
                     if _is_expected_websocket_receive_runtime_error(exc):
                         break
                     raise
+
+                if user_sockets is not None and automation.is_user_banned(principal.user_id):
+                    break
 
                 msg: Any = None
                 try:
@@ -28733,6 +28864,10 @@ async def ws_proxy(ws: WebSocket):
                 except Exception:
                     pass
         finally:
+            if user_sockets is not None:
+                user_sockets.discard(ws)
+                if not user_sockets:
+                    automation._user_websockets.pop(principal.user_id, None)
             await live.detach(ws)
             log.info("Session %s detached (codex process retained)", session_id)
 

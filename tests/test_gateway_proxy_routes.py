@@ -1,5 +1,6 @@
 import asyncio
 import importlib.util
+import os
 import pathlib
 import sys
 import tempfile
@@ -34,6 +35,7 @@ class GatewayProxyRouteTests(unittest.IsolatedAsyncioTestCase):
         request = mock.Mock(json=mock.AsyncMock(return_value={"chatKey": "22", "identityOnly": True}))
         automation = mock.Mock()
         automation.resolve_owner_user_id_for_private_chat_key.return_value = 44
+        automation.is_user_banned.return_value = False
         automation.can_user_access_agent_id.return_value = True
         with (
             mock.patch.object(argus_app, "_http_require_token") as require_token,
@@ -51,6 +53,82 @@ class GatewayProxyRouteTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(argus_app.HTTPException) as caught:
                 await argus_app.automation_agent_list(request)
             self.assertEqual(caught.exception.status_code, 400)
+
+    async def test_admin_ban_persists_and_blocks_existing_account_access(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = pathlib.Path(directory) / "automation.db"
+            store = argus_app._SQLiteAutomationStateStore(db_path, legacy_state_path=None)
+            await store.load()
+            automation = argus_app.AutomationManager(
+                state_store=store, home_host_path=None, workspace_host_path=None,
+            )
+            password = "test-account-password"
+            admin = await automation.register_console_user(email="admin@example.test", password=password)
+            user = await automation.register_console_user(email="member@example.test", password=password)
+            _, admin_token = await automation.issue_console_session(user_id=admin.user_id)
+            _, session_token = await automation.issue_console_session(user_id=user.user_id)
+            _, key = await automation.issue_developer_api_key(user_id=user.user_id, name="Integration")
+            _, link_token = await automation.issue_telegram_link_token(user_id=user.user_id)
+            await automation.claim_telegram_link_token(token=link_token, telegram_user_id=12345)
+            socket = mock.Mock(close=mock.AsyncMock())
+            automation._user_websockets[user.user_id] = {socket}
+            await automation.set_user_max_agents(user_id=user.user_id, max_agents=8)
+
+            def request(token, **body):
+                return mock.Mock(
+                    headers={"authorization": f"Bearer {token}"},
+                    query_params={},
+                    json=mock.AsyncMock(return_value=body),
+                )
+
+            with (
+                mock.patch.object(argus_app.app.state, "automation", automation, create=True),
+                mock.patch.dict(os.environ, {"ARGUS_TOKEN": "test-admin-token"}),
+            ):
+                with self.assertRaises(argus_app.HTTPException) as self_ban:
+                    await argus_app.admin_user_ban(admin.user_id, request(admin_token, banned=True))
+                self.assertEqual(self_ban.exception.status_code, 400)
+                with self.assertRaises(argus_app.HTTPException) as forbidden:
+                    await argus_app.admin_user_ban(user.user_id, request(session_token, banned=True))
+                self.assertEqual(forbidden.exception.status_code, 403)
+                with self.assertRaises(argus_app.HTTPException) as malformed:
+                    await argus_app.admin_user_ban(user.user_id, request(admin_token, banned="false"))
+                self.assertEqual(malformed.exception.status_code, 400)
+                with self.assertRaises(argus_app.HTTPException) as missing:
+                    await argus_app.admin_user_ban(999, request(admin_token, banned=True))
+                self.assertEqual(missing.exception.status_code, 404)
+
+                result = await argus_app.admin_user_ban(user.user_id, request(admin_token, banned=True))
+                self.assertTrue(result["banned"])
+                socket.close.assert_awaited_once_with(code=1008, reason="Account banned")
+                self.assertIsNone(argus_app._resolve_auth_principal_from_token(session_token))
+                self.assertIsNone(argus_app._resolve_auth_principal_from_token(key))
+                with self.assertRaisesRegex(PermissionError, "Account banned"):
+                    automation.authenticate_console_user(email="member@example.test", password=password)
+                with self.assertRaisesRegex(PermissionError, "Account banned"):
+                    await automation.issue_console_session(user_id=user.user_id)
+                with self.assertRaisesRegex(PermissionError, "Account banned"):
+                    await automation.ensure_telegram_console_user(telegram_user_id=12345)
+                with self.assertRaisesRegex(PermissionError, "Account banned"):
+                    await automation.enqueue_user_input(
+                        session_id="session", thread_id=None, target=None, text="test",
+                        source_channel="telegram_bot", source_chat_key="-12", source_telegram_user_id=12345,
+                    )
+                access = await argus_app.automation_user_telegram_access(
+                    request("test-admin-token", telegramUserId=12345),
+                )
+                self.assertTrue(access["banned"])
+                self.assertEqual(automation.max_agents_override_for_user(user_id=user.user_id), 8)
+                await automation.set_user_max_agents(user_id=user.user_id, max_agents=None)
+                restored = await argus_app._SQLiteAutomationStateStore(db_path, legacy_state_path=None).load()
+                self.assertTrue(restored.user_limits[str(user.user_id)].banned)
+
+                result = await argus_app.admin_user_ban(user.user_id, request(admin_token, banned=False))
+                self.assertFalse(result["banned"])
+                self.assertFalse(automation.is_telegram_user_banned(12345))
+                self.assertIsNotNone(argus_app._resolve_auth_principal_from_token(key))
+                self.assertIsNone(argus_app._resolve_auth_principal_from_token(session_token))
+                self.assertEqual(automation.authenticate_console_user(email="member@example.test", password=password).user_id, user.user_id)
 
     def make_request(self, path: str, method: str = "GET", *, query: bytes = b"", token: str = ""):
         return argus_app.Request(
@@ -330,6 +408,7 @@ class GatewayProxyRouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_agent_resolve_payload_can_skip_model_catalog(self) -> None:
         automation = mock.Mock()
+        automation.is_user_banned.return_value = False
         automation.resolve_owner_user_id_for_private_chat_key.return_value = 1
         automation._store = mock.Mock(state=mock.Mock(chat_bindings={"1": "u1-main"}))
         automation.can_user_access_agent_id.return_value = True
@@ -357,6 +436,7 @@ class GatewayProxyRouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_agent_resolve_payload_includes_model_catalog_when_requested(self) -> None:
         automation = mock.Mock()
+        automation.is_user_banned.return_value = False
         automation.resolve_owner_user_id_for_private_chat_key.return_value = 1
         automation._store = mock.Mock(state=mock.Mock(chat_bindings={"1": "u1-main"}))
         automation.can_user_access_agent_id.return_value = True

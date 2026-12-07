@@ -7,7 +7,7 @@ const agent = { agentId: "agent-a", shortName: "Demo agent", provisioningState: 
 const secondaryAgent = { ...agent, agentId: "agent-b", shortName: "Second agent", isDefault: false, model: "model-b" };
 const session = { sessionId: "session-a", name: "Demo session", status: "running", agentId: agent.agentId };
 const summary = { ...identity, privateChatKey: "", agentCount: 1, sessionCount: 1, defaultAgentId: agent.agentId,
-  channelCount: 0, customChannelCount: 0, readyChannelCount: 0, usage24h: usage, usageTotal: usage, initialized: true };
+  channelCount: 0, customChannelCount: 0, readyChannelCount: 0, usage24h: usage, usageTotal: usage, initialized: true, banned: false };
 const member = {
   ...summary, userId: 73, email: "member@example.test", username: "member", isAdmin: false, privateChatKey: "7300",
   telegramProfile: { userId: 7300, username: "member_tg" }, currentModel: "model-b", currentAgentId: "member-main",
@@ -19,15 +19,17 @@ const channels: { ok: boolean; userId: number; channels: { channelId: string; na
   ok: true, userId: 42, channels: [],
 };
 
-async function mockGateway(page: Page, opts: { admin?: boolean; signedIn?: boolean; registration?: boolean; webgl?: boolean } = {}) {
-  const { admin = true, signedIn = true, registration = false, webgl = true } = opts;
+async function mockGateway(page: Page, opts: { admin?: boolean; signedIn?: boolean; registration?: boolean; webgl?: boolean; extraUsers?: number } = {}) {
+  const { admin = true, signedIn = true, registration = false, webgl = true, extraUsers = 0 } = opts;
   const user = { ...identity, isAdmin: admin };
   const requests: { path: string; method: string; body: unknown }[] = [];
   const unknown: string[] = [];
   let keys = [key];
   let shares: number[] = [];
   let providerResponse = channels;
-  let users = [summary, member];
+  let users = [summary, member, ...Array.from({ length: extraUsers }, (_, index) => ({
+    ...summary, userId: 100 + index, email: `page-user-${index + 1}@example.test`, isAdmin: false,
+  }))];
   await page.addInitScript(({ signedIn, webgl }) => {
     localStorage.setItem("argus.gateway.wsUrl", `ws://${location.host}/ws`);
     if (signedIn) localStorage.setItem("argus.auth.sessionToken", "fixture");
@@ -82,12 +84,20 @@ async function mockGateway(page: Page, opts: { admin?: boolean; signedIn?: boole
       case "/admin/users/42": return respond({ ok: true, user: summary, agents: [agent, secondaryAgent], channels, recentUsage: [], availableModels: ["model-a", "model-b"] });
       case "/admin/users/42/agents/agent-b":
         return respond({ ok: true });
+      case "/admin/users/7301/bootstrap":
+        users = [{ ...summary, userId: 7301, email: "new@example.test", isAdmin: false }, ...users];
+        return respond({ ok: true });
+      case "/admin/users/73/ban": {
+        const banned = body.banned === true;
+        users = users.map((entry) => entry.userId === 73 ? { ...entry, banned } : entry);
+        return respond({ ok: true, banned });
+      }
       case "/admin/users/73":
         if (method === "DELETE") {
           users = users.filter((user) => user.userId !== 73);
           return respond({ ok: true, deletedUserId: 73, deletedAgentIds: [] });
         }
-        return respond({ ok: true, user: member, agents: [], channels: { ...channels, userId: 73 }, recentUsage: [], availableModels: ["model-b"] });
+        return respond({ ok: true, user: users.find((entry) => entry.userId === 73), agents: [], channels: { ...channels, userId: 73 }, recentUsage: [], availableModels: ["model-b"] });
       case "/admin/overview": return respond({ ok: true, version: "fixture", totals: { userCount: 1, agentCount: 1, sessionCount: 1, channelCount: 0 }, usage24h: usage, usageTotal: usage });
       case "/admin/settings/gateway-api-access": return respond({ ok: true, gatewayOpenaiDefaultEnabled: true });
       case "/admin/settings/telegram-bot-token": return respond({ ok: true, configured: false, source: "unset", hasStoredToken: false });
@@ -261,7 +271,7 @@ test("user directory keeps single-line rows and targets the correct user from it
   await expect(table.getByRole("row")).toHaveCount(3);
   await expect(table.getByRole("columnheader", { name: "Current agent" })).toHaveCount(1);
   await expect(memberRow.getByRole("cell", { name: "model-b" })).toBeVisible();
-  await expect(memberRow.getByRole("cell", { name: "TG 7300 · @member_tg" })).toHaveCount(1);
+  await expect(memberRow.getByRole("cell", { name: "Web · TG" })).toBeVisible();
   await expect(memberRow.getByRole("rowheader")).toHaveCSS("white-space", "nowrap");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("main").getByText("Agent creation limit")).toHaveCount(0);
@@ -273,7 +283,10 @@ test("user directory keeps single-line rows and targets the correct user from it
   await expect(adminActions).toBeFocused();
 
   await page.setViewportSize({ width: 375, height: 800 });
-  await expect.poll(() => roster.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+  await expect.poll(() => roster.evaluate((element) =>
+    element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight,
+  )).toBe(true);
+  await expect(table.getByRole("columnheader", { name: "Current agent" })).toBeHidden();
   const rosterBounds = (await roster.boundingBox())!;
   const actionsBounds = (await memberActions.boundingBox())!;
   expect(actionsBounds.x + actionsBounds.width).toBeLessThanOrEqual(rosterBounds.x + rosterBounds.width);
@@ -325,6 +338,88 @@ test("user directory keeps single-line rows and targets the correct user from it
   expect(unknown).toEqual([]);
 });
 
+test("Users toolbar searches the full directory and paginates without a list scrollbar", async ({ page }) => {
+  const { requests, unknown } = await mockGateway(page, { webgl: false, extraUsers: 16 });
+  await page.goto("/users");
+  const head = page.getByRole("main").getByRole("heading", { name: "Users", exact: true });
+  const search = page.getByRole("searchbox", { name: "Search users" });
+  const refresh = page.getByRole("button", { name: "Refresh" });
+  const create = page.getByRole("button", { name: "New user" });
+  const table = page.getByRole("table", { name: "User directory" });
+  const pager = page.getByRole("navigation", { name: "User pagination" });
+  const previous = pager.getByRole("button", { name: "Previous page" });
+  const next = pager.getByRole("button", { name: "Next page" });
+
+  await expect(head).toBeVisible();
+  await expect(page.getByRole("main")).not.toContainText(/Administration|Inspect users|Fleet roster|Users \(18\)/);
+  const headingBounds = (await head.boundingBox())!;
+  for (const action of [refresh, search, create]) {
+    const bounds = (await action.boundingBox())!;
+    expect(bounds.y).toBeLessThan(headingBounds.y + headingBounds.height);
+    expect(bounds.y + bounds.height).toBeGreaterThan(headingBounds.y);
+  }
+
+  await expect(table.getByRole("row")).toHaveCount(11);
+  await expect(pager.getByText("1–10 of 18")).toBeVisible();
+  await expect(previous).toBeDisabled();
+  await expect(table.getByText("page-user-16@example.test")).toHaveCount(0);
+  await next.click();
+  await expect(table.getByRole("row")).toHaveCount(9);
+  await expect(pager.getByText("11–18 of 18")).toBeVisible();
+  await expect(next).toBeDisabled();
+  await expect(table.getByText("page-user-16@example.test")).toBeVisible();
+
+  await search.fill(" @MEMBER_TG ");
+  await expect(table.getByRole("row")).toHaveCount(2);
+  await expect(table.getByText("member@example.test")).toBeVisible();
+  await expect(pager.getByText("Page 1 of 1")).toBeVisible();
+  await search.fill("not-a-user");
+  await expect(page.getByText("No matching users")).toBeVisible();
+  await page.getByRole("button", { name: "Clear user search" }).click();
+  await expect(pager.getByText("1–10 of 18")).toBeVisible();
+
+  await create.click();
+  const modal = page.getByRole("dialog", { name: "New user", exact: true });
+  await modal.getByRole("textbox", { name: "Telegram user ID" }).fill("7301");
+  await modal.getByRole("button", { name: "Bootstrap" }).click();
+  await expect(modal).toBeHidden();
+  await expect(create).toBeFocused();
+  await expect(table.getByText("new@example.test")).toBeVisible();
+  await expect(pager.getByText("1–10 of 19")).toBeVisible();
+  expect(requests.some(({ path, method }) => path === "/admin/users/7301/bootstrap" && method === "POST")).toBe(true);
+  expect(unknown).toEqual([]);
+});
+
+test("Users can ban and unban a specific row, and must confirm a ban", async ({ page }) => {
+  const { requests, unknown } = await mockGateway(page, { webgl: false });
+  await page.goto("/users");
+  const row = page.getByRole("row", { name: /member@example\.test/ });
+  const ban = row.getByRole("button", { name: "Ban member@example.test" });
+  const unban = row.getByRole("button", { name: "Unban member@example.test" });
+  const dialog = page.getByRole("alertdialog", { name: "Ban user?" });
+  const changes = () => requests.filter(({ path }) => path.endsWith("/ban"));
+  await expect(page.getByRole("button", { name: "Ban operator@example.test" })).toBeDisabled();
+  await ban.click();
+  await expect(dialog).toContainText("Ban member@example.test?");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.locator('[data-slot="alert-dialog-content"]')).toHaveCount(0);
+  await expect(ban).toBeFocused();
+  expect(changes()).toEqual([]);
+
+  await ban.click();
+  await dialog.getByRole("button", { name: "Ban user", exact: true }).click();
+  await expect(page.locator('[data-slot="alert-dialog-content"]')).toHaveCount(0);
+  await expect(row.getByRole("cell", { name: "Banned", exact: true })).toBeVisible();
+  await expect(unban).toBeEnabled();
+  await unban.click();
+  await expect(row.getByRole("cell", { name: "Initialized", exact: true })).toBeVisible();
+  expect(changes()).toEqual([
+    { method: "PUT", path: "/admin/users/73/ban", body: { banned: true } },
+    { method: "PUT", path: "/admin/users/73/ban", body: { banned: false } },
+  ]);
+  expect(unknown).toEqual([]);
+});
+
 test("a closed user detail request cannot replace another user's details", async ({ page }) => {
   await mockGateway(page, { webgl: false });
   let releaseMember!: () => void;
@@ -336,14 +431,14 @@ test("a closed user detail request cannot replace another user's details", async
   await page.goto("/users");
   const memberRequested = page.waitForRequest("**/admin/users/73");
   await page.getByRole("button", { name: "Actions for member@example.test" }).click();
-  await page.getByRole("menuitem", { name: "View details" }).click();
+  await page.getByRole("menu", { name: "Actions for member@example.test", exact: true }).getByRole("menuitem", { name: "View details" }).click();
   const member = page.getByRole("dialog", { name: "member@example.test" });
   await expect(member.getByRole("status")).toContainText("Loading user details");
   await memberRequested;
   await page.keyboard.press("Escape");
   await expect(page.locator('[data-slot="dialog-content"]')).toHaveCount(0);
   await page.getByRole("button", { name: "Actions for operator@example.test" }).click();
-  await page.getByRole("menuitem", { name: "View details" }).click();
+  await page.getByRole("menu", { name: "Actions for operator@example.test", exact: true }).getByRole("menuitem", { name: "View details" }).click();
   const details = page.getByRole("dialog", { name: "operator@example.test" });
   await expect(details.getByRole("heading", { name: "Overview" })).toBeVisible();
   const finished = page.waitForResponse((response) => response.url().endsWith("/admin/users/73"));
@@ -364,7 +459,7 @@ test("provider form retains the API contract and password masking", async ({ pag
   await expect(dialog.getByLabel("Provider API key")).toHaveAttribute("type", "password");
   await dialog.getByLabel("Provider API key").fill("fixture-key");
   await dialog.getByRole("button", { name: "Add Provider", exact: true }).click();
-  await expect(dialog).toBeHidden();
+  await expect(page.locator('[data-slot="dialog-content"]')).toHaveCount(0);
   const actions = page.getByRole("button", { name: "Actions for Fixture provider" });
   await expect(actions).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -379,6 +474,7 @@ test("provider form retains the API contract and password masking", async ({ pag
   await expect(keyInput).toHaveAttribute("type", "password");
   await keyInput.fill("draft-key");
   await page.keyboard.press("Escape");
+  await expect(page.locator('[data-slot="dialog-content"]')).toHaveCount(0);
   await expect(actions).toBeFocused();
   await actions.click();
   await page.getByRole("menuitem", { name: "View details" }).click();

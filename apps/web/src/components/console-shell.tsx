@@ -16,6 +16,7 @@ interface ConsoleFrameProps {
 interface ConsoleShellProps {
   title: string;
   subtitle?: string;
+  compactHeader?: boolean;
   actions?: ReactNode;
   wide?: boolean;
   children: ReactNode;
@@ -29,7 +30,6 @@ const pageCopy: Record<string, [string, string]> = {
   Devices: ["Device access", "Connect a device to Argus and check its status."],
   Agents: ["Agent configuration", "Manage your agents, their default models, and connection details."],
   Usage: ["Administration", "Explore token usage and recent calls across accounts."],
-  Users: ["Administration", "Inspect users and manage their agents, channels, and limits."],
   Settings: ["Administration", "Configure gateway integrations and check service readiness."],
   Nodes: ["Administration", "Inspect connected nodes and their current status."],
 };
@@ -59,17 +59,17 @@ export function ConsoleFrame({ header, history, wide = false, children }: Consol
   );
 }
 
-export function ConsoleShell({ title, subtitle, actions, wide, children }: ConsoleShellProps) {
+export function ConsoleShell({ title, subtitle, actions, compactHeader, wide, children }: ConsoleShellProps) {
   const [category, copy] = pageCopy[title] ?? ["Control plane", ""];
   return (
     <ConsoleFrame
       wide={wide}
       header={
-        <div className="flex min-w-0 flex-wrap items-end justify-between gap-4">
+        <div className={`flex min-w-0 flex-wrap justify-between gap-4 ${compactHeader ? "items-center" : "items-end"}`}>
           <div className="min-w-0">
-            <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">{category}</p>
+            {compactHeader ? null : <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">{category}</p>}
             <h1 className="text-3xl font-semibold tracking-tight">{title}</h1>
-            {subtitle || copy ? <p className="mt-1 max-w-prose text-sm text-neutral-600 dark:text-neutral-400">{subtitle || copy}</p> : null}
+            {subtitle || (!compactHeader && copy) ? <p className="mt-1 max-w-prose text-sm text-neutral-600 dark:text-neutral-400">{subtitle || copy}</p> : null}
           </div>
           {actions ? <div className="min-w-0 max-w-full">{actions}</div> : null}
         </div>
