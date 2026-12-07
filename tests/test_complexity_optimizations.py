@@ -243,7 +243,8 @@ class UserDeletionComplexityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["deletedSessionIds"], ["owned-session"])
         self.assertIn("shared-session", state.sessions)
         self.assertNotIn("owned-session", state.sessions)
-        schedule_cleanup.assert_called_once_with(agent_id="u1-extra", session_id="owned-session")
+        self.assertEqual(set(state.pending_agent_runtime_cleanup), {"owned-session"})
+        schedule_cleanup.assert_called_once_with("owned-session")
 
 
 if __name__ == "__main__":

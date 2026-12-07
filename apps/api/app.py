@@ -5343,11 +5343,23 @@ def _persisted_user_limits_dict_to_json_text(user_limits: dict[str, PersistedUse
     )
 
 
+def _pending_agent_runtime_cleanup_from_json(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        session_id.strip(): mode
+        for session_id, raw_mode in value.items()
+        if isinstance(session_id, str) and session_id.strip()
+        if (mode := _normalize_session_placement_kind(raw_mode))
+    }
+
+
 @dataclass
 class PersistedGatewayAutomationState:
     version: int = AUTOMATION_STATE_VERSION
     sessions: dict[str, PersistedSessionAutomation] = field(default_factory=dict)
     agents: dict[str, PersistedAgentRuntime] = field(default_factory=dict)
+    pending_agent_runtime_cleanup: dict[str, str] = field(default_factory=dict)
     chat_bindings: dict[str, str] = field(default_factory=dict)
     user_channels: dict[str, PersistedUserChannelState] = field(default_factory=dict)
     user_limits: dict[str, PersistedUserLimits] = field(default_factory=dict)
@@ -5370,6 +5382,7 @@ class PersistedGatewayAutomationState:
             "version": int(self.version),
             "sessions": {sid: sess.to_json() for sid, sess in self.sessions.items()},
             "agents": {aid: a.to_json() for aid, a in self.agents.items()},
+            "pendingAgentRuntimeCleanup": dict(self.pending_agent_runtime_cleanup),
             "chatBindings": dict(self.chat_bindings),
             "userChannels": {
                 user_id: channel_state.to_json(redact_secrets=redact_secrets)
@@ -5490,6 +5503,7 @@ class PersistedGatewayAutomationState:
                     continue
                 user_channels[str(user_id_int)] = PersistedUserChannelState.from_json(raw_state)
 
+        pending_agent_runtime_cleanup = _pending_agent_runtime_cleanup_from_json(obj.get("pendingAgentRuntimeCleanup"))
         user_limits_raw = obj.get("userLimits")
         user_limits = _persisted_user_limits_dict_from_json(user_limits_raw)
         gateway_openai_default_enabled, gateway_openai_default_source = _resolve_gateway_openai_default_enabled(
@@ -5622,6 +5636,7 @@ class PersistedGatewayAutomationState:
             version=version_int,
             sessions=sessions,
             agents=agents,
+            pending_agent_runtime_cleanup=pending_agent_runtime_cleanup,
             chat_bindings=chat_bindings,
             user_channels=user_channels,
             user_limits=user_limits,
@@ -5828,6 +5843,21 @@ class _SQLiteAutomationStateStore:
                     (
                         "user_limits_json",
                         _persisted_user_limits_dict_to_json_text(getattr(state, "user_limits", {})),
+                        now_ms,
+                    ),
+                )
+
+                conn.execute(
+                    """
+                    INSERT INTO automation_state_meta (key, value_text, updated_at_ms)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value_text = excluded.value_text,
+                        updated_at_ms = excluded.updated_at_ms
+                    """,
+                    (
+                        "pending_agent_runtime_cleanup_json",
+                        json.dumps(state.pending_agent_runtime_cleanup),
                         now_ms,
                     ),
                 )
@@ -6172,7 +6202,7 @@ class _SQLiteAutomationStateStore:
             """
             SELECT key, value_text
             FROM automation_state_meta
-            WHERE key IN (?, ?, ?, ?, ?, ?, ?)
+            WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 "version",
@@ -6182,9 +6212,16 @@ class _SQLiteAutomationStateStore:
                 "gateway_openai_base_url",
                 "telegram_bot_token",
                 "user_limits_json",
+                "pending_agent_runtime_cleanup_json",
             ),
         )
         meta_by_key = {str(row["key"]): row["value_text"] for row in meta_rows}
+        try:
+            pending_agent_runtime_cleanup = _pending_agent_runtime_cleanup_from_json(
+                json.loads(meta_by_key.get("pending_agent_runtime_cleanup_json") or "{}")
+            )
+        except (TypeError, ValueError):
+            pending_agent_runtime_cleanup = {}
         meta_version = meta_by_key.get("version")
         if meta_version is not None:
             try:
@@ -6400,6 +6437,7 @@ class _SQLiteAutomationStateStore:
             version=version,
             sessions=sessions,
             agents=agents,
+            pending_agent_runtime_cleanup=pending_agent_runtime_cleanup,
             chat_bindings=chat_bindings,
             user_channels=user_channels,
             user_limits=user_limits,
@@ -7212,6 +7250,21 @@ class _PostgresAutomationStateStore:
                     ),
                 )
 
+                conn.execute(
+                    """
+                    INSERT INTO automation_state_meta (key, value_text, updated_at_ms)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value_text = EXCLUDED.value_text,
+                        updated_at_ms = EXCLUDED.updated_at_ms
+                    """,
+                    (
+                        "pending_agent_runtime_cleanup_json",
+                        json.dumps(state.pending_agent_runtime_cleanup),
+                        now_ms,
+                    ),
+                )
+
                 with conn.cursor() as cur:
                     cur.execute("DELETE FROM automation_sessions")
                     if state.sessions:
@@ -7577,7 +7630,7 @@ class _PostgresAutomationStateStore:
             """
             SELECT key, value_text
             FROM automation_state_meta
-            WHERE key IN (%s, %s, %s, %s, %s, %s, %s)
+            WHERE key IN (%s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 "version",
@@ -7587,9 +7640,16 @@ class _PostgresAutomationStateStore:
                 "gateway_openai_base_url",
                 "telegram_bot_token",
                 "user_limits_json",
+                "pending_agent_runtime_cleanup_json",
             ),
         )
         meta_by_key = {str(row["key"]): row["value_text"] for row in meta_rows}
+        try:
+            pending_agent_runtime_cleanup = _pending_agent_runtime_cleanup_from_json(
+                json.loads(meta_by_key.get("pending_agent_runtime_cleanup_json") or "{}")
+            )
+        except (TypeError, ValueError):
+            pending_agent_runtime_cleanup = {}
         meta_version = meta_by_key.get("version")
         if meta_version is not None:
             try:
@@ -7805,6 +7865,7 @@ class _PostgresAutomationStateStore:
             version=version,
             sessions=sessions,
             agents=agents,
+            pending_agent_runtime_cleanup=pending_agent_runtime_cleanup,
             chat_bindings=chat_bindings,
             user_channels=user_channels,
             user_limits=user_limits,
@@ -8518,7 +8579,7 @@ class AutomationManager:
         self._session_restart_locks: dict[str, asyncio.Lock] = {}
         self._model_catalog_cache: dict[tuple[int, str], dict[str, Any]] = {}
         self._agent_provision_tasks: dict[str, asyncio.Task[None]] = {}
-        self._agent_cleanup_tasks: set[asyncio.Task[None]] = set()
+        self._agent_cleanup_tasks: dict[str, asyncio.Task[None]] = {}
         self._telegram_bot_username_cache: dict[str, Any] = {}
 
     async def start(self) -> None:
@@ -8529,6 +8590,7 @@ class AutomationManager:
         await self._gc_orphan_runtime_containers()
         await self._prune_persisted_sessions()
         await self._resume_pending_user_agent_provisioning()
+        self._tasks.append(asyncio.create_task(self._retry_agent_runtime_cleanup()))
         self._tasks.append(asyncio.create_task(self._cron_loop()))
         self._tasks.append(asyncio.create_task(self._heartbeat_loop()))
         self._tasks.append(asyncio.create_task(self._lane_watchdog_loop()))
@@ -11971,37 +12033,58 @@ class AutomationManager:
                 self._isolated_cron_context_by_key.pop(key, None)
         self._main_thread_locks.pop(sid, None)
 
-    def _schedule_user_agent_cleanup(self, *, agent_id: str, session_id: str) -> None:
-        aid = _normalize_agent_id(agent_id)
-        sid = session_id.strip() if isinstance(session_id, str) else ""
-        if not aid or not sid:
+    def _queue_agent_runtime_cleanup(self, st: PersistedGatewayAutomationState, session_id: str) -> None:
+        session = st.sessions.get(session_id)
+        placement = getattr(session, "placement", None) or _default_session_placement(session_id)
+        st.pending_agent_runtime_cleanup[session_id] = placement.kind
+        st.sessions.pop(session_id, None)
+
+    async def _retry_agent_runtime_cleanup(self) -> None:
+        while True:
+            for session_id in list(self._store.state.pending_agent_runtime_cleanup):
+                self._schedule_user_agent_cleanup(session_id)
+            await asyncio.sleep(30)
+
+    def _schedule_user_agent_cleanup(self, session_id: str) -> None:
+        if session_id in self._agent_cleanup_tasks:
+            return
+        mode = self._store.state.pending_agent_runtime_cleanup.get(session_id)
+        if not mode:
             return
 
         async def _cleanup() -> None:
-            try:
-                await self._force_close_live_session(sid)
-            except Exception:
-                pass
-            if _provisioner_manages_runtime_sessions(sid):
-                try:
-                    await _remove_managed_runtime(sid)
-                except Exception as e:
-                    log.warning("Failed to remove runtime for deleted agent %s (session=%s): %s", aid, sid, str(e))
-            self._clear_session_backoff(sid)
-            self._drop_session_lane_state(sid)
-            self._session_restart_locks.pop(sid, None)
+            lock = await _session_provision_lock(session_id)
+            async with lock:
+                st = self._store.state
+                still_referenced = any(
+                    isinstance(agent, PersistedAgentRuntime) and str(agent.session_id or "").strip() == session_id
+                    for agent in st.agents.values()
+                )
+                if not still_referenced:
+                    try:
+                        await self._force_close_live_session(session_id)
+                    except Exception:
+                        pass
+                    provisioner = _runtime_provisioner_for_mode(mode)
+                    if provisioner.manages_runtime_sessions:
+                        removed = await provisioner.remove_runtime(session_id)
+                        log.info("Agent runtime cleanup confirmed session=%s provider=%s removed=%s", session_id, mode, removed)
+                    self._clear_session_backoff(session_id)
+                    self._drop_session_lane_state(session_id)
+                    self._session_restart_locks.pop(session_id, None)
+                await self._store.update(lambda state: state.pending_agent_runtime_cleanup.pop(session_id, None))
 
         task = asyncio.create_task(_cleanup())
-        self._agent_cleanup_tasks.add(task)
+        self._agent_cleanup_tasks[session_id] = task
 
         def _done(done_task: asyncio.Task[None]) -> None:
-            self._agent_cleanup_tasks.discard(done_task)
+            self._agent_cleanup_tasks.pop(session_id, None)
             try:
                 done_task.result()
             except asyncio.CancelledError:
                 pass
-            except Exception:
-                log.exception("Background cleanup failed for deleted agent %s (session=%s)", aid, sid)
+            except Exception as e:
+                log.warning("Agent runtime cleanup will retry session=%s provider=%s: %s", session_id, mode, e)
 
         task.add_done_callback(_done)
 
@@ -12225,7 +12308,13 @@ class AutomationManager:
                 raise PermissionError("Forbidden")
 
             sid = str(current.session_id or "").strip()
-            if sid:
+            cleanup_scheduled = bool(sid) and not any(
+                other_id != aid
+                and isinstance(other, PersistedAgentRuntime)
+                and str(other.session_id or "").strip() == sid
+                for other_id, other in st.agents.items()
+            )
+            if cleanup_scheduled:
                 ws_raw = str(current.workspace_host_path or "").strip()
                 if ws_raw and not remote_workspace and home_root is not None:
                     try:
@@ -12257,21 +12346,13 @@ class AutomationManager:
 
             st.agents.pop(aid, None)
 
-            # Remove session automation state only if no other agent references it.
-            if sid:
-                referenced_elsewhere = False
-                for a2 in st.agents.values():
-                    if isinstance(a2, PersistedAgentRuntime) and str(a2.session_id or "").strip() == sid:
-                        referenced_elsewhere = True
-                        break
-                cleanup_scheduled = not referenced_elsewhere
-                if cleanup_scheduled:
-                    st.sessions.pop(sid, None)
+            if cleanup_scheduled:
+                self._queue_agent_runtime_cleanup(st, sid)
 
         await self._store.update(_write)
 
         if cleanup_scheduled:
-            self._schedule_user_agent_cleanup(agent_id=aid, session_id=session_id)
+            self._schedule_user_agent_cleanup(session_id)
 
         main_agent = self._get_agent(main_id)
         current_agent_id = main_agent.agent_id if main_agent is not None else None
@@ -12352,7 +12433,6 @@ class AutomationManager:
         deleted_telegram_profile = False
         deleted_custom_channel_ids: list[str] = []
         home_root = Path(self._home_host_path).resolve() if self._home_host_path else None
-        cleanup_session_labels: dict[str, str] = {}
 
         def _write(st: PersistedGatewayAutomationState) -> None:
             nonlocal deleted_chat_binding_count, deleted_console_user, deleted_telegram_profile
@@ -12360,6 +12440,11 @@ class AutomationManager:
 
             removed_agent_ids: set[str] = set()
             candidate_session_ids: set[str] = set()
+            referenced_session_ids = {
+                str(agent.session_id or "").strip()
+                for agent in st.agents.values()
+                if isinstance(agent, PersistedAgentRuntime) and agent.owner_user_id != user_id
+            }
 
             current_user_state = st.user_channels.get(str(user_id))
             if isinstance(current_user_state, PersistedUserChannelState):
@@ -12377,9 +12462,13 @@ class AutomationManager:
                 sid = str(current.session_id or "").strip()
                 if sid:
                     candidate_session_ids.add(sid)
-                    cleanup_session_labels.setdefault(sid, aid)
                     ws_raw = str(current.workspace_host_path or "").strip()
-                    if ws_raw and home_root is not None and not _session_uses_remote_workspace(sid):
+                    if (
+                        sid not in referenced_session_ids
+                        and ws_raw
+                        and home_root is not None
+                        and not _session_uses_remote_workspace(sid)
+                    ):
                         try:
                             old_ws = Path(ws_raw).resolve()
                             if str(old_ws).startswith(str(home_root) + os.sep) and old_ws.exists() and old_ws.is_dir():
@@ -12400,7 +12489,6 @@ class AutomationManager:
                 owner_user_id = getattr(session, "owner_user_id", None)
                 if isinstance(owner_user_id, int) and owner_user_id == user_id:
                     candidate_session_ids.add(session_id.strip())
-                    cleanup_session_labels.setdefault(session_id.strip(), f"user-{user_id}")
 
             for bound_ck, bound_aid in list((st.chat_bindings or {}).items()):
                 remove_binding = False
@@ -12447,26 +12535,16 @@ class AutomationManager:
                 st.console_sessions.pop(console_session_id, None)
                 deleted_console_session_ids.append(console_session_id)
 
-            referenced_session_ids: set[str] = set()
-            for current in (st.agents or {}).values():
-                if not isinstance(current, PersistedAgentRuntime):
-                    continue
-                sid = str(current.session_id or "").strip()
-                if sid:
-                    referenced_session_ids.add(sid)
-
             for sid in sorted(candidate_session_ids):
                 if sid in referenced_session_ids:
                     continue
-                if sid in st.sessions:
-                    st.sessions.pop(sid, None)
+                self._queue_agent_runtime_cleanup(st, sid)
                 deleted_session_ids.append(sid)
 
         await self._store.update(_write)
 
         for sid in deleted_session_ids:
-            label = cleanup_session_labels.get(sid) or f"user-{user_id}"
-            self._schedule_user_agent_cleanup(agent_id=label, session_id=sid)
+            self._schedule_user_agent_cleanup(sid)
 
         return {
             "deletedUserId": user_id,
@@ -12713,7 +12791,7 @@ class AutomationManager:
             return
 
         st = self._store.state
-        referenced: set[str] = set()
+        referenced: set[str] = set(st.pending_agent_runtime_cleanup)
         for sid in (st.sessions or {}).keys():
             if isinstance(sid, str) and sid.strip():
                 referenced.add(sid.strip())
@@ -13083,7 +13161,7 @@ class AutomationManager:
             except BaseException:
                 pass
         self._agent_provision_tasks.clear()
-        cleanup_tasks = list(self._agent_cleanup_tasks)
+        cleanup_tasks = list(self._agent_cleanup_tasks.values())
         for task in cleanup_tasks:
             task.cancel()
         for task in cleanup_tasks:
@@ -17956,7 +18034,7 @@ class FugueRuntimeProvisioner(RuntimeProvisioner):
         await _close_live_session(session_id)
 
     async def remove_runtime(self, session_id: str) -> bool:
-        return await asyncio.to_thread(_fugue_delete_session_sync, session_id, True)
+        return await asyncio.to_thread(_fugue_delete_session_sync, session_id, True, wait_for_removal=True)
 
     async def restart_runtime(self, session_id: str) -> bool:
         return await asyncio.to_thread(_fugue_restart_session_sync, session_id)
@@ -22412,7 +22490,12 @@ async def _with_session_provision_lock(
     # Serialize external runtime provisioning per session_id so concurrent
     # callers cannot create duplicate managed runtimes for the same session.
     provision_lock = await _session_provision_lock(session_id)
+    automation: Optional[AutomationManager] = getattr(app.state, "automation", None)
+    if automation is not None and session_id in automation._store.state.pending_agent_runtime_cleanup:
+        raise KeyError("Session is being deleted")
     async with provision_lock:
+        if automation is not None and session_id in automation._store.state.pending_agent_runtime_cleanup:
+            raise KeyError("Session is being deleted")
         return await fn()
 
 
@@ -22743,6 +22826,12 @@ def _fugue_response_detail(payload: Any) -> Optional[str]:
     return None
 
 
+class FugueAPIStatusError(RuntimeError):
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 def _fugue_request_json_sync(
     cfg: FugueProvisionConfig,
     method: str,
@@ -22793,7 +22882,10 @@ def _fugue_request_json_sync(
             )
             detail = f"{detail}; {extra}" if detail else extra
         suffix = f": {detail}" if detail else ""
-        raise RuntimeError(f"Fugue API {method_upper} {path} failed with {response.status_code}{suffix}")
+        raise FugueAPIStatusError(
+            response.status_code,
+            f"Fugue API {method_upper} {path} failed with {response.status_code}{suffix}",
+        )
     raise RuntimeError(f"Fugue API {method_upper} {path} failed after retries")
 
 
@@ -23616,18 +23708,17 @@ def _fugue_rebuild_runtime_app_sync(
     )
 
 
-def _fugue_ensure_session_app_ready_sync(cfg: FugueProvisionConfig, session_id: str, allow_create: bool) -> tuple[dict[str, Any], bool]:
+def _fugue_find_or_create_session_app_sync(cfg: FugueProvisionConfig, session_id: str, allow_create: bool) -> tuple[str, bool]:
     app_data = _fugue_find_session_app_sync(cfg, session_id)
-    created = False
+    created = app_data is None
     if app_data is None:
         if not allow_create:
             raise KeyError("Unknown session")
         app_data = _fugue_create_session_app_sync(cfg, session_id)
-        created = True
     app_id = str(app_data.get("id") or "").strip()
     if not app_id:
         raise RuntimeError(f"Fugue app id missing for session {session_id}")
-    return _fugue_wait_for_app_ready_sync(cfg, app_id), created
+    return app_id, created
 
 
 def _fugue_internal_service_target(app_data: dict[str, Any]) -> tuple[str, int]:
@@ -23685,7 +23776,34 @@ def _fugue_list_argus_sessions_sync() -> list[dict[str, Any]]:
     return out
 
 
-def _fugue_delete_session_sync(session_id: str, force: bool) -> bool:
+def _fugue_wait_for_app_removal_sync(cfg: FugueProvisionConfig, app_id: str, operation_id: str) -> None:
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            app_data = _fugue_get_app_sync(cfg, app_id)
+        except FugueAPIStatusError as e:
+            if e.status_code == 404:
+                return
+            raise
+        if _fugue_app_status(app_data).get("phase") == "deleted":
+            return
+        if operation_id:
+            try:
+                operation = _fugue_get_operation_sync(cfg, operation_id)
+            except FugueAPIStatusError as e:
+                # App read access can outlast access to the delete operation.
+                if e.status_code not in (403, 404):
+                    raise
+            else:
+                if _fugue_operation_status(operation) in ("failed", "canceled", "cancelled"):
+                    detail = _fugue_operation_detail(operation) or _fugue_operation_status(operation)
+                    raise RuntimeError(f"Fugue app {app_id} delete operation {operation_id} failed: {detail}")
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Fugue app {app_id} is still present after its delete request")
+        time.sleep(1)
+
+
+def _fugue_delete_session_sync(session_id: str, force: bool, *, wait_for_removal: bool = False) -> bool:
     cfg = _fugue_cfg()
     matches = _fugue_find_session_apps_sync(cfg, session_id)
     if not matches:
@@ -23697,20 +23815,29 @@ def _fugue_delete_session_sync(session_id: str, force: bool) -> bool:
             _fugue_pull_workspace_snapshot_sync(cfg, session_id, mirror_root)
         except Exception as e:
             log.warning("Failed to archive Fugue workspace before deleting session %s: %s", session_id, str(e))
-    deleted = False
+    deletions: dict[str, str] = {}
     for app_data in matches:
         app_id = str(app_data.get("id") or "").strip()
         if not app_id:
-            continue
-        _fugue_request_json_sync(
-            cfg,
-            "DELETE",
-            f"/v1/apps/{app_id}",
-            params={"force": "true" if force else "false"},
-            expected_statuses=(202,),
-        )
-        deleted = True
-    return deleted
+            raise RuntimeError(f"Fugue app id missing for session {session_id}")
+        try:
+            payload = _fugue_request_json_sync(
+                cfg,
+                "DELETE",
+                f"/v1/apps/{app_id}",
+                params={"force": "true" if force else "false"},
+                expected_statuses=(202,),
+            )
+        except FugueAPIStatusError as e:
+            if e.status_code == 404:
+                continue
+            raise
+        operation = payload.get("operation") if isinstance(payload, dict) else None
+        deletions[app_id] = str(operation.get("id") or "").strip() if isinstance(operation, dict) else ""
+    if wait_for_removal:
+        for app_id, operation_id in deletions.items():
+            _fugue_wait_for_app_removal_sync(cfg, app_id, operation_id)
+    return bool(deletions)
 
 
 def _fugue_restart_session_sync(session_id: str) -> bool:
@@ -24001,7 +24128,17 @@ async def _ensure_live_fugue_session_unlocked(session_id: str, *, allow_create: 
         log.warning("Failed to create local workspace mirror for session %s at %s: %s", session_id, str(workspace_root), str(e))
 
     try:
-        app_data, created = await asyncio.to_thread(_fugue_ensure_session_app_ready_sync, cfg, session_id, allow_create)
+        find_or_create = asyncio.create_task(
+            asyncio.to_thread(_fugue_find_or_create_session_app_sync, cfg, session_id, allow_create)
+        )
+        try:
+            app_id, created = await asyncio.shield(find_or_create)
+        except asyncio.CancelledError:
+            # A canceled coroutine can leave an import request running in its thread.
+            # Keep the session lock until that request finishes so deletion sees the app.
+            await asyncio.gather(find_or_create, return_exceptions=True)
+            raise
+        app_data = await asyncio.to_thread(_fugue_wait_for_app_ready_sync, cfg, app_id)
     except Exception as e:
         await _mark_session_runtime_failure_if_unrecoverable(session_id, e)
         log.warning(

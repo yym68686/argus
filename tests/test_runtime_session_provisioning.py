@@ -899,7 +899,7 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
         release_provision = threading.Event()
         create_calls = 0
 
-        def fake_ensure_session_app_ready_sync(patched_cfg, patched_session_id, allow_create):
+        def fake_find_or_create_session_app_sync(patched_cfg, patched_session_id, allow_create):
             nonlocal create_calls
             self.assertIs(patched_cfg, cfg)
             self.assertEqual(patched_session_id, session_id)
@@ -907,14 +907,7 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             create_calls += 1
             provision_started.set()
             self.assertTrue(release_provision.wait(timeout=2.0))
-            return (
-                {
-                    "id": "app_123",
-                    "name": argus_app._fugue_app_name(cfg, session_id),
-                    "internal_service": {"host": "fugue.internal", "port": 7777},
-                },
-                True,
-            )
+            return "app_123", True
 
         async def fake_wait_for_tcp(host: str, port: int, timeout_s: float):
             self.assertEqual(host, "fugue.internal")
@@ -931,7 +924,12 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(argus_app, "_fugue_cfg", return_value=cfg),
             mock.patch.object(argus_app, "_resolve_workspace_host_path_for_session", return_value=None),
             mock.patch.object(argus_app, "_derive_default_workspace_host_path_for_session", return_value=self.tmpdir.name),
-            mock.patch.object(argus_app, "_fugue_ensure_session_app_ready_sync", side_effect=fake_ensure_session_app_ready_sync),
+            mock.patch.object(argus_app, "_fugue_find_or_create_session_app_sync", side_effect=fake_find_or_create_session_app_sync),
+            mock.patch.object(
+                argus_app,
+                "_fugue_wait_for_app_ready_sync",
+                return_value={"id": "app_123", "internal_service": {"host": "fugue.internal", "port": 7777}},
+            ),
             mock.patch.object(argus_app, "_fugue_push_workspace_snapshot_sync", return_value=None) as push_snapshot,
             mock.patch.object(argus_app, "_wait_for_tcp", side_effect=fake_wait_for_tcp),
             mock.patch.object(argus_app, "_activate_live_session", side_effect=fake_activate_live_session),
@@ -955,6 +953,35 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(first_live, second_live)
         self.assertEqual(first_live.runtime_id, "app_123")
         push_snapshot.assert_called_once()
+
+    async def test_canceled_fugue_import_keeps_the_provision_lock_until_it_finishes(self) -> None:
+        sid = "3416ab8781ab"
+        import_started = threading.Event()
+        finish_import = threading.Event()
+        cfg = mock.Mock()
+
+        def import_app(*args):
+            import_started.set()
+            self.assertTrue(finish_import.wait(timeout=2))
+            return "app_123", True
+
+        with (
+            mock.patch.object(argus_app, "_fugue_cfg", return_value=cfg),
+            mock.patch.object(argus_app, "_resolve_workspace_mirror_root_for_session", return_value=pathlib.Path(self.tmpdir.name)),
+            mock.patch.object(argus_app, "_fugue_find_or_create_session_app_sync", side_effect=import_app),
+        ):
+            provision = asyncio.create_task(argus_app._ensure_live_fugue_session(sid, allow_create=True))
+            try:
+                self.assertTrue(await asyncio.to_thread(import_started.wait, 2))
+                lock = await argus_app._session_provision_lock(sid)
+                provision.cancel()
+                await asyncio.sleep(0)
+                self.assertTrue(lock.locked())
+            finally:
+                finish_import.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await provision
+            self.assertFalse(lock.locked())
 
     async def test_fugue_created_session_restores_workspace_snapshot_before_connect(self) -> None:
         session_id = "3416ab8781ab"
@@ -995,15 +1022,13 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(argus_app, "_resolve_workspace_host_path_for_session", return_value=str(workspace_root)),
             mock.patch.object(
                 argus_app,
-                "_fugue_ensure_session_app_ready_sync",
-                return_value=(
-                    {
-                        "id": "app_123",
-                        "name": argus_app._fugue_app_name(cfg, session_id),
-                        "internal_service": {"host": "fugue.internal", "port": 7777},
-                    },
-                    True,
-                ),
+                "_fugue_find_or_create_session_app_sync",
+                return_value=("app_123", True),
+            ),
+            mock.patch.object(
+                argus_app,
+                "_fugue_wait_for_app_ready_sync",
+                return_value={"id": "app_123", "internal_service": {"host": "fugue.internal", "port": 7777}},
             ),
             mock.patch.object(argus_app, "_fugue_push_workspace_snapshot_sync", side_effect=fake_push_workspace_snapshot_sync),
             mock.patch.object(argus_app, "_wait_for_tcp", side_effect=fake_wait_for_tcp),
@@ -1073,6 +1098,34 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(deleted)
         self.assertEqual(archive_calls, [("3416ab8781ab", pathlib.Path(self.tmpdir.name))])
         self.assertEqual(delete_calls, [("DELETE", "/v1/apps/app_123", {"force": "true"})])
+
+    def test_fugue_removal_waits_for_the_app_to_disappear(self) -> None:
+        cfg = mock.Mock()
+        with (
+            mock.patch.object(argus_app, "_fugue_cfg", return_value=cfg),
+            mock.patch.object(argus_app, "_fugue_find_session_apps_sync", return_value=[{"id": "app_123"}]),
+            mock.patch.object(argus_app, "_resolve_workspace_mirror_root_for_session", return_value=None),
+            mock.patch.object(argus_app, "_fugue_request_json_sync", return_value={"operation": {"id": "op_123"}}),
+            mock.patch.object(
+                argus_app,
+                "_fugue_get_app_sync",
+                side_effect=[{"status": {"phase": "deleting"}}, argus_app.FugueAPIStatusError(404, "missing")],
+            ) as get_app,
+            mock.patch.object(argus_app, "_fugue_get_operation_sync", return_value={"status": "running"}),
+            mock.patch.object(argus_app.time, "sleep"),
+        ):
+            self.assertTrue(argus_app._fugue_delete_session_sync("3416ab8781ab", True, wait_for_removal=True))
+        self.assertEqual(get_app.call_count, 2)
+
+    def test_fugue_removal_surfaces_a_failed_operation(self) -> None:
+        with (
+            mock.patch.object(argus_app, "_fugue_get_app_sync", return_value={"status": {"phase": "deployed"}}),
+            mock.patch.object(
+                argus_app, "_fugue_get_operation_sync", return_value={"status": "failed", "error_message": "storage busy"},
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "op_123 failed: storage busy"):
+                argus_app._fugue_wait_for_app_removal_sync(mock.Mock(), "app_123", "op_123")
 
     async def test_fugue_wait_for_app_ready_surfaces_operation_failure(self) -> None:
         cfg = argus_app.FugueProvisionConfig(

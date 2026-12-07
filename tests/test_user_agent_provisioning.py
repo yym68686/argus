@@ -575,8 +575,9 @@ class UserAgentProvisioningTests(unittest.IsolatedAsyncioTestCase):
         with (
             mock.patch.object(argus_app, "_require_user_agent_support", return_value=None),
             mock.patch.object(argus_app, "_ensure_live_session", side_effect=fake_ensure_live_session),
-            mock.patch.object(argus_app, "_provisioner_manages_runtime_sessions", return_value=True),
-            mock.patch.object(argus_app, "_remove_managed_runtime", side_effect=fake_remove_managed_runtime),
+            mock.patch.object(argus_app, "_runtime_provisioner_for_mode", return_value=types.SimpleNamespace(
+                manages_runtime_sessions=True, remove_runtime=fake_remove_managed_runtime,
+            )),
             mock.patch.object(self.manager, "_force_close_live_session", new=mock.AsyncMock()),
         ):
             agent, _ = await self.manager.create_user_agent(user_id=1, short_name="delete-pending")
@@ -593,7 +594,71 @@ class UserAgentProvisioningTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.manager._agent_cleanup_tasks)
             provision_gate.set()
             cleanup_gate.set()
-            await asyncio.wait_for(asyncio.gather(*list(self.manager._agent_cleanup_tasks)), timeout=1.0)
+            await asyncio.wait_for(asyncio.gather(*self.manager._agent_cleanup_tasks.values()), timeout=1.0)
+
+    async def test_agent_runtime_cleanup_resumes_from_sqlite_after_failure(self) -> None:
+        sid = "3416ab8781ab"
+        aid = "u1-example"
+        state_path = pathlib.Path(self.tmpdir.name) / "state.db"
+        first_store = argus_app._SQLiteAutomationStateStore(state_path)
+        await first_store.load()
+        self.manager._store = first_store
+
+        def add_agent(st):
+            st.agents[aid] = argus_app.PersistedAgentRuntime(
+                agent_id=aid, session_id=sid, workspace_host_path="", created_at_ms=1, owner_user_id=1,
+            )
+            st.sessions[sid] = argus_app.PersistedSessionAutomation(placement=argus_app.SessionPlacement(kind="fugue"))
+
+        await first_store.update(add_agent)
+        remove_runtime = mock.AsyncMock(side_effect=[RuntimeError("temporary failure"), True])
+        provisioner = types.SimpleNamespace(manages_runtime_sessions=True, remove_runtime=remove_runtime)
+        with (
+            mock.patch.object(argus_app, "_require_user_agent_support"),
+            mock.patch.object(argus_app, "_provision_mode", return_value="docker"),
+            mock.patch.object(argus_app, "_runtime_provisioner_for_mode", return_value=provisioner) as provider,
+            mock.patch.object(self.manager, "_force_close_live_session", new=mock.AsyncMock()),
+        ):
+            await self.manager.delete_user_agent(user_id=1, chat_key="user:1:private", agent_id=aid)
+            with self.assertRaisesRegex(RuntimeError, "temporary failure"):
+                await self.manager._agent_cleanup_tasks[sid]
+            restored_store = argus_app._SQLiteAutomationStateStore(state_path)
+            await restored_store.load()
+            self.manager._store = restored_store
+            self.assertNotIn(aid, restored_store.state.agents)
+            self.assertNotIn(sid, restored_store.state.sessions)
+            self.assertEqual(restored_store.state.pending_agent_runtime_cleanup, {sid: "fugue"})
+            retry_loop = asyncio.create_task(self.manager._retry_agent_runtime_cleanup())
+            try:
+                await asyncio.sleep(0)
+                await self.manager._agent_cleanup_tasks[sid]
+            finally:
+                retry_loop.cancel()
+                await asyncio.gather(retry_loop, return_exceptions=True)
+            await restored_store.load()
+            self.assertEqual(restored_store.state.pending_agent_runtime_cleanup, {})
+            provider.assert_has_calls([mock.call("fugue"), mock.call("fugue")])
+            self.assertEqual(remove_runtime.await_count, 2)
+
+    async def test_deleting_an_agent_keeps_a_shared_session_and_workspace(self) -> None:
+        sid = "3416ab8781ab"
+        workspace = pathlib.Path(self.tmpdir.name) / "shared"
+        workspace.mkdir()
+        state = self.manager._store.state
+        for uid in (1, 2):
+            aid = f"u{uid}-example"
+            state.agents[aid] = argus_app.PersistedAgentRuntime(
+                agent_id=aid, session_id=sid, workspace_host_path=str(workspace), created_at_ms=1, owner_user_id=uid,
+            )
+        state.sessions[sid] = argus_app.PersistedSessionAutomation()
+
+        with mock.patch.object(argus_app, "_require_user_agent_support"):
+            result = await self.manager.delete_user_agent(user_id=1, chat_key="user:1:private", agent_id="u1-example")
+        self.assertFalse(result["cleanupScheduled"])
+        self.assertIn(sid, state.sessions)
+        self.assertIn("u2-example", state.agents)
+        self.assertEqual(state.pending_agent_runtime_cleanup, {})
+        self.assertTrue(workspace.is_dir())
 
     async def test_delete_session_references_removes_main_agent_and_private_binding(self) -> None:
         async def fake_ensure_live_session(session_id: str, *, allow_create: bool):
