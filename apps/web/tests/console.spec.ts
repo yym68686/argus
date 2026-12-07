@@ -5,6 +5,7 @@ const now = Date.now();
 const identity = { userId: 42, email: "operator@example.test", isAdmin: true, createdAtMs: now, updatedAtMs: now };
 const agent = { agentId: "agent-a", shortName: "Demo agent", provisioningState: "ready", isOwner: true, isDefault: true };
 const secondaryAgent = { ...agent, agentId: "agent-b", shortName: "Second agent", isDefault: false, model: "model-b" };
+const sharedAgent = { ...secondaryAgent, agentId: "agent-shared", shortName: "Shared agent", isOwner: false };
 const session = { sessionId: "session-a", name: "Demo session", status: "running", agentId: agent.agentId };
 const summary = { ...identity, privateChatKey: "", agentCount: 1, sessionCount: 1, defaultAgentId: agent.agentId,
   channelCount: 0, customChannelCount: 0, readyChannelCount: 0, usage24h: usage, usageTotal: usage, initialized: true, banned: false };
@@ -27,6 +28,7 @@ async function mockGateway(page: Page, opts: { admin?: boolean; signedIn?: boole
   let keys = [key];
   let shares: number[] = [];
   let providerResponse = channels;
+  let adminAgents = [agent, secondaryAgent, sharedAgent];
   let users = [summary, member, ...Array.from({ length: extraUsers }, (_, index) => ({
     ...summary, userId: 100 + index, email: extraUserEmails[index] ?? `page-user-${index + 1}@example.test`, isAdmin: false,
   }))];
@@ -81,9 +83,21 @@ async function mockGateway(page: Page, opts: { admin?: boolean; signedIn?: boole
       case "/me/usage":
       case "/admin/usage": return respond({ ok: true, summary: usage, filters: { limit: 10 }, events: [] });
       case "/admin/users": return respond({ ok: true, users });
-      case "/admin/users/42": return respond({ ok: true, user: summary, agents: [agent, secondaryAgent], channels, recentUsage: [], availableModels: ["model-a", "model-b"] });
+      case "/admin/users/42": return respond({ ok: true, user: users.find((entry) => entry.userId === 42), agents: adminAgents, channels, recentUsage: [], availableModels: ["model-a", "model-b"] });
+      case "/admin/users/42/agents/agent-a":
       case "/admin/users/42/agents/agent-b":
-        return respond({ ok: true });
+        if (method === "DELETE") {
+          const agentId = path.split("/").at(-1);
+          adminAgents = adminAgents.filter((entry) => entry.agentId !== agentId);
+          users = users.map((entry) => entry.userId === 42 ? {
+            ...entry,
+            agentCount: adminAgents.length,
+            currentAgentId: adminAgents[0]?.agentId,
+            initialized: adminAgents.some((item) => item.isDefault),
+          } : entry);
+          return respond({ ok: true, deletedAgentId: agentId, agents: adminAgents });
+        }
+        return respond({ detail: "Method not allowed" }, 405);
       case "/admin/users/7301/bootstrap":
         users = [{ ...summary, userId: 7301, email: "new@example.test", isAdmin: false }, ...users];
         return respond({ ok: true });
@@ -308,12 +322,6 @@ test("user directory keeps single-line rows and targets the correct user from it
   await page.getByRole("menuitem", { name: "View details" }).click();
   const nested = page.getByRole("dialog", { name: "Second agent" });
   await expect(nested.getByText("agent-b", { exact: true })).toBeVisible();
-  await nested.getByRole("button", { name: "Delete agent" }).click();
-  const deleteAgent = page.getByRole("alertdialog", { name: "Delete agent?" });
-  await expect(deleteAgent.getByRole("button", { name: "Cancel" })).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(deleteAgent).toBeHidden();
-  await expect(nested.getByRole("button", { name: "Delete agent" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(nested).toBeHidden();
   await expect(agentActions).toBeFocused();
@@ -335,6 +343,47 @@ test("user directory keeps single-line rows and targets the correct user from it
   await expect(memberRow).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(deleteRequests().map(({ path }) => path)).toEqual(["/admin/users/73"]);
+  expect(unknown).toEqual([]);
+});
+
+test("user details can delete owned agents from the row menu", async ({ page }) => {
+  const { requests, unknown } = await mockGateway(page, { webgl: false });
+  await page.goto("/users");
+  const adminDetails = page.getByRole("dialog", { name: "operator@example.test" });
+  const mainActions = adminDetails.getByRole("button", { name: "Actions for Demo agent" });
+  const secondaryActions = adminDetails.getByRole("button", { name: "Actions for Second agent" });
+  const view = page.getByRole("menuitem", { name: "View details" });
+  const remove = page.getByRole("menuitem", { name: "Delete agent" });
+  const confirmation = page.getByRole("alertdialog", { name: "Delete agent?" });
+  const confirmDeletion = confirmation.getByRole("button", { name: "Delete agent" });
+  const deletions = () => requests.filter(({ method }) => method === "DELETE").map(({ path }) => path);
+
+  await page.getByRole("button", { name: "Actions for operator@example.test" }).click();
+  await view.click();
+  await secondaryActions.press("Enter");
+  await remove.press("Enter");
+  await expect(confirmation).toContainText("Delete Second agent?");
+  await expect(confirmation.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(confirmation).toBeHidden();
+  await expect(secondaryActions).toBeFocused();
+  expect(deletions()).toEqual([]);
+
+  await secondaryActions.click();
+  await remove.click();
+  await confirmDeletion.click();
+  await expect(secondaryActions).toHaveCount(0);
+  await expect(adminDetails.getByRole("button", { name: "New agent" })).toBeFocused();
+  expect(deletions()).toEqual(["/admin/users/42/agents/agent-b"]);
+
+  await mainActions.click();
+  await remove.click();
+  await expect(confirmation).toContainText("removes the user's default agent and clears chat bindings");
+  await confirmDeletion.click();
+  await expect(mainActions).toHaveCount(0);
+  await adminDetails.getByRole("button", { name: "Actions for Shared agent" }).press("Enter");
+  await expect(remove).toBeDisabled();
+  expect(deletions()).toEqual(["/admin/users/42/agents/agent-b", "/admin/users/42/agents/agent-a"]);
   expect(unknown).toEqual([]);
 });
 

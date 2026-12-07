@@ -145,6 +145,7 @@ export default function UsersPage() {
   const [channelKeyDraftById, setChannelKeyDraftById] = React.useState<Record<string, string>>({});
   const [pendingActions, setPendingActions] = React.useState<Record<string, boolean>>({});
   const detailTrigger = React.useRef<HTMLButtonElement | null>(null);
+  const newAgentTrigger = React.useRef<HTMLButtonElement>(null);
   const searchInput = React.useRef<HTMLInputElement>(null);
   const bootstrapTrigger = React.useRef<HTMLButtonElement>(null);
   const usersRequest = React.useRef(0);
@@ -529,19 +530,25 @@ export default function UsersPage() {
     }
   }
 
-  async function deleteAgent(agent: AdminAgentEntry, trigger: HTMLElement): Promise<void> {
-    if (!selectedUserId) return;
+  async function deleteAgent(agent: AdminAgentEntry, trigger?: HTMLElement): Promise<void> {
+    const actionKey = `agent-delete:${agent.agentId}`;
+    if (!selectedUserId || !agent.isOwner || pendingActions[actionKey]) return;
+    const label = agent.shortName || agent.agentId;
     const confirmed = await confirm({
       title: "Delete agent?",
-      body: `Delete agent ${agent.shortName || agent.agentId}?`,
+      body: agent.isDefault
+        ? `Delete ${label}? This removes the user's default agent and clears chat bindings to it.`
+        : `Delete ${label}? Its dedicated session binding and connection details will be removed.`,
       confirmLabel: "Delete agent",
       tone: "destructive",
     }, trigger);
     if (!confirmed) return;
+    setPendingAction(actionKey, true);
     try {
       await gatewayFetchJson(wsUrl, `/admin/users/${selectedUserId}/agents/${encodeURIComponent(agent.agentId)}`, {
         method: "DELETE",
       });
+      if (document.activeElement === trigger) newAgentTrigger.current?.focus({ preventScroll: true });
       toast.success("Agent deleted");
       await Promise.all([
         refreshUsers(),
@@ -549,6 +556,8 @@ export default function UsersPage() {
       ]);
     } catch (error) {
       toast.error((error as Error)?.message || String(error));
+    } finally {
+      setPendingAction(actionKey, false);
     }
   }
 
@@ -1134,6 +1143,7 @@ export default function UsersPage() {
                   subtitle="Create dedicated agents, switch the active binding, and pin per-agent model defaults."
                   action={
                     <Button
+                      ref={newAgentTrigger}
                       type="button"
                       variant={agentComposerOpen ? "default" : "secondary"}
                       aria-expanded={agentComposerOpen}
@@ -1216,7 +1226,14 @@ export default function UsersPage() {
                                   Retry
                                 </Button>
                               ) : null}
-                              <RelatedRecordDetails title={agent.shortName || agent.agentId}>
+                              <RelatedRecordDetails
+                                title={agent.shortName || agent.agentId}
+                                deletion={{
+                                  label: "Delete agent",
+                                  disabled: !agent.isOwner || Boolean(pendingActions[`agent-delete:${agent.agentId}`]),
+                                  onSelect: (trigger) => void deleteAgent(agent, trigger ?? undefined),
+                                }}
+                              >
                                 <div className="grid gap-4">
                                   <div className="grid gap-3 @md:grid-cols-2">
                                     <Fact label="Agent ID" value={agent.agentId} mono />
@@ -1264,14 +1281,6 @@ export default function UsersPage() {
                                     </Button>
                                   </div>
 
-                                  {!agent.isDefault ? (
-                                    <div className="flex border-t border-black/10 pt-4 dark:border-white/10">
-                                      <Button type="button" variant="destructive" onClick={(event) => void deleteAgent(agent, event.currentTarget)}>
-                                        <Trash2 className="h-4 w-4" />
-                                        Delete agent
-                                      </Button>
-                                    </div>
-                                  ) : null}
                                 </div>
                               </RelatedRecordDetails>
                             </div>
@@ -1538,9 +1547,10 @@ export default function UsersPage() {
   );
 }
 
-function RelatedRecordDetails({ title, onClose, children }: {
+function RelatedRecordDetails({ title, onClose, deletion, children }: {
   title: string;
   onClose?: () => void;
+  deletion?: React.ComponentProps<typeof RecordMenu>["deletion"];
   children: React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -1548,7 +1558,7 @@ function RelatedRecordDetails({ title, onClose, children }: {
 
   return (
     <>
-      <RecordMenu label={title} onView={(button) => {
+      <RecordMenu label={title} deletion={deletion} onView={(button) => {
         trigger.current = button;
         setOpen(true);
       }} />
