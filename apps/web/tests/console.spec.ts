@@ -19,8 +19,8 @@ const channels: { ok: boolean; userId: number; channels: { channelId: string; na
   ok: true, userId: 42, channels: [],
 };
 
-async function mockGateway(page: Page, opts: { admin?: boolean; signedIn?: boolean; registration?: boolean; webgl?: boolean; extraUsers?: number } = {}) {
-  const { admin = true, signedIn = true, registration = false, webgl = true, extraUsers = 0 } = opts;
+async function mockGateway(page: Page, opts: { admin?: boolean; signedIn?: boolean; registration?: boolean; webgl?: boolean; extraUsers?: number; extraUserEmails?: Record<number, string> } = {}) {
+  const { admin = true, signedIn = true, registration = false, webgl = true, extraUsers = 0, extraUserEmails = {} } = opts;
   const user = { ...identity, isAdmin: admin };
   const requests: { path: string; method: string; body: unknown }[] = [];
   const unknown: string[] = [];
@@ -28,7 +28,7 @@ async function mockGateway(page: Page, opts: { admin?: boolean; signedIn?: boole
   let shares: number[] = [];
   let providerResponse = channels;
   let users = [summary, member, ...Array.from({ length: extraUsers }, (_, index) => ({
-    ...summary, userId: 100 + index, email: `page-user-${index + 1}@example.test`, isAdmin: false,
+    ...summary, userId: 100 + index, email: extraUserEmails[index] ?? `page-user-${index + 1}@example.test`, isAdmin: false,
   }))];
   await page.addInitScript(({ signedIn, webgl }) => {
     localStorage.setItem("argus.gateway.wsUrl", `ws://${location.host}/ws`);
@@ -442,6 +442,71 @@ test("Users fits the viewport and keeps all visible rows and pagination accessib
   await roster.hover();
   await page.mouse.wheel(0, 500);
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+test("Users displays full email addresses and paginates wrapped rows", async ({ page }) => {
+  const email = "account.1795181404@example.test";
+  const longEmail = "long-account-name-for-operators-with-several-teams@restricted.example.test";
+  const extraLongEmail = `${"w".repeat(64)}@${"w".repeat(63)}.${"w".repeat(63)}.${"w".repeat(63)}.example.test`;
+  await mockGateway(page, { webgl: false, extraUsers: 10, extraUserEmails: { 0: email, 2: longEmail, 9: extraLongEmail } });
+  await page.setViewportSize({ width: 1512, height: 930 });
+  await page.goto("/users");
+  const roster = page.getByRole("region", { name: "User directory" });
+  const pageNav = page.getByRole("navigation", { name: "User pagination" });
+  const rows = roster.getByRole("rowheader");
+  const label = (name: string) => rows.filter({ hasText: name }).getByText(name, { exact: true });
+  const countVisibleLines = (name: string) => label(name).evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const bounds = element.getBoundingClientRect();
+    const lines = [...range.getClientRects()];
+    if (lines.some((line) => line.right > bounds.right + 1 || line.bottom > bounds.bottom + 1)) return 0;
+    return lines.length;
+  });
+
+  await expect(label(email)).toBeVisible();
+  await expect.poll(() => countVisibleLines(email)).toBe(1);
+  await expect.poll(() => countVisibleLines(longEmail)).toBeGreaterThan(0);
+
+  await page.setViewportSize({ width: 375, height: 340 });
+  const seen: string[] = [];
+  const next = pageNav.getByRole("button", { name: "Next page" });
+  const expectTableFits = () => expect.poll(() => roster.evaluate((element) => {
+    const table = element.querySelector("table")!;
+    const root = document.scrollingElement!;
+    return table.getBoundingClientRect().bottom <= element.getBoundingClientRect().bottom + 1
+      && root.scrollHeight <= root.clientHeight && root.scrollWidth <= root.clientWidth;
+  })).toBe(true);
+  for (let index = 0; index < 12; index += 1) {
+    await expectTableFits();
+    await expect(roster.getByRole("button", { name: /^Actions for/ }).last()).toBeInViewport();
+    const names = await rows.allTextContents();
+    if (names.includes(longEmail)) await expect.poll(() => countVisibleLines(longEmail)).toBeGreaterThan(1);
+    seen.push(...names);
+    if (await next.isDisabled()) break;
+    await next.click();
+  }
+  const expected = ["operator@example.test", "member@example.test", email, "page-user-2@example.test", longEmail,
+    ...Array.from({ length: 6 }, (_, index) => `page-user-${index + 4}@example.test`), extraLongEmail];
+  expect(seen).toEqual(expected);
+
+  const overflowingEmail = label(extraLongEmail);
+  await expect(overflowingEmail).toHaveAttribute("tabindex", "0");
+  await overflowingEmail.focus();
+  await page.keyboard.press("End");
+  await expect.poll(() => overflowingEmail.evaluate((element) =>
+    element.scrollTop > 0 && element.scrollHeight - element.clientHeight - element.scrollTop <= 1,
+  )).toBe(true);
+  await expectTableFits();
+  await pageNav.getByRole("button", { name: "Previous page" }).click();
+  await expect(label("page-user-9@example.test")).toBeVisible();
+
+  await page.setViewportSize({ width: 320, height: 320 });
+  const search = page.getByRole("searchbox", { name: "Search users" });
+  await search.fill("account.1795181404");
+  await expect(rows).toHaveCount(1);
+  await expect.poll(() => countVisibleLines(email)).toBeGreaterThan(1);
+  await expectTableFits();
 });
 
 test("Users can ban and unban a specific row, and must confirm a ban", async ({ page }) => {

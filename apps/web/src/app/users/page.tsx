@@ -25,7 +25,10 @@ import { formatCompact, formatInt, formatRelative, formatWhen } from "@/lib/form
 import { cn } from "@/lib/utils";
 import { gatewayFetchJson, useGatewayWsUrlState } from "@/lib/gateway";
 
-const DEFAULT_USERS_PER_PAGE = 1;
+const rosterTableClass = "w-full table-fixed border-collapse text-sm [&_td]:px-1 [&_td]:py-2 [&_th]:px-1 @lg:[&_td]:px-1.5 @lg:[&_th]:px-1.5";
+const rosterBodyClass = "[&_td]:border-b [&_td]:border-black/10 [&_th]:border-b [&_th]:border-black/10 dark:[&_td]:border-white/10 dark:[&_th]:border-white/10";
+
+type RosterLayout = { pageStarts: number[]; scrollableEmails: Set<string> };
 
 function agentProvisioningState(agent: Pick<AdminAgentEntry, "provisioningState">): "pending" | "ready" | "failed" {
   const normalized = String(agent.provisioningState || "").trim().toLowerCase();
@@ -126,7 +129,7 @@ export default function UsersPage() {
   const [detailError, setDetailError] = React.useState<string | null>(null);
   const [query, setQuery] = React.useState("");
   const [pageOffset, setPageOffset] = React.useState(0);
-  const [pageSize, setPageSize] = React.useState(DEFAULT_USERS_PER_PAGE);
+  const [rosterLayout, setRosterLayout] = React.useState<RosterLayout | null>(null);
   const [bootstrapOpen, setBootstrapOpen] = React.useState(false);
   const [bootstrapUserId, setBootstrapUserId] = React.useState("");
   const [agentComposerOpen, setAgentComposerOpen] = React.useState(false);
@@ -146,6 +149,7 @@ export default function UsersPage() {
   const bootstrapTrigger = React.useRef<HTMLButtonElement>(null);
   const usersRequest = React.useRef(0);
   const rosterRegion = React.useRef<HTMLDivElement>(null);
+  const rosterMeasurements = React.useRef<HTMLTableElement>(null);
   const detailSelection = React.useRef<number | null>(null);
   const detailRequest = React.useRef(0);
 
@@ -822,37 +826,61 @@ export default function UsersPage() {
   const showUsersSkeleton = usersBusy && !users.length && !usersError;
   const showDetailSkeleton = Boolean(selectedUserId && detailBusy && !detail);
   const search = query.trim().toLowerCase().replace(/^@/, "");
-  const matches = search ? users.filter((user) => [
+  const matches = React.useMemo(() => search ? users.filter((user) => [
     user.userId, user.email, user.username, user.telegramProfile?.userId,
     user.telegramProfile?.username, user.telegramProfile?.displayName, user.privateChatKey,
-  ].some((value) => String(value ?? "").toLowerCase().includes(search))) : users;
-  const pageCount = Math.max(1, Math.ceil(matches.length / pageSize));
-  const currentPage = Math.min(Math.floor(pageOffset / pageSize) + 1, pageCount);
-  const pageStart = (currentPage - 1) * pageSize;
-  if (pageOffset && pageOffset >= matches.length) setPageOffset(pageStart);
-  const visibleUsers = matches.slice(pageStart, pageStart + pageSize);
-  const showTable = showUsersSkeleton || visibleUsers.length > 0;
+  ].some((value) => String(value ?? "").toLowerCase().includes(search))) : users, [search, users]);
+  const pageStarts = rosterLayout?.pageStarts;
+  const pageCount = pageStarts?.length ?? 1;
+  const lastUserIndex = Math.max(0, matches.length - 1);
+  const anchor = Math.min(pageOffset, lastUserIndex);
+  if (anchor !== pageOffset) setPageOffset(anchor);
+  const nextPageIndex = pageStarts?.findIndex((start) => start > anchor) ?? -1;
+  const pageIndex = (nextPageIndex < 0 ? pageCount : nextPageIndex) - 1;
+  const pageStart = pageStarts?.[pageIndex] ?? 0;
+  const visibleUsers = matches.slice(pageStart, pageStarts ? pageStarts[pageIndex + 1] : 1);
+  const showTable = showUsersSkeleton || matches.length > 0;
 
   React.useLayoutEffect(() => {
     const container = rosterRegion.current;
-    const table = container?.querySelector("table");
-    if (!container || !table) return;
+    const table = rosterMeasurements.current;
+    const header = table?.tHead;
+    const body = table?.tBodies[0];
+    if (!container || !table || !header || !body) return;
 
     const fitRows = () => {
-      const headerHeight = table.tHead?.getBoundingClientRect().height ?? 0;
-      const rowHeight = table.tBodies[0]?.rows[0]?.getBoundingClientRect().height ?? 0;
-      if (rowHeight === 0) return;
+      const headerHeight = header.getBoundingClientRect().height;
+      container.style.setProperty("--roster-header-height", `${headerHeight}px`);
       // Reserve a pixel for the collapsed table borders and subpixel rounding.
-      const availableHeight = container.getBoundingClientRect().height - headerHeight - 1;
-      setPageSize(Math.max(1, Math.floor(availableHeight / rowHeight)));
+      const availableHeight = container.clientHeight - headerHeight - 1;
+      const starts = [0];
+      const scrollableEmails = new Set<string>();
+      let usedHeight = 0;
+      Array.from(body.rows).forEach((row, index) => {
+        const height = row.getBoundingClientRect().height;
+        if (usedHeight > 0 && usedHeight + height > availableHeight) {
+          starts.push(index);
+          usedHeight = 0;
+        }
+        usedHeight += height;
+        const email = row.querySelector<HTMLElement>("[data-user-email]");
+        if (email && email.scrollHeight > email.clientHeight) scrollableEmails.add(email.textContent);
+      });
+      setRosterLayout((previous) => previous
+        && previous.pageStarts.length === starts.length
+        && previous.pageStarts.every((start, index) => start === starts[index])
+        && previous.scrollableEmails.size === scrollableEmails.size
+        && [...scrollableEmails].every((email) => previous.scrollableEmails.has(email))
+        ? previous : { pageStarts: starts, scrollableEmails });
     };
 
     const observer = new ResizeObserver(fitRows);
     observer.observe(container);
     observer.observe(table);
+    observer.observe(header);
     fitRows();
     return () => observer.disconnect();
-  }, [showTable]);
+  }, [matches]);
 
   const selectedUser = selectedUserId
     ? detail?.user.userId === selectedUserId
@@ -869,12 +897,12 @@ export default function UsersPage() {
       fitViewport
       wide
       actions={
-        <div className="grid w-[min(100cqw,24rem)] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 @lg:w-[29rem] [@media(max-height:560px)]:max-w-[calc(100cqw_-_6.25rem)]">
+        <div className="grid w-[min(100cqw,24rem)] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 @lg:w-[29rem] [@media(max-height:560px)]:max-w-[min(calc(100cqw_-_6.25rem),24rem)]">
           <Button
             type="button"
             variant="secondary"
             aria-label="Refresh"
-            className="px-3 @sm:px-4"
+            className="px-2 @min-[20rem]:px-3 @sm:px-4"
             disabled={usersBusy}
             onClick={() => void refreshUsers({ notify: true })}
           >
@@ -884,7 +912,7 @@ export default function UsersPage() {
           <Input
             ref={searchInput}
             type="search"
-            start={<Search aria-hidden />}
+            start={<Search aria-hidden className="hidden @min-[20rem]:block" />}
             clearLabel="Clear user search"
             aria-label="Search users"
             value={query}
@@ -892,7 +920,7 @@ export default function UsersPage() {
             placeholder="Search users"
             spellCheck={false}
           />
-          <Button ref={bootstrapTrigger} type="button" aria-label="New user" className="px-3 @sm:px-4" onClick={() => setBootstrapOpen(true)}>
+          <Button ref={bootstrapTrigger} type="button" aria-label="New user" className="px-2 @min-[20rem]:px-3 @sm:px-4" onClick={() => setBootstrapOpen(true)}>
             <Plus className="h-4 w-4" aria-hidden />
             <span className="hidden @sm:inline">New user</span>
           </Button>
@@ -905,34 +933,21 @@ export default function UsersPage() {
             {usersError}
           </p>
         ) : null}
-        <div ref={rosterRegion} tabIndex={-1} role="region" aria-label="User directory" aria-busy={usersBusy} className="min-h-0 flex-1">
+        <div ref={rosterRegion} tabIndex={-1} role="region" aria-label="User directory" aria-busy={usersBusy} className="relative min-h-0 flex-1 [container-type:size]">
           {showTable ? (
-            <table className="w-full table-fixed border-collapse text-sm [&_td]:px-1 [&_td]:py-2 [&_th]:px-1 @lg:[&_td]:px-2 @lg:[&_th]:px-2">
+            <table className={rosterTableClass}>
               <caption className="sr-only">User directory</caption>
-              <thead className="text-left text-xs text-neutral-600 dark:text-neutral-400 [&_th]:border-y [&_th]:border-black/10 [&_th]:py-3 [&_th]:font-medium dark:[&_th]:border-white/10">
-                <tr>
-                  <th scope="col">User</th>
-                  <th scope="col" className="w-17 @sm:w-20">Status</th>
-                  <th scope="col" className="hidden @lg:table-cell @lg:w-[10%]">Current agent</th>
-                  <th scope="col" className="hidden @3xl:table-cell @3xl:w-[7%]">Channel</th>
-                  <th scope="col" className="hidden @lg:table-cell @lg:w-[9%]">Model</th>
-                  <th scope="col" className="hidden text-right @3xl:table-cell @3xl:w-[5%]">Agents</th>
-                  <th scope="col" className="hidden text-right @4xl:table-cell @4xl:w-[6%]">Channels</th>
-                  <th scope="col" className="hidden text-right @4xl:table-cell @4xl:w-[6%]">Sessions</th>
-                  <th scope="col" className="hidden text-right @3xl:table-cell @3xl:w-[7%]">24h tokens</th>
-                  <th scope="col" className="hidden text-right @lg:table-cell @lg:w-[8%]">Last active</th>
-                  <th scope="col" className="hidden @5xl:table-cell @5xl:w-[5%]">Source</th>
-                  <th scope="col" className="hidden @6xl:table-cell @6xl:w-[7%]">Username</th>
-                  <th scope="col" className="hidden @min-[90rem]:table-cell @min-[90rem]:w-[6%]">Telegram</th>
-                  <th scope="col" className="hidden @min-[90rem]:table-cell @min-[90rem]:w-[5%]">Private chat</th>
-                  <th scope="col" className="w-29 @lg:w-31"><span className="sr-only">Actions</span></th>
-                </tr>
-              </thead>
-              <tbody className="[&_td]:border-b [&_td]:border-black/10 [&_th]:border-b [&_th]:border-black/10 dark:[&_td]:border-white/10 dark:[&_th]:border-white/10">
-                {showUsersSkeleton ? <UsersRosterSkeleton count={Math.min(pageSize, 3)} /> : visibleUsers.map((user) => (
+              <UserRosterHeader />
+              <tbody className={rosterBodyClass}>
+                {showUsersSkeleton ? (
+                  <tr aria-hidden="true">
+                    <td colSpan={15}><div className="flex h-8 items-center"><Skeleton className="h-3 w-40 max-w-full" /></div></td>
+                  </tr>
+                ) : visibleUsers.map((user) => (
                   <UserRosterRow
                     key={user.userId}
                     user={user}
+                    scrollableEmail={rosterLayout?.scrollableEmails.has(user.email?.trim() ?? "")}
                     canManage={user.userId !== signedInUser?.userId}
                     deleting={Boolean(pendingActions[`user-delete:${user.userId}`])}
                     changingBan={Boolean(pendingActions[`user-ban:${user.userId}`])}
@@ -948,6 +963,21 @@ export default function UsersPage() {
           ) : (
             <EmptyState title={search ? "No matching users" : "No users"} />
           )}
+          {matches.length > 0 ? (
+            <div aria-hidden="true" className="pointer-events-none invisible absolute inset-0 overflow-clip">
+              {/* Share column widths with the visible table without mounting a menu per record. */}
+              <table ref={rosterMeasurements} className={rosterTableClass}>
+                <UserRosterHeader />
+                <tbody className={rosterBodyClass}>
+                  {matches.map((user) => (
+                    <tr key={user.userId} className="whitespace-nowrap">
+                      <UserRosterIdentity label={userPrimaryLabel(user)} wrap={Boolean(user.email?.trim())} />
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
         </div>
         {matches.length > 0 ? (
           <nav aria-label="User pagination" className="flex flex-none flex-wrap items-center justify-between gap-2">
@@ -955,11 +985,11 @@ export default function UsersPage() {
               {pageStart + 1}–{pageStart + visibleUsers.length} of {matches.length}
             </p>
             <div className="flex items-center gap-2">
-              <Button type="button" size="sm" variant="secondary" aria-label="Previous page" disabled={currentPage === 1} onClick={() => setPageOffset(pageStart - pageSize)}>
+              <Button type="button" size="sm" variant="secondary" aria-label="Previous page" disabled={pageIndex === 0} onClick={() => setPageOffset(pageStarts?.[pageIndex - 1] ?? 0)}>
                 <ChevronLeft aria-hidden />
               </Button>
-              <span className="text-sm tabular-nums">Page {currentPage} of {pageCount}</span>
-              <Button type="button" size="sm" variant="secondary" aria-label="Next page" disabled={currentPage === pageCount} onClick={() => setPageOffset(pageStart + pageSize)}>
+              <span className="text-sm tabular-nums">Page {pageIndex + 1} of {pageCount}</span>
+              <Button type="button" size="sm" variant="secondary" aria-label="Next page" disabled={nextPageIndex < 0} onClick={() => setPageOffset(pageStarts?.[nextPageIndex] ?? pageStart)}>
                 <ChevronRight aria-hidden />
               </Button>
             </div>
@@ -1567,10 +1597,54 @@ function gatewayAccessActions(
   return actions;
 }
 
+function UserRosterHeader() {
+  return (
+    <thead className="text-left text-xs text-neutral-600 dark:text-neutral-400 [&_th]:border-y [&_th]:border-black/10 [&_th]:py-3 [&_th]:font-medium dark:[&_th]:border-white/10">
+      <tr>
+        <th scope="col">User</th>
+        <th scope="col" className="w-17 @sm:w-20">Status</th>
+        <th scope="col" className="hidden @lg:table-cell @lg:w-[9%]">Current agent</th>
+        <th scope="col" className="hidden @3xl:table-cell @3xl:w-[6%]">Channel</th>
+        <th scope="col" className="hidden @lg:table-cell @lg:w-[8%]">Model</th>
+        <th scope="col" className="hidden text-right @3xl:table-cell @3xl:w-[5%]">Agents</th>
+        <th scope="col" className="hidden text-right @4xl:table-cell @4xl:w-[6%]">Channels</th>
+        <th scope="col" className="hidden text-right @4xl:table-cell @4xl:w-[6%]">Sessions</th>
+        <th scope="col" className="hidden text-right @3xl:table-cell @3xl:w-[6%]">24h tokens</th>
+        <th scope="col" className="hidden text-right @lg:table-cell @lg:w-[7%]">Last active</th>
+        <th scope="col" className="hidden @5xl:table-cell @5xl:w-[4.5%]">Source</th>
+        <th scope="col" className="hidden @6xl:table-cell @6xl:w-[6%]">Username</th>
+        <th scope="col" className="hidden @min-[90rem]:table-cell @min-[90rem]:w-[6%]">Telegram</th>
+        <th scope="col" className="hidden @min-[90rem]:table-cell @min-[90rem]:w-[5%]">Private chat</th>
+        <th scope="col" className="w-29 @lg:w-31"><span className="sr-only">Actions</span></th>
+      </tr>
+    </thead>
+  );
+}
+
+function UserRosterIdentity({ label, wrap, scrollable }: { label: string; wrap: boolean; scrollable?: boolean }) {
+  return (
+    <th scope="row" className="py-2 text-left font-medium">
+      <div className="flex min-h-8 items-center">
+        <span
+          className={wrap
+            ? "block min-w-0 max-h-[max(2rem,calc(100cqh_-_var(--roster-header-height,3rem)_-_1.125rem))] overflow-y-auto overscroll-contain whitespace-normal wrap-anywhere text-xs @sm:text-[13px] @min-[75rem]:text-sm"
+            : "block truncate"}
+          data-user-email={wrap ? "" : undefined}
+          tabIndex={scrollable ? 0 : undefined}
+          title={scrollable || !wrap ? label : undefined}
+        >
+          {label}
+        </span>
+      </div>
+    </th>
+  );
+}
+
 function UserRosterRow({
-  user, canManage, deleting, changingBan, onView, onDelete, onChangeBan,
+  user, scrollableEmail, canManage, deleting, changingBan, onView, onDelete, onChangeBan,
 }: {
   user: AdminUserSummary;
+  scrollableEmail?: boolean;
   canManage: boolean;
   deleting: boolean;
   changingBan: boolean;
@@ -1589,9 +1663,7 @@ function UserRosterRow({
   const sources = [user.email && "Web", user.telegramProfile && "TG"].filter(Boolean).join(" · ");
   return (
     <tr className="whitespace-nowrap hover:bg-black/3 dark:hover:bg-white/4">
-      <th scope="row" className="text-left font-medium">
-        <span className="block truncate" title={label}>{label}</span>
-      </th>
+      <UserRosterIdentity label={label} wrap={Boolean(user.email?.trim())} scrollable={scrollableEmail} />
       <td className={cn("text-xs font-medium", user.banned
         ? "text-red-700 dark:text-red-400"
         : user.initialized ? "text-green-700 dark:text-green-400" : "text-amber-700 dark:text-amber-400")}>
@@ -1636,18 +1708,6 @@ function UserRosterRow({
         </div>
       </td>
     </tr>
-  );
-}
-
-function UsersRosterSkeleton({ count }: { count: number }) {
-  return (
-    <>
-      {Array.from({ length: count }, (_, index) => (
-        <tr key={index} aria-hidden="true">
-          <td colSpan={15}><div className="flex h-8 items-center"><Skeleton className="h-3 w-40" /></div></td>
-        </tr>
-      ))}
-    </>
   );
 }
 
