@@ -23337,6 +23337,9 @@ def _fugue_preflight_runtime_image_sync(
                 detail,
             )
         else:
+            available = _fugue_inventory_image_available(inventory, image_ref)
+            if available is True:
+                return resolved
             if (
                 inventory.get("registry_configured") is False
                 and _is_fugue_internal_registry_image_ref(image_ref)
@@ -23345,9 +23348,6 @@ def _fugue_preflight_runtime_image_sync(
                     f"Fugue managed registry is unavailable for runtime image: {image_ref}",
                     resolution=resolved,
                 )
-            available = _fugue_inventory_image_available(inventory, image_ref)
-            if available is True:
-                return resolved
             if available is False:
                 if runtime_app_ready:
                     log.warning(

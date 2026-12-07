@@ -493,6 +493,35 @@ class FugueApiHelperTests(unittest.TestCase):
         self.assertEqual(resolution.runtime_app_id, "app_template")
         registry_check.assert_not_called()
 
+    def test_fugue_preflight_uses_distributed_inventory_without_a_central_registry(self) -> None:
+        cfg = argus_app.FugueProvisionConfig(
+            base_url="https://fugue.invalid",
+            token="token",
+            project_id="project_123",
+            runtime_id="runtime_123",
+            gateway_internal_host="gateway.internal",
+            runtime_cmd="codex serve",
+            connect_timeout_s=1.0,
+        )
+        image_ref = "registry.fugue.internal:5000/runtime:git-abc123"
+        resolution = argus_app.FugueRuntimeImageResolution(
+            image_ref=image_ref,
+            source="runtime_app_id",
+            runtime_app_id="app_template",
+            runtime_phase="deployed",
+        )
+        inventory = {
+            "registry_configured": False,
+            "versions": [{"runtime_image_ref": image_ref, "status": "available", "current": True}],
+        }
+
+        with (
+            mock.patch.object(argus_app, "_fugue_get_app_image_inventory_sync", return_value=inventory),
+            mock.patch.object(argus_app, "_registry_manifest_exists_sync") as registry_check,
+        ):
+            self.assertEqual(argus_app._fugue_preflight_runtime_image_sync(cfg, resolution), resolution)
+        registry_check.assert_not_called()
+
     def test_fugue_preflight_missing_inventory_image_is_clear(self) -> None:
         cfg = argus_app.FugueProvisionConfig(
             base_url="https://fugue.invalid",
