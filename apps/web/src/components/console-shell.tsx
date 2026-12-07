@@ -9,6 +9,7 @@ import { ContentSection } from "@/components/console-primitives";
 interface ConsoleFrameProps {
   header?: ReactNode;
   history?: ReactNode;
+  wide?: boolean;
   children: ReactNode;
 }
 
@@ -16,6 +17,7 @@ interface ConsoleShellProps {
   title: string;
   subtitle?: string;
   actions?: ReactNode;
+  wide?: boolean;
   children: ReactNode;
 }
 
@@ -32,7 +34,7 @@ const pageCopy: Record<string, [string, string]> = {
   Nodes: ["Administration", "Inspect connected nodes and their current status."],
 };
 
-export function ConsoleFrame({ header, history, children }: ConsoleFrameProps) {
+export function ConsoleFrame({ header, history, wide = false, children }: ConsoleFrameProps) {
   return (
     <div className="grid min-h-dvh min-w-0 overflow-x-clip lg:grid-cols-[14rem_minmax(0,1fr)]">
       <aside aria-label="Workspace sidebar" className="sticky top-0 hidden h-dvh min-w-0 flex-col gap-5 self-start border-r border-black/10 bg-neutral-50 p-4 dark:border-white/10 dark:bg-neutral-900 lg:flex">
@@ -46,7 +48,7 @@ export function ConsoleFrame({ header, history, children }: ConsoleFrameProps) {
         <Link href="/dashboard" prefetch={false} className="inline-flex items-center"><Brand /></Link>
         <MobileConsoleNavigation />
       </header>
-      <main id="argus-main" tabIndex={-1} className="@container mx-auto w-full max-w-6xl min-w-0 px-5 py-6 md:px-8 lg:py-8">
+      <main id="argus-main" tabIndex={-1} className={`@container mx-auto w-full min-w-0 px-5 py-6 md:px-8 lg:py-8 ${wide ? "max-w-[100rem]" : "max-w-6xl"}`}>
         <div className="grid min-w-0 content-start gap-6">
           {header ? <header className="min-w-0">{header}</header> : null}
           {history ? <ContentSection title="History">{history}</ContentSection> : null}
@@ -57,10 +59,11 @@ export function ConsoleFrame({ header, history, children }: ConsoleFrameProps) {
   );
 }
 
-export function ConsoleShell({ title, subtitle, actions, children }: ConsoleShellProps) {
+export function ConsoleShell({ title, subtitle, actions, wide, children }: ConsoleShellProps) {
   const [category, copy] = pageCopy[title] ?? ["Control plane", ""];
   return (
     <ConsoleFrame
+      wide={wide}
       header={
         <div className="flex min-w-0 flex-wrap items-end justify-between gap-4">
           <div className="min-w-0">

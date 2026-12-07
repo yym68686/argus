@@ -10,7 +10,8 @@
 | Dashboard and Devices | Button, Input |
 | API Keys and Agents | Button, Input, Dialog, entity selection with Button |
 | My Sessions and All Sessions | Button, Dialog, sharing Popover with Input and Button |
-| Users, Usage, Settings | Input, Select, Button, Dialog |
+| Users | Input, Select, Button, Dialog, Menu for user row actions |
+| Usage and Settings | Input, Select, Button, Dialog |
 | Nodes | Button, Select, Input, Checkbox |
 | Workbench | Input, Select, Button, DropdownMenu, Dialog |
 

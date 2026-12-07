@@ -7,6 +7,11 @@ const agent = { agentId: "agent-a", shortName: "Demo agent", provisioningState: 
 const session = { sessionId: "session-a", name: "Demo session", status: "running", agentId: agent.agentId };
 const summary = { ...identity, privateChatKey: "", agentCount: 1, sessionCount: 1, defaultAgentId: agent.agentId,
   channelCount: 0, customChannelCount: 0, readyChannelCount: 0, usage24h: usage, usageTotal: usage, initialized: true };
+const member = {
+  ...summary, userId: 73, email: "member@example.test", username: "member", isAdmin: false, privateChatKey: "7300",
+  telegramProfile: { userId: 7300, username: "member_tg" }, currentModel: "model-b", currentAgentId: "member-main",
+  currentChannelId: "provider-b", channelCount: 2, readyChannelCount: 1, usage24h: { ...usage, totalTokens: 1450 },
+};
 const counts = { apiKeys: 1, agents: 1, sessions: 1 };
 const key = { keyId: "key-a", name: "Demo key", active: true, tokenPreview: "demo…" };
 const channels: { ok: boolean; userId: number; channels: { channelId: string; name: string; baseUrl: string; hasApiKey: boolean; ready: boolean }[] } = {
@@ -21,6 +26,7 @@ async function mockGateway(page: Page, opts: { admin?: boolean; signedIn?: boole
   let keys = [key];
   let shares: number[] = [];
   let providerResponse = channels;
+  let users = [summary, member];
   await page.addInitScript(({ signedIn, webgl }) => {
     localStorage.setItem("argus.gateway.wsUrl", `ws://${location.host}/ws`);
     if (signedIn) localStorage.setItem("argus.auth.sessionToken", "fixture");
@@ -68,8 +74,14 @@ async function mockGateway(page: Page, opts: { admin?: boolean; signedIn?: boole
       case "/me/telegram-link": return respond({ ok: true, userId: 42, linked: false });
       case "/me/usage":
       case "/admin/usage": return respond({ ok: true, summary: usage, filters: { limit: 10 }, events: [] });
-      case "/admin/users": return respond({ ok: true, users: [summary] });
+      case "/admin/users": return respond({ ok: true, users });
       case "/admin/users/42": return respond({ ok: true, user: summary, agents: [agent], channels, recentUsage: [], availableModels: ["model-a", "model-b"] });
+      case "/admin/users/73":
+        if (method === "DELETE") {
+          users = users.filter((user) => user.userId !== 73);
+          return respond({ ok: true, deletedUserId: 73, deletedAgentIds: [] });
+        }
+        return respond({ ok: true, user: member, agents: [], channels: { ...channels, userId: 73 }, recentUsage: [], availableModels: ["model-b"] });
       case "/admin/overview": return respond({ ok: true, version: "fixture", totals: { userCount: 1, agentCount: 1, sessionCount: 1, channelCount: 0 }, usage24h: usage, usageTotal: usage });
       case "/admin/settings/gateway-api-access": return respond({ ok: true, gatewayOpenaiDefaultEnabled: true });
       case "/admin/settings/telegram-bot-token": return respond({ ok: true, configured: false, source: "unset", hasStoredToken: false });
@@ -140,7 +152,7 @@ for (const [route, title] of Object.entries(routes)) {
   test(`/${route} hydrates for an administrator`, async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    const { unknown } = await mockGateway(page);
+    const { unknown } = await mockGateway(page, { webgl: false });
     if (route === "workbench") await mockWorkbench(page);
     expect((await page.goto(`/${route}`, { waitUntil: "domcontentloaded" }))?.status()).toBe(200);
     await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
@@ -169,9 +181,14 @@ test("dashboard metrics use columns within a flat section and stack on narrow sc
   const agents = overview.getByText("Agents", { exact: true });
   const tokens = overview.getByText("24h tokens", { exact: true });
   const spend = overview.getByText("Est. spend", { exact: true });
-  await expect(spend).toBeVisible();
-  expect((await tokens.boundingBox())!.x).toBeGreaterThan((await agents.boundingBox())!.x);
-  expect((await spend.boundingBox())!.y).toBeCloseTo((await agents.boundingBox())!.y, 0);
+  await expect(async () => {
+    const [agentsBox, tokensBox, spendBox] = await Promise.all([
+      agents.boundingBox(), tokens.boundingBox(), spend.boundingBox(),
+    ]);
+    expect(agentsBox && tokensBox && spendBox).toBeTruthy();
+    expect(tokensBox!.x).toBeGreaterThan(agentsBox!.x);
+    expect(spendBox!.y).toBeCloseTo(agentsBox!.y, 0);
+  }).toPass({ timeout: 5000 });
   const accountBox = (await account.boundingBox())!;
   expect((await capacity.boundingBox())!.y).toBeGreaterThanOrEqual(accountBox.y + accountBox.height);
   await page.setViewportSize({ width: 375, height: 900 });
@@ -179,7 +196,7 @@ test("dashboard metrics use columns within a flat section and stack on narrow sc
 });
 
 test("sign-in, registration mode and non-admin scope", async ({ page }) => {
-  const { requests } = await mockGateway(page, { admin: false, signedIn: false, registration: true });
+  const { requests } = await mockGateway(page, { admin: false, signedIn: false, registration: true, webgl: false });
   await page.goto("/dashboard");
   await expect(page.getByRole("heading", { name: "Sign in to Argus" })).toBeVisible();
   await expectFlatContent(page);
@@ -214,6 +231,63 @@ test("destructive confirmation cancels without a request and submits exactly onc
   await confirm.getByRole("button", { name: "Revoke key" }).click();
   await expect(page.getByText("No Argus API keys")).toBeVisible();
   expect(requests.filter(({ method }) => method === "DELETE")).toHaveLength(1);
+});
+
+test("user directory keeps single-line rows and targets the correct user from its action menu", async ({ page }) => {
+  const { requests, unknown } = await mockGateway(page, { webgl: false });
+  await page.goto("/users");
+  const roster = page.getByRole("region", { name: "User directory" });
+  const table = roster.getByRole("table", { name: "User directory" });
+  const details = page.getByRole("region", { name: "Selected user details" });
+  const memberRow = table.getByRole("row", { name: /member@example\.test/ });
+  const memberActions = memberRow.getByRole("button", { name: "Actions for member@example.test" });
+  const adminActions = table.getByRole("button", { name: "Actions for operator@example.test" });
+  const adminMenu = page.getByRole("menu", { name: "Actions for operator@example.test", exact: true });
+  const memberMenu = page.getByRole("menu", { name: "Actions for member@example.test", exact: true });
+  const deleteRequests = () => requests.filter((request) => request.method === "DELETE");
+
+  await expect(table.getByRole("row")).toHaveCount(3);
+  await expect(table.getByRole("columnheader", { name: "Current agent" })).toHaveCount(1);
+  await expect(memberRow.getByRole("cell", { name: "model-b" })).toBeVisible();
+  await expect(memberRow.getByRole("cell", { name: "TG 7300 · @member_tg" })).toHaveCount(1);
+  await expect(memberRow.getByRole("rowheader")).toHaveCSS("white-space", "nowrap");
+  await expect(details.getByRole("heading", { name: "operator@example.test" })).toBeVisible();
+
+  await adminActions.press("Enter");
+  await expect(adminMenu.getByRole("menuitem", { name: "Delete user" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(adminActions).toBeFocused();
+
+  await page.setViewportSize({ width: 375, height: 800 });
+  await expect.poll(() => roster.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+  const rosterBounds = (await roster.boundingBox())!;
+  const actionsBounds = (await memberActions.boundingBox())!;
+  expect(actionsBounds.x + actionsBounds.width).toBeLessThanOrEqual(rosterBounds.x + rosterBounds.width);
+  await expectFlatContent(page);
+  await memberActions.click();
+  await memberMenu.getByRole("menuitem", { name: "View details" }).click();
+  await expect(details).toBeFocused();
+  await expect(details.getByRole("heading", { name: "member@example.test" })).toBeVisible();
+  await expect(memberRow.getByRole("rowheader")).toHaveAttribute("aria-current", "true");
+
+  await adminActions.click();
+  await adminMenu.getByRole("menuitem", { name: "View details" }).click();
+  await expect(details.getByRole("heading", { name: "operator@example.test" })).toBeVisible();
+  await memberActions.click();
+  await memberMenu.getByRole("menuitem", { name: "Delete user" }).click();
+  const confirmation = page.getByRole("alertdialog", { name: "Delete user?" });
+  await expect(confirmation).toContainText("Delete member@example.test?");
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect(memberActions).toBeFocused();
+  expect(deleteRequests()).toHaveLength(0);
+
+  await memberActions.click();
+  await memberMenu.getByRole("menuitem", { name: "Delete user" }).click();
+  await confirmation.getByRole("button", { name: "Delete user", exact: true }).click();
+  await expect(memberRow).toHaveCount(0);
+  await expect(details.getByRole("heading", { name: "operator@example.test" })).toBeVisible();
+  expect(deleteRequests().map(({ path }) => path)).toEqual(["/admin/users/73"]);
+  expect(unknown).toEqual([]);
 });
 
 test("provider form retains the API contract and password masking", async ({ page }) => {

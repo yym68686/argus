@@ -1,15 +1,19 @@
 "use client";
 
 import React from "react";
-import { Bot, KeyRound, Pencil, Plus, RadioTower, RefreshCw, RotateCcw, SlidersHorizontal, Trash2, UserRoundCheck } from "lucide-react";
+import { Bot, Ellipsis, KeyRound, Pencil, Plus, RadioTower, RefreshCw, RotateCcw, SlidersHorizontal, Trash2, UserRound, UserRoundCheck } from "lucide-react";
 import { toast } from "@/components/argus-ui/notifications";
 
 import { useConfirmDialog } from "@/components/confirm-dialog";
+import { useAuth } from "@/components/admin-gate";
 import { Badge, EmptyState, Fact, InlineError, ContentSection, RecordField, Skeleton } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input, Select } from "@/components/argus-ui/controls";
 import { FormDialog } from "@/components/argus-ui/form-dialog";
 import { Disclosure } from "@/components/argus-ui/disclosure";
+import {
+  GlassMenu, GlassMenuContent, GlassMenuItem, GlassMenuSeparator, GlassMenuTrigger,
+} from "@/components/liquid-glass/glass-menu";
 import {
   type AdminAgentEntry,
   type AdminChannelEntry,
@@ -77,15 +81,6 @@ function userPrimaryLabel(user: Pick<AdminUserSummary, "userId" | "email" | "use
   return `ID ${user.userId}`;
 }
 
-function userSecondaryLabels(user: Pick<AdminUserSummary, "email" | "username" | "telegramProfile" | "privateChatKey">): string[] {
-  const labels: string[] = [];
-  const telegramIdentity = formatTelegramIdentity(user.telegramProfile);
-  if (user.email && telegramIdentity) labels.push(telegramIdentity);
-  if (user.username && user.username !== user.email) labels.push(user.username);
-  if (!user.email && telegramIdentity && user.privateChatKey) labels.push(`Private chat ${user.privateChatKey}`);
-  return labels;
-}
-
 function userIdentitySubtitle(user: Pick<AdminUserSummary, "userId" | "email" | "username" | "telegramProfile" | "privateChatKey" | "currentChannel" | "currentChannelId">): string {
   const primaryLabel = userPrimaryLabel(user);
   const parts: string[] = [];
@@ -120,6 +115,7 @@ function userAgentLimitDraft(user: Pick<AdminUserSummary, "limits"> | null | und
 
 export default function UsersPage() {
   const { confirm, confirmDialog } = useConfirmDialog();
+  const { user: signedInUser } = useAuth();
   const [wsUrl] = useGatewayWsUrlState();
   const [users, setUsers] = React.useState<AdminUserSummary[]>([]);
   const [usersBusy, setUsersBusy] = React.useState(false);
@@ -141,6 +137,15 @@ export default function UsersPage() {
   const [channelNameDraftById, setChannelNameDraftById] = React.useState<Record<string, string>>({});
   const [channelKeyDraftById, setChannelKeyDraftById] = React.useState<Record<string, string>>({});
   const [pendingActions, setPendingActions] = React.useState<Record<string, boolean>>({});
+  const detailRegion = React.useRef<HTMLElement>(null);
+  const rosterRegion = React.useRef<HTMLDivElement>(null);
+  const detailSelection = React.useRef<number | null>(null);
+  const detailRequest = React.useRef(0);
+
+  React.useLayoutEffect(() => {
+    detailSelection.current = selectedUserId;
+    return () => { detailRequest.current += 1; };
+  }, [selectedUserId, wsUrl]);
 
   const refreshUsers = React.useCallback(
     async (opts?: { preserveSelection?: boolean; notify?: boolean }) => {
@@ -196,9 +201,12 @@ export default function UsersPage() {
 
   const refreshDetail = React.useCallback(
     async (userId: number | null, opts?: { keepVisible?: boolean }) => {
+      if (userId !== detailSelection.current) return;
+      const request = ++detailRequest.current;
       if (!userId || userId <= 0) {
         setDetail(null);
         setDetailError(null);
+        setDetailBusy(false);
         setAgentLimitDraft("");
         return;
       }
@@ -209,6 +217,7 @@ export default function UsersPage() {
       }
       try {
         const response = await fetchAdminUserDetail(wsUrl, userId);
+        if (request !== detailRequest.current) return;
         setDetail(response);
         setAgentLimitDraft(userAgentLimitDraft(response.user));
         const availableModels = response.availableModels ?? response.models?.map((item) => item.id || "").filter(Boolean) ?? [];
@@ -226,10 +235,11 @@ export default function UsersPage() {
         );
         setChannelKeyDraftById({});
       } catch (error) {
-        const message = (error as Error)?.message || String(error);
-        setDetailError(message);
+        if (request === detailRequest.current) {
+          setDetailError((error as Error)?.message || String(error));
+        }
       } finally {
-        setDetailBusy(false);
+        if (request === detailRequest.current) setDetailBusy(false);
       }
     },
     [wsUrl],
@@ -237,7 +247,8 @@ export default function UsersPage() {
 
   const selectUser = React.useCallback(
     (userId: number) => {
-      if (selectedUserId === userId && detail?.user.userId === userId) {
+      if (selectedUserId === userId) {
+        if (detailError) void refreshDetail(userId);
         return;
       }
       setSelectedUserId(userId);
@@ -251,7 +262,7 @@ export default function UsersPage() {
       setDetailBusy(true);
       setDetail(null);
     },
-    [detail, selectedUserId],
+    [detailError, refreshDetail, selectedUserId],
   );
 
   React.useEffect(() => {
@@ -336,21 +347,19 @@ export default function UsersPage() {
     }
   }
 
-  async function deleteUser(): Promise<void> {
-    if (!selectedUserId) return;
-    const currentUser = detail?.user.userId === selectedUserId
-      ? detail.user
-      : users.find((user) => user.userId === selectedUserId) ?? null;
-    const label = currentUser ? userPrimaryLabel(currentUser) : `ID ${selectedUserId}`;
+  async function deleteUser(user: AdminUserSummary, trigger?: HTMLElement): Promise<void> {
+    const { userId } = user;
+    const actionKey = `user-delete:${userId}`;
+    if (userId === signedInUser?.userId || pendingActions[actionKey]) return;
+    const label = userPrimaryLabel(user);
     const confirmed = await confirm({
       title: "Delete user?",
       body: `Delete ${label}? This will remove the user's agents, channel settings, Telegram profile, and console sessions.`,
       confirmLabel: "Delete user",
       tone: "destructive",
-    });
+    }, trigger);
     if (!confirmed) return;
 
-    const actionKey = `user-delete:${selectedUserId}`;
     setPendingAction(actionKey, true);
     try {
       const response = await gatewayFetchJson<{
@@ -358,12 +367,13 @@ export default function UsersPage() {
         deletedAgentIds?: string[];
         deletedCustomChannelIds?: string[];
         deletedConsoleSessionIds?: string[];
-      }>(wsUrl, `/admin/users/${selectedUserId}`, {
+      }>(wsUrl, `/admin/users/${userId}`, {
         method: "DELETE",
       });
-      setSelectedUserId(null);
-      setDetail(null);
-      setDetailError(null);
+      if (document.activeElement === trigger) rosterRegion.current?.focus({ preventScroll: true });
+      setUsers((current) => current.filter((entry) => entry.userId !== userId));
+      setSelectedUserId((current) => current === userId ? null : current);
+      setDetail((current) => current?.user.userId === userId ? null : current);
       await refreshUsers();
       toast.success(
         `Deleted ${label} (${response.deletedAgentIds?.length ?? 0} agents, ${response.deletedCustomChannelIds?.length ?? 0} custom channels)`,
@@ -779,9 +789,9 @@ export default function UsersPage() {
   const savingAgentLimit = Boolean(selectedUserId && pendingActions[`user-limits:${selectedUserId}`]);
 
   return (
-    <ConsoleShell title="Users">
+    <ConsoleShell title="Users" wide>
       {confirmDialog}
-      <div className="space-y-6">
+      <div className="min-w-0 space-y-6">
         <ContentSection
           eyebrow="Fleet roster"
           title={rosterTitle}
@@ -814,76 +824,68 @@ export default function UsersPage() {
               <InlineError message={usersError} />
             </div>
           ) : null}
-          {showUsersSkeleton ? (
-            <UsersRosterSkeleton />
-          ) : users.length ? (
-            <div className="min-w-0">
-              <ul className="grid min-w-0 text-sm">
-              {users.map((user) => {
-                const active = user.userId === selectedUserId;
-                const userLabel = userPrimaryLabel(user);
-                const secondaryLabels = userSecondaryLabels(user);
-                return (
-                  <li
-                    key={user.userId}
-                    className="border-t border-black/10 dark:border-white/10"
-                  >
-                    <dl className="grid min-w-0 gap-3 py-4 @md:grid-cols-2 @xl:grid-cols-3 @4xl:grid-cols-4">
-                      <RecordField label="User">
-                        <div className="grid justify-items-start gap-2">
-                          <Button variant={active ? "secondary" : "ghost"} aria-pressed={active} onClick={() => selectUser(user.userId)}
-                            className="max-w-[22rem] justify-start! px-3!" title={userLabel}>
-                            <span className="truncate">{userLabel}</span>
-                          </Button>
-                          {user.email ? <Badge tone="default">web</Badge> : null}
-                          {user.telegramProfile ? <Badge tone="default">tg</Badge> : null}
-                        </div>
-                        {secondaryLabels.map((label) => (
-                          <div key={label} className="mt-1 truncate text-[12.5px] text-neutral-600 dark:text-neutral-400">
-                            {label}
-                          </div>
-                        ))}
-                      </RecordField>
-                      <RecordField label="Status">
-                        <Badge tone={user.initialized ? "success" : "warning"}>
-                          {user.initialized ? "initialized" : "pending"}
-                        </Badge>
-                      </RecordField>
-                      <RecordField label="Current agent" className="font-mono text-[12.5px]">
-                        <div className="max-w-[17rem] truncate">{user.currentAgentId || user.defaultAgentId || "—"}</div>
-                      </RecordField>
-                      <RecordField label="Channel">
-                        <div className="truncate">{user.currentChannel?.name || user.currentChannelId || "gateway"}</div>
-                        <div className="mt-1 text-[12px] text-neutral-600 dark:text-neutral-400">
-                          {user.readyChannelCount}/{user.channelCount} ready
-                        </div>
-                      </RecordField>
-                      <RecordField label="Model" className="font-mono text-[12.5px]">
-                        <div className="max-w-[8rem] truncate">{user.currentModel || "—"}</div>
-                      </RecordField>
-                      <RecordField label="Agents" className="font-medium tabular-nums">{userAgentLimitLabel(user)}</RecordField>
-                      <RecordField label="Channels" className="font-medium tabular-nums">{formatInt(user.channelCount)}</RecordField>
-                      <RecordField label="Sessions" className="font-medium tabular-nums">{formatInt(user.sessionCount)}</RecordField>
-                      <RecordField label="24h tokens" className="font-medium tabular-nums">{formatCompact(user.usage24h.totalTokens)}</RecordField>
-                      <RecordField label="Last active">
-                        <div className="whitespace-nowrap" title={formatWhen(user.lastActiveMs)}>
-                          {formatRelative(user.lastActiveMs)}
-                        </div>
-                      </RecordField>
-                    </dl>
-                  </li>
-                );
-              })}
-              </ul>
+          {showUsersSkeleton || users.length ? (
+            <div
+              ref={rosterRegion}
+              tabIndex={0}
+              role="region"
+              aria-label="User directory"
+              aria-busy={usersBusy}
+              className="min-w-0 overflow-x-auto overscroll-x-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#3291ff]"
+            >
+              <table className="w-full min-w-[95rem] table-fixed border-separate border-spacing-0 text-sm [&_td]:px-2 [&_td]:py-2 [&_th]:px-2">
+                <caption className="sr-only">User directory</caption>
+                <thead className="text-left text-xs text-neutral-600 dark:text-neutral-400 [&_th]:border-y [&_th]:border-black/10 [&_th]:py-3 [&_th]:font-medium dark:[&_th]:border-white/10">
+                  <tr className="whitespace-nowrap">
+                    <th scope="col" className="w-44">User</th>
+                    <th scope="col" className="w-22">Status</th>
+                    <th scope="col" className="w-34">Current agent</th>
+                    <th scope="col" className="w-23">Channel</th>
+                    <th scope="col" className="w-28">Model</th>
+                    <th scope="col" className="w-15 text-right">Agents</th>
+                    <th scope="col" className="w-18 text-right">Channels</th>
+                    <th scope="col" className="w-17 text-right">Sessions</th>
+                    <th scope="col" className="w-21 text-right">24h tokens</th>
+                    <th scope="col" className="w-28 text-right">Last active</th>
+                    <th scope="col" className="w-16">Source</th>
+                    <th scope="col" className="w-32">Username</th>
+                    <th scope="col">Telegram</th>
+                    <th scope="col" className="w-32">Private chat</th>
+                    <th scope="col" className="sticky right-0 z-10 w-12 border-l border-black/10 bg-white dark:border-white/10 dark:bg-neutral-900">
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="[&_td]:border-b [&_td]:border-black/10 [&_th]:border-b [&_th]:border-black/10 dark:[&_td]:border-white/10 dark:[&_th]:border-white/10">
+                  {showUsersSkeleton ? <UsersRosterSkeleton /> : users.map((user) => (
+                    <UserRosterRow
+                      key={user.userId}
+                      user={user}
+                      selected={user.userId === selectedUserId}
+                      canDelete={user.userId !== signedInUser?.userId}
+                      deleting={Boolean(pendingActions[`user-delete:${user.userId}`])}
+                      onView={() => {
+                        selectUser(user.userId);
+                        requestAnimationFrame(() => detailRegion.current?.focus());
+                      }}
+                      onDelete={(trigger) => void deleteUser(user, trigger)}
+                    />
+                  ))}
+                </tbody>
+              </table>
             </div>
           ) : (
-            <div className="px-4 pb-4 md:px-5">
-              <EmptyState title="No users" />
-            </div>
+            <EmptyState title="No users" />
           )}
         </ContentSection>
 
-        <section className="space-y-6">
+        <section
+          ref={detailRegion}
+          id="selected-user-details"
+          tabIndex={-1}
+          aria-label="Selected user details"
+          className="space-y-6 scroll-mt-6 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#3291ff]"
+        >
           <div key={selectedUserId ?? "user-none"} className="space-y-6">
             {usersError && !selectedUserId ? (
               <ContentSection title="User">
@@ -987,7 +989,8 @@ export default function UsersPage() {
                       <div className="max-w-[48rem] text-sm leading-6 text-neutral-600 dark:text-neutral-400">
                         Remove this user and their agents, channel settings, Telegram profile, and console sessions.
                       </div>
-                      <Button type="button" variant="destructive" disabled={deletingSelectedUser} onClick={() => void deleteUser()}>
+                      <Button type="button" variant="destructive" disabled={deletingSelectedUser || detail.user.userId === signedInUser?.userId}
+                        onClick={(event) => void deleteUser(detail.user, event.currentTarget)}>
                         <Trash2 className="h-4 w-4" />
                         {deletingSelectedUser ? "Deleting…" : "Delete user"}
                       </Button>
@@ -1445,17 +1448,80 @@ function gatewayAccessActions(
   return actions;
 }
 
+function UserRosterRow({
+  user, selected, canDelete, deleting, onView, onDelete,
+}: {
+  user: AdminUserSummary;
+  selected: boolean;
+  canDelete: boolean;
+  deleting: boolean;
+  onView: () => void;
+  onDelete: (trigger?: HTMLButtonElement) => void;
+}) {
+  const trigger = React.useRef<HTMLButtonElement>(null);
+  const label = userPrimaryLabel(user);
+  const agent = user.currentAgentId || user.defaultAgentId || "—";
+  const channel = user.currentChannel?.name || user.currentChannelId || "gateway";
+  const model = user.currentModel || "—";
+  const username = user.username?.trim() || "—";
+  const telegram = formatTelegramIdentity(user.telegramProfile) || "—";
+  const privateChat = user.privateChatKey?.trim() || "—";
+  const sources = [user.email && "Web", user.telegramProfile && "TG"].filter(Boolean).join(" · ");
+  return (
+    <tr className="whitespace-nowrap hover:bg-black/3 dark:hover:bg-white/4">
+      <th scope="row" aria-current={selected ? "true" : undefined} className="text-left font-medium aria-[current=true]:text-blue-700 dark:aria-[current=true]:text-blue-300">
+        <span className="block truncate" title={label}>{label}</span>
+      </th>
+      <td className={cn("text-xs font-medium", user.initialized ? "text-green-700 dark:text-green-400" : "text-amber-700 dark:text-amber-400")}>
+        {user.initialized ? "Initialized" : "Pending"}
+      </td>
+      <td className="font-mono text-xs"><span className="block truncate" title={agent}>{agent}</span></td>
+      <td><span className="block truncate" title={channel}>{channel}</span></td>
+      <td className="font-mono text-xs"><span className="block truncate" title={model}>{model}</span></td>
+      <td className="text-right tabular-nums">{userAgentLimitLabel(user)}</td>
+      <td className="text-right tabular-nums">
+        <span title={`${user.readyChannelCount} of ${user.channelCount} channels ready`}>
+          {formatInt(user.readyChannelCount)}/{formatInt(user.channelCount)}
+        </span>
+      </td>
+      <td className="text-right tabular-nums">{formatInt(user.sessionCount)}</td>
+      <td className="text-right tabular-nums" title={formatInt(user.usage24h.totalTokens)}>{formatCompact(user.usage24h.totalTokens)}</td>
+      <td className="text-right text-xs text-neutral-600 dark:text-neutral-400" title={formatWhen(user.lastActiveMs)}>
+        <span className="block truncate">{formatRelative(user.lastActiveMs)}</span>
+      </td>
+      <td className="text-xs text-neutral-600 dark:text-neutral-400">{sources || "—"}</td>
+      <td><span className="block truncate" title={username}>{username}</span></td>
+      <td><span className="block truncate" title={telegram}>{telegram}</span></td>
+      <td className="font-mono text-xs"><span className="block truncate" title={privateChat}>{privateChat}</span></td>
+      <td className="sticky right-0 z-10 border-l border-black/10 bg-white text-center dark:border-white/10 dark:bg-neutral-900">
+        <GlassMenu tempo="quick">
+          <GlassMenuTrigger ref={trigger} aria-label={`Actions for ${label}`} className="size-8! px-0!">
+            <Ellipsis aria-hidden="true" />
+          </GlassMenuTrigger>
+          <GlassMenuContent align="end">
+            <GlassMenuItem aria-controls="selected-user-details" onSelect={onView}>
+              <UserRound aria-hidden="true" /> View details
+            </GlassMenuItem>
+            <GlassMenuSeparator />
+            <GlassMenuItem destructive disabled={!canDelete || deleting} onSelect={() => onDelete(trigger.current ?? undefined)}>
+              <Trash2 aria-hidden="true" /> {deleting ? "Deleting…" : "Delete user"}
+            </GlassMenuItem>
+          </GlassMenuContent>
+        </GlassMenu>
+      </td>
+    </tr>
+  );
+}
+
 function UsersRosterSkeleton() {
   return (
-    <div className="grid gap-4" aria-hidden="true">
+    <>
       {Array.from({ length: 3 }, (_, index) => (
-        <div key={index} className="grid gap-2 border-b border-black/10 py-3 dark:border-white/10">
-          <Skeleton className="h-4 w-28" />
-          <Skeleton className="h-3 w-40" />
-          <Skeleton className="h-3 w-24" />
-        </div>
+        <tr key={index} aria-hidden="true">
+          <td colSpan={15}><Skeleton className="my-2 h-3 w-40" /></td>
+        </tr>
       ))}
-    </div>
+    </>
   );
 }
 
