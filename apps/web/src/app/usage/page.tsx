@@ -177,7 +177,7 @@ function AdminUsagePage() {
 
         >
           <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
-            <Fact label="Selected user" value={selectedUserLabel || "All users"} />
+            <Fact label="Account filter" value={selectedUserLabel || "All users"} />
             <Fact label="Window" value={hours.trim() ? `${hours.trim()}h` : "all"} />
             <Fact label="Rows" value={usageUnavailable ? "unavailable" : formatInt(usage?.events.length)} />
             <Fact label="Last" value={usageUnavailable ? "unavailable" : formatWhen(filteredSummary?.lastAtMs)} />

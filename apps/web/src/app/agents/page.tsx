@@ -4,12 +4,14 @@ import * as React from "react";
 import { Check, Copy, Link2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "@/components/argus-ui/notifications";
 
-import { EntityOption } from "@/components/argus-ui/entity-option";
+import { FormDialog } from "@/components/argus-ui/form-dialog";
+import { RecordRow } from "@/components/argus-ui/record-menu";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { useAuth } from "@/components/admin-gate";
 import { Badge, EmptyState, Fact, InlineError, ContentSection } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input } from "@/components/argus-ui/controls";
+import type { AdminAgentEntry } from "@/lib/admin";
 import { formatWhen } from "@/lib/format";
 import { useGatewayWsUrlState } from "@/lib/gateway";
 import {
@@ -72,6 +74,9 @@ export default function AgentsPage() {
   const [agentsState, setAgentsState] = React.useState<SelfAgentsResponse | null>(null);
   const [connection, setConnection] = React.useState<SelfAgentConnectionResponse | null>(null);
   const [selectedAgentId, setSelectedAgentId] = React.useState("");
+  const selectedAgentIdRef = React.useRef("");
+  const detailTrigger = React.useRef<HTMLButtonElement | null>(null);
+  const refreshTrigger = React.useRef<HTMLButtonElement>(null);
   const [createName, setCreateName] = React.useState("");
   const [renameName, setRenameName] = React.useState("");
   const [modelDraft, setModelDraft] = React.useState("");
@@ -81,41 +86,37 @@ export default function AgentsPage() {
 
   const agents = React.useMemo(() => agentsState?.agents ?? [], [agentsState?.agents]);
 
-  const selectedAgent = (() => {
-    if (selectedAgentId) {
-      const direct = agents.find((agent) => agent.agentId === selectedAgentId);
-      if (direct) return direct;
-    }
-    if (agentsState?.currentAgentId) {
-      const current = agents.find((agent) => agent.agentId === agentsState.currentAgentId);
-      if (current) return current;
-    }
-    return agents[0] ?? null;
-  })();
+  const selectedAgent = agents.find((agent) => agent.agentId === selectedAgentId);
   const selectedAgentIsOwner = Boolean(selectedAgent?.isOwner);
 
-  const applyAgents = React.useCallback((nextState: SelfAgentsResponse, preferredAgentId?: string | null) => {
-    const candidates = [
-      preferredAgentId,
-      selectedAgentId,
-      nextState.currentAgentId,
-      nextState.agent?.agentId,
-      nextState.agents[0]?.agentId,
-    ];
-    let nextSelectedAgentId = "";
-    for (const candidate of candidates) {
-      if (!candidate) continue;
-      if (nextState.agents.some((agent) => agent.agentId === candidate)) {
-        nextSelectedAgentId = candidate;
-        break;
-      }
-    }
-    const nextSelectedAgent = nextState.agents.find((agent) => agent.agentId === nextSelectedAgentId) ?? null;
+  const closeAgent = React.useCallback(() => {
+    selectedAgentIdRef.current = "";
+    setSelectedAgentId("");
+    setRenameName("");
+    setModelDraft("");
+    setConnection(null);
+  }, [setRenameName, setModelDraft]);
+
+  function openAgent(agent: AdminAgentEntry, trigger: HTMLButtonElement | null) {
+    detailTrigger.current = trigger;
+    selectedAgentIdRef.current = agent.agentId;
+    setSelectedAgentId(agent.agentId);
+    setRenameName(agent.shortName ?? "");
+    setModelDraft(agent.model ?? "");
+    setError(null);
+  }
+
+  const applyAgents = React.useCallback((nextState: SelfAgentsResponse, updatedAgentId?: string) => {
     setAgentsState(nextState);
-    setSelectedAgentId(nextSelectedAgentId);
-    setRenameName(nextSelectedAgent?.shortName ?? "");
-    setModelDraft(nextSelectedAgent?.model ?? "");
-  }, [selectedAgentId]);
+    if (!selectedAgentIdRef.current) return;
+    const agent = nextState.agents.find((item) => item.agentId === selectedAgentIdRef.current);
+    if (!agent) {
+      closeAgent();
+    } else if (agent.agentId === updatedAgentId) {
+      setRenameName(agent.shortName ?? "");
+      setModelDraft(agent.model ?? "");
+    }
+  }, [closeAgent, setRenameName, setModelDraft]);
 
   const copyText = React.useCallback((text: string, label: string) => {
     if (!text.trim()) return;
@@ -174,7 +175,7 @@ export default function AgentsPage() {
     setError(null);
     try {
       const result = await createMyAgent(wsUrl, { name: createName });
-      applyAgents(result, result.agent?.agentId ?? null);
+      applyAgents(result);
       setCreateName("");
       toast.success(agentProvisioningToast(result, "Agent created"));
     } catch (nextError) {
@@ -184,7 +185,7 @@ export default function AgentsPage() {
     } finally {
       setSaving(false);
     }
-  }, [applyAgents, createName, wsUrl]);
+  }, [applyAgents, createName, setCreateName, wsUrl]);
 
   const retryAgent = React.useCallback(async () => {
     if (!selectedAgent || !wsUrl.trim()) return;
@@ -267,7 +268,7 @@ export default function AgentsPage() {
     }
   }, [applyAgents, modelDraft, selectedAgent, wsUrl]);
 
-  const removeAgent = React.useCallback(async () => {
+  const removeAgent = React.useCallback(async (trigger: HTMLElement) => {
     if (!selectedAgent || !wsUrl.trim()) return;
     if (!selectedAgent.isOwner) return;
     const label = selectedAgent.shortName || selectedAgent.agentId;
@@ -276,13 +277,13 @@ export default function AgentsPage() {
       body: `Delete ${label}? Its dedicated session binding and connection details will be removed.`,
       confirmLabel: "Delete agent",
       tone: "destructive",
-    });
+    }, trigger);
     if (!confirmed) return;
     setSaving(true);
     setError(null);
     try {
       const result = await deleteMyAgent(wsUrl, selectedAgent.agentId);
-      applyAgents(result, result.currentAgentId ?? null);
+      applyAgents(result);
       setConnection((current) => (current?.agentId === selectedAgent.agentId ? null : current));
       toast.success("Agent deleted");
     } catch (nextError) {
@@ -320,14 +321,13 @@ export default function AgentsPage() {
     <ConsoleShell
       title="Agents"
       actions={
-        <Button type="button" variant="secondary" disabled={loading} onClick={() => void refresh({ notify: true })}>
+        <Button ref={refreshTrigger} type="button" variant="secondary" disabled={loading} onClick={() => void refresh({ notify: true })}>
           <RefreshCw className={cn("h-4 w-4", loading ? "animate-spin" : null)} />
           Refresh
         </Button>
       }
     >
-      {confirmDialog}
-      {error ? <InlineError message={error} /> : null}
+      {error && !selectedAgent ? <InlineError message={error} /> : null}
 
       <div className="grid gap-4">
         <ContentSection title={user.email || user.username || `User ${user.userId}`} >
@@ -346,21 +346,16 @@ export default function AgentsPage() {
               {agents.length ? (
                 <ul className="grid gap-2">
                   {agents.map((agent) => {
-                    const active = selectedAgent?.agentId === agent.agentId;
                     const current = agentsState?.currentAgentId === agent.agentId;
                     return (
-                      <EntityOption key={agent.agentId} title={agent.shortName || agent.agentId} detail={agent.agentId} selected={active}
-                        onSelect={() => {
-                          setSelectedAgentId(agent.agentId);
-                          setRenameName(agent.shortName ?? "");
-                          setModelDraft(agent.model ?? "");
-                        }}>
+                      <RecordRow key={agent.agentId} label={agent.shortName || agent.agentId} id={agent.agentId}
+                        onView={(trigger) => openAgent(agent, trigger)}>
                           <Badge tone={agentBadgeTone(agent, agentsState?.currentAgentId)}>{current ? "current" : agent.isDefault ? "main" : "agent"}</Badge>
                             {!agent.isOwner ? <Badge tone="default">shared</Badge> : null}
                             <Badge tone={agentProvisioningTone(agent)}>{agentProvisioningLabel(agent)}</Badge>
                           {agent.sessionId ? <Badge tone="default">{agent.sessionId}</Badge> : null}
                           {agent.model ? <Badge tone="default">{agent.model}</Badge> : null}
-                      </EntityOption>
+                      </RecordRow>
                     );
                   })}
                 </ul>
@@ -380,12 +375,23 @@ export default function AgentsPage() {
             </ContentSection>
           </section>
 
-          <section className="space-y-4">
-            <div key={selectedAgent?.agentId ?? "agent-none"} className="space-y-4">
+        </div>
+      </div>
+
+      <FormDialog
+        title={selectedAgent?.shortName || selectedAgent?.agentId || "Agent details"}
+        open={Boolean(selectedAgent)}
+        onOpenChange={(open) => { if (!open) closeAgent(); }}
+        finalFocus={() => detailTrigger.current?.isConnected ? detailTrigger.current : refreshTrigger.current}
+        busy={saving}
+        wide
+      >
+        {selectedAgent ? (
+          <div className="space-y-6">
+            {error ? <InlineError message={error} /> : null}
             <ContentSection
-              title={selectedAgent?.shortName || selectedAgent?.agentId || "Agent"}
+              title="Overview"
               action={
-                selectedAgent ? (
                   <div className="flex flex-wrap items-center gap-3">
                     {selectedAgent.agentId !== agentsState?.currentAgentId ? (
                       <Button
@@ -409,16 +415,14 @@ export default function AgentsPage() {
                       {agentProvisioningState(selectedAgent) === "pending" ? "Wait for ready" : "Connection"}
                     </Button>
                     {selectedAgentIsOwner && !selectedAgent.isDefault ? (
-                      <Button type="button" size="sm" variant="destructive" disabled={loading || saving} onClick={() => void removeAgent()}>
+                      <Button type="button" size="sm" variant="destructive" disabled={loading || saving} onClick={(event) => void removeAgent(event.currentTarget)}>
                         <Trash2 className="h-4 w-4" />
                         Delete
                       </Button>
                     ) : null}
                   </div>
-                ) : null
               }
             >
-              {selectedAgent ? (
                 <div className="grid gap-4">
                   <div className="flex flex-wrap items-center gap-3">
                     <Badge tone={agentProvisioningTone(selectedAgent)}>
@@ -484,13 +488,10 @@ export default function AgentsPage() {
                     <Fact label="Updated" value={formatWhen(selectedAgent.provisioningUpdatedAtMs || selectedAgent.lastReadyAtMs)} />
                   </div>
                 </div>
-              ) : (
-                <EmptyState title="No selection" />
-              )}
             </ContentSection>
 
             <ContentSection title="Connection info">
-              {selectedAgent && connection && connection.agentId === selectedAgent.agentId ? (
+              {connection?.agentId === selectedAgent.agentId ? (
                 <div className="grid gap-4">
                   <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
                     <Fact label="Gateway" value={connection.gatewayBaseUrl || "—"} mono />
@@ -516,25 +517,23 @@ export default function AgentsPage() {
               ) : (
                 <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
                   <div className="border-l-2 border-black/10 px-3 py-2 text-sm text-neutral-600 dark:border-white/10 dark:text-neutral-400">
-                    {selectedAgent
-                      ? agentProvisioningState(selectedAgent) === "failed"
-                        ? "Provisioning failed. Retry the agent before generating connection details."
-                        : agentProvisioningState(selectedAgent) === "pending"
-                          ? "Provisioning is still running. Generate will wait briefly for the agent to become ready."
-                          : "Generate session-scoped connection details for the selected agent."
-                      : "Generate session-scoped connection details for the selected agent."}
+                    {agentProvisioningState(selectedAgent) === "failed"
+                      ? "Provisioning failed. Retry the agent before generating connection details."
+                      : agentProvisioningState(selectedAgent) === "pending"
+                        ? "Provisioning is still running. Generate will wait briefly for the agent to become ready."
+                        : "Generate session-scoped connection details for this agent."}
                   </div>
-                  <Button type="button" variant="secondary" disabled={!selectedAgent || loading || saving} onClick={() => void loadConnection()}>
+                  <Button type="button" variant="secondary" disabled={loading || saving} onClick={() => void loadConnection()}>
                     <Link2 className="h-4 w-4" />
-                    {selectedAgent && agentProvisioningState(selectedAgent) === "pending" ? "Wait and generate" : "Generate"}
+                    {agentProvisioningState(selectedAgent) === "pending" ? "Wait and generate" : "Generate"}
                   </Button>
                 </div>
               )}
             </ContentSection>
-            </div>
-          </section>
-        </div>
-      </div>
+          </div>
+        ) : null}
+      </FormDialog>
+      {confirmDialog}
     </ConsoleShell>
   );
 }

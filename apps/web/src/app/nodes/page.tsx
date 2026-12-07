@@ -5,7 +5,8 @@ import * as React from "react";
 import { Badge, EmptyState, Fact, InlineError, ContentSection } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input, Select } from "@/components/argus-ui/controls";
-import { EntityOption } from "@/components/argus-ui/entity-option";
+import { FormDialog } from "@/components/argus-ui/form-dialog";
+import { RecordRow } from "@/components/argus-ui/record-menu";
 import { Checkbox } from "@/components/liquid-glass/controls/Checkbox";
 import { toast } from "@/components/argus-ui/notifications";
 import { Textarea } from "@/components/argus-ui/multiline";
@@ -69,6 +70,8 @@ export default function NodesPage() {
 
   const [loading, setLoading] = React.useState(false);
   const [nodes, setNodes] = React.useState<NodeInfo[]>([]);
+  const [nodeDetailId, setNodeDetailId] = React.useState("");
+  const detailTrigger = React.useRef<HTMLButtonElement | null>(null);
   const [inventoryError, setInventoryError] = React.useState<string | null>(null);
   const [invokeError, setInvokeError] = React.useState<string | null>(null);
 
@@ -96,7 +99,8 @@ export default function NodesPage() {
       const data = await gatewayFetchJson<{ nodes?: NodeInfo[] }>(wsUrl, "/api/nodes");
       const nextNodes = Array.isArray(data.nodes) ? data.nodes : [];
       setNodes(nextNodes);
-      setNodePick((current) => current || nextNodes[0]?.nodeId || "");
+      setNodePick((current) => nextNodes.some((node) => node.nodeId === current) ? current : nextNodes[0]?.nodeId ?? "");
+      setNodeDetailId((current) => nextNodes.some((node) => node.nodeId === current) ? current : "");
     } catch (event) {
       setInventoryError((event as Error)?.message || String(event));
     } finally {
@@ -174,7 +178,8 @@ export default function NodesPage() {
     await invokeRequest(nextCommand, { jobId: trimmedJobId, ...(extraParams ?? {}) });
   }
 
-  const selected = nodes.find((node) => node.nodeId === nodePick) ?? null;
+  const selected = nodes.find((node) => node.nodeId === nodePick);
+  const nodeDetail = nodes.find((node) => node.nodeId === nodeDetailId);
 
   return (
     <ConsoleShell title="Nodes">
@@ -189,11 +194,14 @@ export default function NodesPage() {
             {inventoryError && !nodes.length ? null : nodes.length ? (
               <ul className="grid gap-2">
                 {nodes.map((node) => (
-                  <EntityOption key={node.nodeId} title={node.displayName || node.nodeId} detail={node.nodeId}
-                    selected={nodePick === node.nodeId} onSelect={() => setNodePick(node.nodeId)}>
+                  <RecordRow key={node.nodeId} label={node.displayName || node.nodeId} id={node.nodeId}
+                    onView={(trigger) => {
+                      detailTrigger.current = trigger;
+                      setNodeDetailId(node.nodeId);
+                    }}>
                     <Badge tone="default">{node.platform || "Unknown platform"}</Badge>
                     <Badge tone="default">{(node.commands || []).length} commands</Badge>
-                  </EntityOption>
+                  </RecordRow>
                 ))}
               </ul>
             ) : (
@@ -201,26 +209,6 @@ export default function NodesPage() {
             )}
           </ContentSection>
 
-          <ContentSection
-            eyebrow="Selected peer"
-            title={selected?.displayName || selected?.nodeId || "Node"}
-            subtitle="Quick identity snapshot for the currently selected node."
-          >
-            {selected ? (
-              <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
-                <Fact label="Node id" value={selected.nodeId} mono />
-                <Fact label="Platform" value={selected.platform || "—"} />
-                <Fact label="Version" value={selected.version || "—"} />
-                <Fact label="Connected at" value={formatStamp(selected.connectedAtMs)} />
-                <Fact label="Last seen" value={formatStamp(selected.lastSeenMs)} />
-                <Fact label="Commands" value={String((selected.commands || []).length)} />
-              </div>
-            ) : inventoryError ? (
-              <EmptyState title="Inventory unavailable" body="Node inventory will reappear here once the gateway node API is responding again." />
-            ) : (
-              <EmptyState title="No selection" body="Pick a node from the inventory to inspect metadata and target commands." />
-            )}
-          </ContentSection>
         </section>
 
         <section className="space-y-4">
@@ -415,6 +403,24 @@ export default function NodesPage() {
           </ContentSection>
         </section>
       </div>
+      <FormDialog
+        title={nodeDetail?.displayName || nodeDetail?.nodeId || "Node details"}
+        open={Boolean(nodeDetail)}
+        onOpenChange={(open) => { if (!open) setNodeDetailId(""); }}
+        finalFocus={() => detailTrigger.current}
+        wide
+      >
+        {nodeDetail ? (
+          <div className="grid min-w-0 gap-3 @md:grid-cols-2 @2xl:grid-cols-3">
+            <Fact label="Node id" value={nodeDetail.nodeId} mono />
+            <Fact label="Platform" value={nodeDetail.platform || "—"} />
+            <Fact label="Version" value={nodeDetail.version || "—"} />
+            <Fact label="Connected at" value={formatStamp(nodeDetail.connectedAtMs)} />
+            <Fact label="Last seen" value={formatStamp(nodeDetail.lastSeenMs)} />
+            <Fact label="Commands" value={nodeDetail.commands?.join(", ") || "—"} />
+          </div>
+        ) : null}
+      </FormDialog>
     </ConsoleShell>
   );
 }

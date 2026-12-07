@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Bot, Ellipsis, KeyRound, Pencil, Plus, RadioTower, RefreshCw, RotateCcw, SlidersHorizontal, Trash2, UserRound, UserRoundCheck } from "lucide-react";
+import { Bot, KeyRound, Pencil, Plus, RadioTower, RefreshCw, RotateCcw, SlidersHorizontal, Trash2, UserRoundCheck } from "lucide-react";
 import { toast } from "@/components/argus-ui/notifications";
 
 import { useConfirmDialog } from "@/components/confirm-dialog";
@@ -10,10 +10,7 @@ import { Badge, EmptyState, Fact, InlineError, ContentSection, RecordField, Skel
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input, Select } from "@/components/argus-ui/controls";
 import { FormDialog } from "@/components/argus-ui/form-dialog";
-import { Disclosure } from "@/components/argus-ui/disclosure";
-import {
-  GlassMenu, GlassMenuContent, GlassMenuItem, GlassMenuSeparator, GlassMenuTrigger,
-} from "@/components/liquid-glass/glass-menu";
+import { RecordMenu } from "@/components/argus-ui/record-menu";
 import {
   type AdminAgentEntry,
   type AdminChannelEntry,
@@ -137,7 +134,7 @@ export default function UsersPage() {
   const [channelNameDraftById, setChannelNameDraftById] = React.useState<Record<string, string>>({});
   const [channelKeyDraftById, setChannelKeyDraftById] = React.useState<Record<string, string>>({});
   const [pendingActions, setPendingActions] = React.useState<Record<string, boolean>>({});
-  const detailRegion = React.useRef<HTMLElement>(null);
+  const detailTrigger = React.useRef<HTMLButtonElement | null>(null);
   const rosterRegion = React.useRef<HTMLDivElement>(null);
   const detailSelection = React.useRef<number | null>(null);
   const detailRequest = React.useRef(0);
@@ -148,18 +145,12 @@ export default function UsersPage() {
   }, [selectedUserId, wsUrl]);
 
   const refreshUsers = React.useCallback(
-    async (opts?: { preserveSelection?: boolean; notify?: boolean }) => {
+    async (opts?: { notify?: boolean }) => {
       setUsersBusy(true);
       setUsersError(null);
       try {
         const response = await fetchAdminUsers(wsUrl);
-        const list = response.users ?? [];
-        setUsers(list);
-        setSelectedUserId((prev) => {
-          if (opts?.preserveSelection && prev && list.some((item) => item.userId === prev)) return prev;
-          if (prev && list.some((item) => item.userId === prev)) return prev;
-          return list[0]?.userId ?? null;
-        });
+        setUsers(response.users ?? []);
       } catch (error) {
         const message = (error as Error)?.message || String(error);
         setUsersError(message);
@@ -245,25 +236,31 @@ export default function UsersPage() {
     [wsUrl],
   );
 
-  const selectUser = React.useCallback(
-    (userId: number) => {
-      if (selectedUserId === userId) {
-        if (detailError) void refreshDetail(userId);
-        return;
-      }
-      setSelectedUserId(userId);
-      setAgentComposerOpen(false);
-      setChannelComposerOpen(false);
-      setNewAgentName("");
-      setNewChannelName("");
-      setNewChannelBaseUrl("");
-      setNewChannelApiKey("");
-      setDetailError(null);
-      setDetailBusy(true);
-      setDetail(null);
-    },
-    [detailError, refreshDetail, selectedUserId],
-  );
+  function openUser(userId: number, trigger: HTMLButtonElement | null) {
+    detailTrigger.current = trigger;
+    setSelectedUserId(userId);
+    setDetailBusy(true);
+  }
+
+  function closeUser() {
+    detailSelection.current = null;
+    detailRequest.current += 1;
+    setSelectedUserId(null);
+    setDetail(null);
+    setDetailBusy(false);
+    setDetailError(null);
+    setAgentComposerOpen(false);
+    setChannelComposerOpen(false);
+    setNewAgentName("");
+    setNewChannelName("");
+    setNewChannelBaseUrl("");
+    setNewChannelApiKey("");
+    setAgentLimitDraft("");
+    setModelDraftByAgent({});
+    setAgentNameDraftById({});
+    setChannelNameDraftById({});
+    setChannelKeyDraftById({});
+  }
 
   React.useEffect(() => {
     if (!wsUrl.trim()) return;
@@ -286,7 +283,7 @@ export default function UsersPage() {
     if (!selectedUserId || !detail?.agents.some((agent) => agentProvisioningState(agent) === "pending")) return;
     const timer = window.setTimeout(() => {
       void Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     }, 3000);
@@ -306,8 +303,7 @@ export default function UsersPage() {
       });
       toast.success(`Telegram user ${userId} initialized`);
       setBootstrapUserId("");
-      selectUser(userId);
-      await refreshUsers({ preserveSelection: true });
+      await refreshUsers();
     } catch (error) {
       toast.error((error as Error)?.message || String(error));
     }
@@ -337,7 +333,7 @@ export default function UsersPage() {
       setNewAgentName("");
       setAgentComposerOpen(false);
       await Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     } catch (error) {
@@ -372,8 +368,6 @@ export default function UsersPage() {
       });
       if (document.activeElement === trigger) rosterRegion.current?.focus({ preventScroll: true });
       setUsers((current) => current.filter((entry) => entry.userId !== userId));
-      setSelectedUserId((current) => current === userId ? null : current);
-      setDetail((current) => current?.user.userId === userId ? null : current);
       await refreshUsers();
       toast.success(
         `Deleted ${label} (${response.deletedAgentIds?.length ?? 0} agents, ${response.deletedCustomChannelIds?.length ?? 0} custom channels)`,
@@ -409,7 +403,7 @@ export default function UsersPage() {
       const updatedUser = response.user;
       setUsers((prev) => prev.map((user) => (user.userId === selectedUserId ? updatedUser : user)));
       updateUserDetail(selectedUserId, (current) => ({ ...current, user: updatedUser }));
-      setAgentLimitDraft(userAgentLimitDraft(updatedUser));
+      if (detailSelection.current === selectedUserId) setAgentLimitDraft(userAgentLimitDraft(updatedUser));
       toast.success(reset ? "Agent limit reset" : "Agent limit updated");
     } catch (error) {
       toast.error((error as Error)?.message || String(error));
@@ -432,7 +426,7 @@ export default function UsersPage() {
       });
       toast.success("Agent renamed");
       await Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     } catch (error) {
@@ -473,26 +467,27 @@ export default function UsersPage() {
       });
       toast.success("Current agent updated");
       await Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     } catch (error) {
-      setUsers(previousUsers);
-      setDetail(previousDetail);
+      const previousUser = previousUsers.find((user) => user.userId === selectedUserId);
+      if (previousUser) updateUserSummary(selectedUserId, () => previousUser);
+      if (previousDetail) updateUserDetail(selectedUserId, () => previousDetail);
       toast.error((error as Error)?.message || String(error));
     } finally {
       setPendingAction(actionKey, false);
     }
   }
 
-  async function deleteAgent(agent: AdminAgentEntry): Promise<void> {
+  async function deleteAgent(agent: AdminAgentEntry, trigger: HTMLElement): Promise<void> {
     if (!selectedUserId) return;
     const confirmed = await confirm({
       title: "Delete agent?",
       body: `Delete agent ${agent.shortName || agent.agentId}?`,
       confirmLabel: "Delete agent",
       tone: "destructive",
-    });
+    }, trigger);
     if (!confirmed) return;
     try {
       await gatewayFetchJson(wsUrl, `/admin/users/${selectedUserId}/agents/${encodeURIComponent(agent.agentId)}`, {
@@ -500,7 +495,7 @@ export default function UsersPage() {
       });
       toast.success("Agent deleted");
       await Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     } catch (error) {
@@ -518,7 +513,7 @@ export default function UsersPage() {
       );
       toast.success(agentMutationToast(response.agent, true, "Agent provisioning started"));
       await Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     } catch (error) {
@@ -540,7 +535,7 @@ export default function UsersPage() {
       });
       toast.success("Model updated");
       await Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     } catch (error) {
@@ -574,7 +569,7 @@ export default function UsersPage() {
       setNewChannelApiKey("");
       setChannelComposerOpen(false);
       await Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     } catch (error) {
@@ -620,12 +615,13 @@ export default function UsersPage() {
       );
       toast.success("Channel selected");
       await Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     } catch (error) {
-      setUsers(previousUsers);
-      setDetail(previousDetail);
+      const previousUser = previousUsers.find((user) => user.userId === selectedUserId);
+      if (previousUser) updateUserSummary(selectedUserId, () => previousUser);
+      if (previousDetail) updateUserDetail(selectedUserId, () => previousDetail);
       toast.error((error as Error)?.message || String(error));
     } finally {
       setPendingAction(actionKey, false);
@@ -650,7 +646,7 @@ export default function UsersPage() {
       );
       toast.success("Channel renamed");
       await Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     } catch (error) {
@@ -658,14 +654,14 @@ export default function UsersPage() {
     }
   }
 
-  async function deleteChannel(channel: AdminChannelEntry): Promise<void> {
+  async function deleteChannel(channel: AdminChannelEntry, trigger: HTMLElement): Promise<void> {
     if (!selectedUserId) return;
     const confirmed = await confirm({
       title: "Delete channel?",
       body: `Delete channel ${channel.name || channel.channelId}?`,
       confirmLabel: "Delete channel",
       tone: "destructive",
-    });
+    }, trigger);
     if (!confirmed) return;
     try {
       await gatewayFetchJson(
@@ -675,7 +671,7 @@ export default function UsersPage() {
       );
       toast.success("Channel deleted");
       await Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     } catch (error) {
@@ -700,9 +696,11 @@ export default function UsersPage() {
         },
       );
       toast.success("Key updated");
-      setChannelKeyDraftById((prev) => ({ ...prev, [channel.channelId]: "" }));
+      if (detailSelection.current === selectedUserId) {
+        setChannelKeyDraftById((prev) => ({ ...prev, [channel.channelId]: "" }));
+      }
       await Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     } catch (error) {
@@ -710,14 +708,14 @@ export default function UsersPage() {
     }
   }
 
-  async function clearChannelKey(channel: AdminChannelEntry): Promise<void> {
+  async function clearChannelKey(channel: AdminChannelEntry, trigger: HTMLElement): Promise<void> {
     if (!selectedUserId) return;
     const confirmed = await confirm({
       title: "Clear API key?",
       body: `Clear API key for ${channel.name || channel.channelId}?`,
       confirmLabel: "Clear key",
       tone: "destructive",
-    });
+    }, trigger);
     if (!confirmed) return;
     try {
       await gatewayFetchJson(
@@ -727,7 +725,7 @@ export default function UsersPage() {
       );
       toast.success("Key cleared");
       await Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     } catch (error) {
@@ -759,7 +757,7 @@ export default function UsersPage() {
             : `${channel.name || channel.channelId} reset to default`,
       );
       await Promise.all([
-        refreshUsers({ preserveSelection: true }),
+        refreshUsers(),
         refreshDetail(selectedUserId, { keepVisible: true }),
       ]);
     } catch (error) {
@@ -779,7 +777,6 @@ export default function UsersPage() {
   const showUsersSkeleton = usersBusy && !users.length && !usersError;
   const showDetailSkeleton = Boolean(selectedUserId && detailBusy && !detail);
   const rosterTitle = users.length ? `Users (${users.length})` : "Users";
-  const deletingSelectedUser = Boolean(selectedUserId && pendingActions[`user-delete:${selectedUserId}`]);
   const selectedUser = selectedUserId
     ? detail?.user.userId === selectedUserId
       ? detail.user
@@ -790,7 +787,6 @@ export default function UsersPage() {
 
   return (
     <ConsoleShell title="Users" wide>
-      {confirmDialog}
       <div className="min-w-0 space-y-6">
         <ContentSection
           eyebrow="Fleet roster"
@@ -801,7 +797,7 @@ export default function UsersPage() {
                 type="button"
                 variant="secondary"
                 disabled={usersBusy}
-                onClick={() => void refreshUsers({ preserveSelection: true, notify: true })}
+                onClick={() => void refreshUsers({ notify: true })}
               >
                 <RefreshCw className={cn("h-4 w-4", usersBusy ? "animate-spin" : null)} />
                 Refresh
@@ -861,13 +857,9 @@ export default function UsersPage() {
                     <UserRosterRow
                       key={user.userId}
                       user={user}
-                      selected={user.userId === selectedUserId}
                       canDelete={user.userId !== signedInUser?.userId}
                       deleting={Boolean(pendingActions[`user-delete:${user.userId}`])}
-                      onView={() => {
-                        selectUser(user.userId);
-                        requestAnimationFrame(() => detailRegion.current?.focus());
-                      }}
+                      onView={(trigger) => openUser(user.userId, trigger)}
                       onDelete={(trigger) => void deleteUser(user, trigger)}
                     />
                   ))}
@@ -878,34 +870,32 @@ export default function UsersPage() {
             <EmptyState title="No users" />
           )}
         </ContentSection>
+      </div>
 
-        <section
-          ref={detailRegion}
-          id="selected-user-details"
-          tabIndex={-1}
-          aria-label="Selected user details"
-          className="space-y-6 scroll-mt-6 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#3291ff]"
-        >
-          <div key={selectedUserId ?? "user-none"} className="space-y-6">
-            {usersError && !selectedUserId ? (
-              <ContentSection title="User">
-                <InlineError message={usersError} />
-              </ContentSection>
-            ) : !selectedUserId ? (
-              <ContentSection title="User">
-                <EmptyState title="No selection" />
-              </ContentSection>
-            ) : showDetailSkeleton ? (
-              <UserDetailSkeleton label={selectedUserLabel || "Loading user"} />
-            ) : detailError ? (
-              <ContentSection title={selectedUserLabel || `ID ${selectedUserId}`}>
-                <InlineError message={detailError} />
-              </ContentSection>
-            ) : detail ? (
-              <>
+      <FormDialog
+        title={selectedUserLabel || "User details"}
+        open={selectedUserId !== null}
+        onOpenChange={(open) => { if (!open) closeUser(); }}
+        finalFocus={() => detailTrigger.current?.isConnected ? detailTrigger.current : rosterRegion.current}
+        wide
+      >
+        <div className="space-y-6">
+          {detailError ? (
+            <div className="space-y-3">
+              <InlineError message={detailError} />
+              {selectedUserId !== null ? (
+                <Button type="button" variant="secondary" onClick={() => void refreshDetail(selectedUserId, { keepVisible: true })}>
+                  <RefreshCw aria-hidden="true" /> Retry
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          {showDetailSkeleton ? (
+            <UserDetailSkeleton />
+          ) : detail && detail.user.userId === selectedUserId ? (
+            <>
               <ContentSection
-                eyebrow="Selected user"
-                title={userPrimaryLabel(detail.user)}
+                title="Overview"
                 subtitle={userIdentitySubtitle(detail.user)}
 
                 action={
@@ -948,55 +938,42 @@ export default function UsersPage() {
                   <Fact label="Ready channels" value={`${detail.user.readyChannelCount}/${detail.user.channelCount}`} />
                   <Fact label="Last active" value={formatRelative(detail.user.lastActiveMs)} />
                 </div>
+              </ContentSection>
 
-                <ManageDetails label="Manage user">
-                  <div className="grid gap-4">
-                    <form
-                      className="grid gap-2"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        void saveUserAgentLimit(false);
-                      }}
+              <ContentSection title="Agent creation limit">
+                <form
+                  className="grid gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void saveUserAgentLimit(false);
+                  }}
+                >
+                  <div className="grid items-end gap-2 @3xl:grid-cols-[minmax(0,1fr)_auto_auto]">
+                    <Input
+                      aria-label="Agent creation limit"
+                      value={agentLimitDraft}
+                      onValueChange={setAgentLimitDraft}
+                      placeholder={`Default ${detail.user.limits?.defaultMaxAgents ?? detail.user.limits?.maxAgents ?? 20}`}
+                      inputMode="numeric"
+                      type="number"
+                      min={1}
+                      step={1}
+                    />
+                    <Button type="submit" variant="secondary" disabled={savingAgentLimit || !agentLimitDraft.trim()}>
+                      <SlidersHorizontal className="h-4 w-4" />
+                      {savingAgentLimit ? "Saving…" : "Save limit"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={savingAgentLimit || !detail.user.limits?.maxAgentsOverride}
+                      onClick={() => void saveUserAgentLimit(true)}
                     >
-                      <span className="text-sm font-medium text-neutral-900 dark:text-white">Agent creation limit</span>
-                      <div className="grid items-end gap-2 @3xl:grid-cols-[minmax(0,1fr)_auto_auto]">
-                        <Input
-                          value={agentLimitDraft}
-                          onValueChange={setAgentLimitDraft}
-                          placeholder={`Default ${detail.user.limits?.defaultMaxAgents ?? detail.user.limits?.maxAgents ?? 20}`}
-                          inputMode="numeric"
-                          type="number"
-                          min={1}
-                          step={1}
-                        />
-                        <Button type="submit" variant="secondary" disabled={savingAgentLimit || !agentLimitDraft.trim()}>
-                          <SlidersHorizontal className="h-4 w-4" />
-                          {savingAgentLimit ? "Saving…" : "Save limit"}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          disabled={savingAgentLimit || !detail.user.limits?.maxAgentsOverride}
-                          onClick={() => void saveUserAgentLimit(true)}
-                        >
-                          <RotateCcw className="h-4 w-4" />
-                          Reset
-                        </Button>
-                      </div>
-                    </form>
-
-                    <div className="flex flex-wrap items-center gap-2 border-t border-black/10 pt-4 dark:border-white/10">
-                      <div className="max-w-[48rem] text-sm leading-6 text-neutral-600 dark:text-neutral-400">
-                        Remove this user and their agents, channel settings, Telegram profile, and console sessions.
-                      </div>
-                      <Button type="button" variant="destructive" disabled={deletingSelectedUser || detail.user.userId === signedInUser?.userId}
-                        onClick={(event) => void deleteUser(detail.user, event.currentTarget)}>
-                        <Trash2 className="h-4 w-4" />
-                        {deletingSelectedUser ? "Deleting…" : "Delete user"}
-                      </Button>
-                    </div>
+                      <RotateCcw className="h-4 w-4" />
+                      Reset
+                    </Button>
                   </div>
-                </ManageDetails>
+                </form>
               </ContentSection>
 
               <div className="grid gap-6">
@@ -1050,7 +1027,7 @@ export default function UsersPage() {
                       const state = agentProvisioningState(agent);
                       return (
                         <article key={agent.agentId} className="border-b border-black/10 py-4 dark:border-white/10">
-                          <div className="grid gap-4 @xl:grid-cols-[minmax(0,1fr)_auto]">
+                          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-4">
                             <div className="min-w-0">
                               <div className="grid gap-2 justify-items-start">
                                 <div className="min-w-0 truncate font-medium text-neutral-900 dark:text-white">{agent.shortName || agent.agentId}</div>
@@ -1088,67 +1065,66 @@ export default function UsersPage() {
                                   Retry
                                 </Button>
                               ) : null}
-                            </div>
-                          </div>
+                              <RelatedRecordDetails title={agent.shortName || agent.agentId}>
+                                <div className="grid gap-4">
+                                  <div className="grid gap-3 @md:grid-cols-2">
+                                    <Fact label="Agent ID" value={agent.agentId} mono />
+                                    <Fact label="Session" value={agent.sessionId || "—"} mono />
+                                    <Fact label="Provisioning" value={agentProvisioningLabel(agent)} />
+                                    <Fact label="Updated" value={formatWhen(agent.provisioningUpdatedAtMs || agent.lastReadyAtMs)} />
+                                  </div>
+                                  {!agent.isDefault ? (
+                                    <label className="grid gap-2">
+                                      <span className="text-sm font-medium text-neutral-900 dark:text-white">Display name</span>
+                                      <div className="grid items-center gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
+                                        <Input
+                                          value={agentNameDraftById[agent.agentId] ?? agent.shortName ?? agent.agentId}
+                                          onChange={(event) =>
+                                            setAgentNameDraftById((prev) => ({ ...prev, [agent.agentId]: event.target.value }))
+                                          }
+                                          disabled={state === "pending"}
+                                        />
+                                        <Button
+                                          type="button"
+                                          variant="secondary"
+                                          disabled={state === "pending" || !(agentNameDraftById[agent.agentId] ?? "").trim()}
+                                          onClick={() => void renameAgent(agent)}
+                                        >
+                                          <Pencil className="h-4 w-4" />
+                                          Rename
+                                        </Button>
+                                      </div>
+                                    </label>
+                                  ) : null}
 
-                          <ManageDetails label="Manage agent">
-                            <div className="grid gap-4">
-                              {!agent.isDefault ? (
-                                <label className="grid gap-2">
-                                  <span className="text-sm font-medium text-neutral-900 dark:text-white">Display name</span>
-                                  <div className="grid items-center gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
-                                    <Input
-                                      value={agentNameDraftById[agent.agentId] ?? agent.shortName ?? agent.agentId}
-                                      onChange={(event) =>
-                                        setAgentNameDraftById((prev) => ({ ...prev, [agent.agentId]: event.target.value }))
-                                      }
-                                      disabled={state === "pending"}
+                                  <div className="grid gap-2">
+                                    <Select
+                                      label="Default model"
+                                      value={modelDraftByAgent[agent.agentId] ?? agent.model ?? ""}
+                                      onValueChange={(model) => setModelDraftByAgent((prev) => ({ ...prev, [agent.agentId]: model }))}
+                                      options={availableModels.length
+                                        ? availableModels.map((model) => ({ value: model, label: model }))
+                                        : [{ value: agent.model || "", label: agent.model || "gpt-5.5" }]}
+                                      placeholder="Select a model"
                                     />
-                                    <Button
-                                      type="button"
-                                      variant="secondary"
-                                      disabled={state === "pending" || !(agentNameDraftById[agent.agentId] ?? "").trim()}
-                                      onClick={() => void renameAgent(agent)}
-                                    >
-                                      <Pencil className="h-4 w-4" />
-                                      Rename
+                                    <Button type="button" variant="secondary" size="lg" onClick={() => void saveAgentModel(agent)}>
+                                      <Bot className="h-4 w-4" />
+                                      Save model
                                     </Button>
                                   </div>
-                                </label>
-                              ) : null}
 
-                              <div className="grid gap-2">
-                                  <Select
-                                    label="Default model"
-                                    value={modelDraftByAgent[agent.agentId] ?? agent.model ?? ""}
-                                    onValueChange={(model) => setModelDraftByAgent((prev) => ({ ...prev, [agent.agentId]: model }))}
-                                    options={availableModels.length
-                                      ? availableModels.map((model) => ({ value: model, label: model }))
-                                      : [{ value: agent.model || "", label: agent.model || "gpt-5.5" }]}
-                                    placeholder="Select a model"
-                                  />
-                                  <Button type="button" variant="secondary" size="lg" onClick={() => void saveAgentModel(agent)}>
-                                    <Bot className="h-4 w-4" />
-                                    Save model
-                                  </Button>
+                                  {!agent.isDefault ? (
+                                    <div className="flex border-t border-black/10 pt-4 dark:border-white/10">
+                                      <Button type="button" variant="destructive" onClick={(event) => void deleteAgent(agent, event.currentTarget)}>
+                                        <Trash2 className="h-4 w-4" />
+                                        Delete agent
+                                      </Button>
+                                    </div>
+                                  ) : null}
                                 </div>
-
-                              <div className="flex flex-wrap items-center gap-2 border-t border-black/10 pt-4 dark:border-white/10">
-                                <div className="text-xs leading-5 text-neutral-600 dark:text-neutral-400">
-                                  <div className="break-all">
-                                    agent id <code className="font-mono">{agent.agentId}</code>
-                                  </div>
-                                  <div>updated {formatWhen(agent.provisioningUpdatedAtMs || agent.lastReadyAtMs)}</div>
-                                </div>
-                                {!agent.isDefault ? (
-                                  <Button type="button" variant="destructive" onClick={() => void deleteAgent(agent)}>
-                                    <Trash2 className="h-4 w-4" />
-                                    Delete agent
-                                  </Button>
-                                ) : null}
-                              </div>
+                              </RelatedRecordDetails>
                             </div>
-                          </ManageDetails>
+                          </div>
                         </article>
                       );
                     }) : (
@@ -1226,7 +1202,7 @@ export default function UsersPage() {
 
                     {detail.channels.channels.length ? detail.channels.channels.map((channel) => (
                         <article key={channel.channelId} className="border-b border-black/10 py-4 dark:border-white/10">
-                          <div className="grid gap-4 @xl:grid-cols-[minmax(0,1fr)_auto]">
+                          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-4">
                             <div className="min-w-0">
                               <div className="grid gap-2 justify-items-start">
                                 <div className="min-w-0 truncate font-medium text-neutral-900 dark:text-white">{channel.name}</div>
@@ -1266,87 +1242,93 @@ export default function UsersPage() {
                                   {pendingActions[`channel-select:${channel.channelId}`] ? "Switching…" : "Select"}
                                 </Button>
                               ) : null}
+                              <RelatedRecordDetails title={channel.name || channel.channelId}
+                              onClose={() => setChannelKeyDraftById((drafts) => ({ ...drafts, [channel.channelId]: "" }))}>
+                                <div className="grid gap-4">
+                                  <div className="grid gap-3 @md:grid-cols-2">
+                                    <Fact label="Channel ID" value={channel.channelId} mono />
+                                    <Fact label="Base URL" value={channel.baseUrl || "Gateway-managed channel"} mono />
+                                    <Fact label="Status" value={channel.disabledByAdmin ? "Blocked" : channel.ready ? "Ready" : channel.reason || "Needs setup"} />
+                                    <Fact label="Stored API key" value={channel.apiKeyMasked || (channel.hasApiKey ? "Set" : "None")} mono />
+                                  </div>
+                                  {channel.canRename ? (
+                                    <label className="grid gap-2">
+                                      <span className="text-sm font-medium text-neutral-900 dark:text-white">Display name</span>
+                                      <div className="grid items-center gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
+                                        <Input
+                                          value={channelNameDraftById[channel.channelId] ?? channel.name}
+                                          onChange={(event) =>
+                                            setChannelNameDraftById((prev) => ({ ...prev, [channel.channelId]: event.target.value }))
+                                          }
+                                        />
+                                        <Button
+                                          type="button"
+                                          variant="secondary"
+                                          disabled={!(channelNameDraftById[channel.channelId] ?? "").trim()}
+                                          onClick={() => void renameChannel(channel)}
+                                        >
+                                          <Pencil className="h-4 w-4" />
+                                          Rename
+                                        </Button>
+                                      </div>
+                                    </label>
+                                  ) : null}
+
+                                  {channel.canSetKey ? (
+                                    <label className="grid gap-2">
+                                      <span className="text-sm font-medium text-neutral-900 dark:text-white">API key</span>
+                                      <div className="grid items-center gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
+                                        <Input
+                                          value={channelKeyDraftById[channel.channelId] ?? ""}
+                                          onChange={(event) =>
+                                            setChannelKeyDraftById((prev) => ({ ...prev, [channel.channelId]: event.target.value }))
+                                          }
+                                          placeholder={channel.apiKeyMasked ? "Replace existing key" : "Set API key"}
+                                          type="password"
+                                        />
+                                        <Button
+                                          type="button"
+                                          variant="secondary"
+                                          disabled={!channelKeyDraftById[channel.channelId]?.trim()}
+                                          onClick={() => void setChannelKey(channel)}
+                                        >
+                                          <KeyRound className="h-4 w-4" />
+                                          Save key
+                                        </Button>
+                                      </div>
+                                    </label>
+                                  ) : null}
+
+                                  <div className="flex flex-wrap items-center gap-2 border-t border-black/10 pt-4 dark:border-white/10">
+                                    {channel.canAdminToggleAccess
+                                      ? gatewayAccessActions(channel).map((action) => (
+                                          <Button
+                                            key={`${channel.channelId}:${action.mode}`}
+                                            type="button"
+                                            variant={action.variant}
+                                            disabled={Boolean(pendingActions[`channel-access:${channel.channelId}`])}
+                                            onClick={() => void setBuiltinChannelAccess(channel, action.mode)}
+                                          >
+                                            {pendingActions[`channel-access:${channel.channelId}`] ? "Saving…" : action.label}
+                                          </Button>
+                                        ))
+                                      : null}
+                                    {channel.canClearKey ? (
+                                      <Button type="button" variant="secondary" onClick={(event) => void clearChannelKey(channel, event.currentTarget)}>
+                                        Clear key
+                                      </Button>
+                                    ) : null}
+                                    {channel.canDelete ? (
+                                      <Button type="button" variant="destructive" onClick={(event) => void deleteChannel(channel, event.currentTarget)}>
+                                        <Trash2 className="h-4 w-4" />
+                                        Delete channel
+                                      </Button>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              </RelatedRecordDetails>
                             </div>
                           </div>
-
-                          <ManageDetails label="Manage channel">
-                            <div className="grid gap-4">
-                              {channel.canRename ? (
-                                <label className="grid gap-2">
-                                  <span className="text-sm font-medium text-neutral-900 dark:text-white">Display name</span>
-                                  <div className="grid items-center gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
-                                    <Input
-                                      value={channelNameDraftById[channel.channelId] ?? channel.name}
-                                      onChange={(event) =>
-                                        setChannelNameDraftById((prev) => ({ ...prev, [channel.channelId]: event.target.value }))
-                                      }
-                                    />
-                                    <Button
-                                      type="button"
-                                      variant="secondary"
-                                      disabled={!(channelNameDraftById[channel.channelId] ?? "").trim()}
-                                      onClick={() => void renameChannel(channel)}
-                                    >
-                                      <Pencil className="h-4 w-4" />
-                                      Rename
-                                    </Button>
-                                  </div>
-                                </label>
-                              ) : null}
-
-                              {channel.canSetKey ? (
-                                <label className="grid gap-2">
-                                  <span className="text-sm font-medium text-neutral-900 dark:text-white">API key</span>
-                                  <div className="grid items-center gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
-                                    <Input
-                                      value={channelKeyDraftById[channel.channelId] ?? ""}
-                                      onChange={(event) =>
-                                        setChannelKeyDraftById((prev) => ({ ...prev, [channel.channelId]: event.target.value }))
-                                      }
-                                      placeholder={channel.apiKeyMasked ? "Replace existing key" : "Set API key"}
-                                      type="password"
-                                    />
-                                    <Button
-                                      type="button"
-                                      variant="secondary"
-                                      disabled={!channelKeyDraftById[channel.channelId]?.trim()}
-                                      onClick={() => void setChannelKey(channel)}
-                                    >
-                                      <KeyRound className="h-4 w-4" />
-                                      Save key
-                                    </Button>
-                                  </div>
-                                </label>
-                              ) : null}
-
-                              <div className="flex flex-wrap items-center gap-2 border-t border-black/10 pt-4 dark:border-white/10">
-                                {channel.canAdminToggleAccess
-                                  ? gatewayAccessActions(channel).map((action) => (
-                                      <Button
-                                        key={`${channel.channelId}:${action.mode}`}
-                                        type="button"
-                                        variant={action.variant}
-                                        disabled={Boolean(pendingActions[`channel-access:${channel.channelId}`])}
-                                        onClick={() => void setBuiltinChannelAccess(channel, action.mode)}
-                                      >
-                                        {pendingActions[`channel-access:${channel.channelId}`] ? "Saving…" : action.label}
-                                      </Button>
-                                    ))
-                                  : null}
-                                {channel.canClearKey ? (
-                                  <Button type="button" variant="secondary" onClick={() => void clearChannelKey(channel)}>
-                                    Clear key
-                                  </Button>
-                                ) : null}
-                                {channel.canDelete ? (
-                                  <Button type="button" variant="destructive" onClick={() => void deleteChannel(channel)}>
-                                    <Trash2 className="h-4 w-4" />
-                                    Delete channel
-                                  </Button>
-                                ) : null}
-                              </div>
-                            </div>
-                          </ManageDetails>
                         </article>
                     )) : (
                       <EmptyState title="No channels" />
@@ -1396,20 +1378,36 @@ export default function UsersPage() {
                   ) : null}
                 </div>
               </ContentSection>
-              </>
-            ) : null}
-          </div>
-        </section>
-      </div>
+            </>
+          ) : null}
+        </div>
+      </FormDialog>
+      {confirmDialog}
     </ConsoleShell>
   );
 }
 
-function ManageDetails({ label, children }: { label: string; children: React.ReactNode }) {
+function RelatedRecordDetails({ title, onClose, children }: {
+  title: string;
+  onClose?: () => void;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const trigger = React.useRef<HTMLButtonElement | null>(null);
+
   return (
-    <Disclosure label={label} className="mt-4">
-      <div className="grid gap-3 p-1">{children}</div>
-    </Disclosure>
+    <>
+      <RecordMenu label={title} onView={(button) => {
+        trigger.current = button;
+        setOpen(true);
+      }} />
+      <FormDialog title={title} open={open} onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) onClose?.();
+      }} finalFocus={() => trigger.current} wide>
+        {children}
+      </FormDialog>
+    </>
   );
 }
 
@@ -1449,16 +1447,14 @@ function gatewayAccessActions(
 }
 
 function UserRosterRow({
-  user, selected, canDelete, deleting, onView, onDelete,
+  user, canDelete, deleting, onView, onDelete,
 }: {
   user: AdminUserSummary;
-  selected: boolean;
   canDelete: boolean;
   deleting: boolean;
-  onView: () => void;
+  onView: (trigger: HTMLButtonElement | null) => void;
   onDelete: (trigger?: HTMLButtonElement) => void;
 }) {
-  const trigger = React.useRef<HTMLButtonElement>(null);
   const label = userPrimaryLabel(user);
   const agent = user.currentAgentId || user.defaultAgentId || "—";
   const channel = user.currentChannel?.name || user.currentChannelId || "gateway";
@@ -1469,7 +1465,7 @@ function UserRosterRow({
   const sources = [user.email && "Web", user.telegramProfile && "TG"].filter(Boolean).join(" · ");
   return (
     <tr className="whitespace-nowrap hover:bg-black/3 dark:hover:bg-white/4">
-      <th scope="row" aria-current={selected ? "true" : undefined} className="text-left font-medium aria-[current=true]:text-blue-700 dark:aria-[current=true]:text-blue-300">
+      <th scope="row" className="text-left font-medium">
         <span className="block truncate" title={label}>{label}</span>
       </th>
       <td className={cn("text-xs font-medium", user.initialized ? "text-green-700 dark:text-green-400" : "text-amber-700 dark:text-amber-400")}>
@@ -1494,20 +1490,11 @@ function UserRosterRow({
       <td><span className="block truncate" title={telegram}>{telegram}</span></td>
       <td className="font-mono text-xs"><span className="block truncate" title={privateChat}>{privateChat}</span></td>
       <td className="sticky right-0 z-10 border-l border-black/10 bg-white text-center dark:border-white/10 dark:bg-neutral-900">
-        <GlassMenu tempo="quick">
-          <GlassMenuTrigger ref={trigger} aria-label={`Actions for ${label}`} className="size-8! px-0!">
-            <Ellipsis aria-hidden="true" />
-          </GlassMenuTrigger>
-          <GlassMenuContent align="end">
-            <GlassMenuItem aria-controls="selected-user-details" onSelect={onView}>
-              <UserRound aria-hidden="true" /> View details
-            </GlassMenuItem>
-            <GlassMenuSeparator />
-            <GlassMenuItem destructive disabled={!canDelete || deleting} onSelect={() => onDelete(trigger.current ?? undefined)}>
-              <Trash2 aria-hidden="true" /> {deleting ? "Deleting…" : "Delete user"}
-            </GlassMenuItem>
-          </GlassMenuContent>
-        </GlassMenu>
+        <RecordMenu label={label} onView={onView} deletion={{
+          label: deleting ? "Deleting…" : "Delete user",
+          disabled: !canDelete || deleting,
+          onSelect: (trigger) => onDelete(trigger ?? undefined),
+        }} />
       </td>
     </tr>
   );
@@ -1525,81 +1512,16 @@ function UsersRosterSkeleton() {
   );
 }
 
-function UserDetailSkeleton({ label }: { label: string }) {
+function UserDetailSkeleton() {
   return (
-    <>
-      <ContentSection
-        eyebrow="Selected user"
-        title={label}
-
-      >
-        <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
-          {Array.from({ length: 8 }).map((_, index) => (
-            <div
-              key={index}
-              className="min-w-0 border-b border-black/10 py-2 dark:border-white/10"
-            >
-              <Skeleton className="h-3 w-24 rounded-full" />
-              <Skeleton className="mt-3 h-5 w-40" />
-            </div>
-          ))}
+    <div role="status" className="grid gap-3 @md:grid-cols-2">
+      <span className="sr-only">Loading user details</span>
+      {Array.from({ length: 6 }, (_, index) => (
+        <div key={index} aria-hidden="true" className="border-b border-black/10 py-2 dark:border-white/10">
+          <Skeleton className="h-3 w-24" />
+          <Skeleton className="mt-3 h-5 w-40 max-w-full" />
         </div>
-      </ContentSection>
-
-      <div className="grid gap-6">
-        <ContentSection eyebrow="Agent fleet" title="Agents">
-          <div className="grid gap-3">
-            {Array.from({ length: 2 }).map((_, index) => (
-              <div
-                key={index}
-                className="min-w-0 border-b border-black/10 py-3 dark:border-white/10"
-              >
-                <Skeleton className="h-5 w-40" />
-                <Skeleton className="mt-3 h-3 w-56" />
-                <div className="mt-4 grid gap-2">
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-10 w-full" />
-                </div>
-              </div>
-            ))}
-          </div>
-        </ContentSection>
-
-        <ContentSection eyebrow="Upstreams" title="Channels">
-          <div className="grid gap-3">
-            {Array.from({ length: 3 }).map((_, index) => (
-              <div
-                key={index}
-                className="min-w-0 border-b border-black/10 py-3 dark:border-white/10"
-              >
-                <Skeleton className="h-5 w-32" />
-                <Skeleton className="mt-3 h-3 w-64" />
-                <div className="mt-4 grid gap-2">
-                  <Skeleton className="h-8 w-24" />
-                  <Skeleton className="h-8 w-36" />
-                </div>
-              </div>
-            ))}
-          </div>
-        </ContentSection>
-      </div>
-
-      <ContentSection
-        eyebrow="Ledger"
-        title="Usage"
-      >
-        <div className="space-y-3">
-          {Array.from({ length: 6 }).map((_, index) => (
-            <div key={index} className="grid gap-3 border-t border-black/10 py-3 first:border-t-0 dark:border-white/10">
-              <Skeleton className="h-4 w-full" />
-              <Skeleton className="h-4 w-full" />
-              <Skeleton className="h-4 w-full" />
-              <Skeleton className="h-4 w-full" />
-              <Skeleton className="h-4 w-20" />
-            </div>
-          ))}
-        </div>
-      </ContentSection>
-    </>
+      ))}
+    </div>
   );
 }

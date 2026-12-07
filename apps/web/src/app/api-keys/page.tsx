@@ -5,7 +5,7 @@ import { Check, Copy, KeyRound, Pencil, Plus, Trash2, X } from "lucide-react";
 import { toast } from "@/components/argus-ui/notifications";
 
 import { FormDialog } from "@/components/argus-ui/form-dialog";
-import { EntityOption } from "@/components/argus-ui/entity-option";
+import { RecordRow } from "@/components/argus-ui/record-menu";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { useAuth } from "@/components/admin-gate";
 import { Badge, EmptyState, Fact, InlineError, ContentSection } from "@/components/console-primitives";
@@ -68,6 +68,8 @@ export default function ApiKeysPage() {
   const [developerKeysState, setDeveloperKeysState] = React.useState<SelfDeveloperKeysResponse | null>(null);
   const [selectedChannelId, setSelectedChannelId] = React.useState("");
   const selectedChannelIdRef = React.useRef("");
+  const detailTrigger = React.useRef<HTMLButtonElement | null>(null);
+  const addProviderTrigger = React.useRef<HTMLButtonElement>(null);
   const [loading, setLoading] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -86,55 +88,39 @@ export default function ApiKeysPage() {
 
   const channels = React.useMemo(() => channelsState?.channels ?? [], [channelsState?.channels]);
   const developerKeys = React.useMemo(() => developerKeysState?.keys ?? [], [developerKeysState?.keys]);
-  const currentChannelId = channelsState?.currentChannelId ?? "";
   const readyCount = channels.filter((channel) => channel.ready).length;
   const keyedCount = channels.filter((channel) => channel.hasApiKey).length;
 
-  const selectedChannel = React.useMemo(() => {
-    if (selectedChannelId) {
-      const direct = channels.find((channel) => channel.channelId === selectedChannelId);
-      if (direct) return direct;
-    }
-    if (currentChannelId) {
-      const current = channels.find((channel) => channel.channelId === currentChannelId);
-      if (current) return current;
-    }
-    return channels[0] ?? null;
-  }, [channels, currentChannelId, selectedChannelId]);
+  const selectedChannel = channels.find((channel) => channel.channelId === selectedChannelId);
 
-  const applyChannels = React.useCallback(
-    (nextState: SelfChannelsResponse, preferredChannelId?: string | null) => {
-      const visibleState = visibleChannelsState(nextState);
-      const candidates = [
-        preferredChannelId,
-        selectedChannelIdRef.current,
-        visibleState.currentChannelId,
-        visibleState.channels[0]?.channelId,
-      ];
-      let nextSelectedId = "";
-      for (const candidate of candidates) {
-        if (!candidate) continue;
-        if (visibleState.channels.some((channel) => channel.channelId === candidate)) {
-          nextSelectedId = candidate;
-          break;
-        }
-      }
-      const nextSelectedChannel = visibleState.channels.find((channel) => channel.channelId === nextSelectedId) ?? null;
-      selectedChannelIdRef.current = nextSelectedId;
-      setChannelsState(visibleState);
-      setSelectedChannelId(nextSelectedId);
-      setNameDraft(nextSelectedChannel?.name ?? "");
+  const closeChannel = React.useCallback(() => {
+    selectedChannelIdRef.current = "";
+    setSelectedChannelId("");
+    setNameDraft("");
+    setKeyDraft("");
+  }, [setNameDraft, setKeyDraft]);
+
+  const applyChannels = React.useCallback((nextState: SelfChannelsResponse, updatedChannelId?: string) => {
+    const visibleState = visibleChannelsState(nextState);
+    setChannelsState(visibleState);
+    if (!selectedChannelIdRef.current) return;
+    const channel = visibleState.channels.find((item) => item.channelId === selectedChannelIdRef.current);
+    if (!channel) {
+      closeChannel();
+    } else if (channel.channelId === updatedChannelId) {
+      setNameDraft(channel.name);
       setKeyDraft("");
-    },
-    []
-  );
+    }
+  }, [closeChannel, setNameDraft, setKeyDraft]);
 
-  const focusChannel = React.useCallback((channel: AdminChannelEntry) => {
+  function openChannel(channel: AdminChannelEntry, trigger: HTMLButtonElement | null) {
+    detailTrigger.current = trigger;
     selectedChannelIdRef.current = channel.channelId;
     setSelectedChannelId(channel.channelId);
     setNameDraft(channel.name);
     setKeyDraft("");
-  }, []);
+    setError(null);
+  }
 
   const copyText = React.useCallback((text: string, label: string) => {
     if (!text.trim()) return;
@@ -248,7 +234,7 @@ export default function ApiKeysPage() {
         baseUrl: providerBaseUrl,
         apiKey: providerApiKey,
       });
-      applyChannels(result, result.channel?.channelId || null);
+      applyChannels(result);
       resetNewChannelDraft();
       setAddingChannel(false);
       toast.success("Provider added");
@@ -311,7 +297,6 @@ export default function ApiKeysPage() {
     try {
       const result = await setMyChannelKey(wsUrl, selectedChannel.channelId, { apiKey: keyDraft });
       applyChannels(result, selectedChannel.channelId);
-      setKeyDraft("");
       toast.success("Key updated");
     } catch (nextError) {
       const message = (nextError as Error)?.message || String(nextError);
@@ -329,7 +314,6 @@ export default function ApiKeysPage() {
     try {
       const result = await clearMyChannelKey(wsUrl, selectedChannel.channelId);
       applyChannels(result, selectedChannel.channelId);
-      setKeyDraft("");
       toast.success("Key cleared");
     } catch (nextError) {
       const message = (nextError as Error)?.message || String(nextError);
@@ -340,20 +324,20 @@ export default function ApiKeysPage() {
     }
   }, [applyChannels, selectedChannel, wsUrl]);
 
-  const removeChannel = React.useCallback(async () => {
+  const removeChannel = React.useCallback(async (trigger: HTMLElement) => {
     if (!selectedChannel || !selectedChannel.canDelete || !wsUrl.trim()) return;
     const confirmed = await confirm({
       title: "Delete provider?",
       body: `Delete ${selectedChannel.name}? Stored API key settings for this provider will be removed.`,
       confirmLabel: "Delete provider",
       tone: "destructive",
-    });
+    }, trigger);
     if (!confirmed) return;
     setSaving(true);
     setError(null);
     try {
       const result = await deleteMyChannel(wsUrl, selectedChannel.channelId);
-      applyChannels(result, result.currentChannelId || null);
+      applyChannels(result);
       toast.success("Provider deleted");
     } catch (nextError) {
       const message = (nextError as Error)?.message || String(nextError);
@@ -368,8 +352,7 @@ export default function ApiKeysPage() {
 
   return (
     <ConsoleShell title="API Keys">
-      {confirmDialog}
-      {error ? <InlineError message={error} /> : null}
+      {error && !selectedChannel ? <InlineError message={error} /> : null}
 
       <div className="grid gap-4">
         <ContentSection title={user.email || user.username || `User ${user.userId}`} >
@@ -459,6 +442,7 @@ export default function ApiKeysPage() {
           title="LLM providers"
           action={
             <Button
+              ref={addProviderTrigger}
               type="button"
               variant={addingChannel ? "secondary" : "default"}
               disabled={loading || saving}
@@ -538,180 +522,178 @@ export default function ApiKeysPage() {
             </form>
           </FormDialog>
 
-          <div className="grid min-w-0 gap-6 @4xl:grid-cols-[14rem_minmax(0,1fr)]">
-            <div className="min-w-0 border-b border-black/10 pb-4 @4xl:border-r @4xl:border-b-0 @4xl:pr-4 dark:border-white/10">
-              {channels.length ? (
-              <ul className="grid gap-2">
-                  {channels.map((channel) => {
-                    const active = selectedChannel?.channelId === channel.channelId;
-                    const status = providerStatus(channel);
-                    return (
-                      <EntityOption key={channel.channelId} title={channel.name} detail={channel.channelId}
-                        selected={active} onSelect={() => focusChannel(channel)}>
-                          {channel.selected ? <Badge tone="primary">default</Badge> : null}
-                          <Badge tone={status.tone}>
-                            {status.label}
-                          </Badge>
-                          <Badge tone={channel.hasApiKey ? "success" : "default"}>
-                            {channel.hasApiKey ? "key" : "no key"}
-                          </Badge>
-                      </EntityOption>
-                    );
-                  })}
-              </ul>
-              ) : <EmptyState title="No providers" />}
+          {channels.length ? (
+            <ul>
+              {channels.map((channel) => {
+                const status = providerStatus(channel);
+                return (
+                  <RecordRow key={channel.channelId} label={channel.name} id={channel.channelId}
+                    onView={(trigger) => openChannel(channel, trigger)}>
+                    {channel.selected ? <Badge tone="primary">default</Badge> : null}
+                    <Badge tone={status.tone}>{status.label}</Badge>
+                    <Badge tone={channel.hasApiKey ? "success" : "default"}>
+                      {channel.hasApiKey ? "key" : "no key"}
+                    </Badge>
+                  </RecordRow>
+                );
+              })}
+            </ul>
+          ) : <EmptyState title="No providers" />}
+        </ContentSection>
+      </div>
+
+      <FormDialog
+        title={selectedChannel?.name || "Provider details"}
+        open={Boolean(selectedChannel)}
+        onOpenChange={(open) => { if (!open) closeChannel(); }}
+        finalFocus={() => detailTrigger.current?.isConnected ? detailTrigger.current : addProviderTrigger.current}
+        busy={saving}
+        wide
+      >
+        {selectedChannel ? (
+          <div className="grid min-w-0 gap-6">
+            {error ? <InlineError message={error} /> : null}
+            <div className="grid gap-3 border-b border-black/10 pb-4 dark:border-white/10">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="min-w-0 truncate text-[clamp(1.45rem,2vw,2rem)] font-semibold tracking-tight text-neutral-900 dark:text-white">
+                    {selectedChannel.name}
+                  </h2>
+                  <Badge tone="default">{channelKind(selectedChannel)}</Badge>
+                </div>
+                <div className="mt-2 truncate font-mono text-xs text-neutral-600 dark:text-neutral-400">
+                  {selectedChannel.baseUrl || "No base URL"}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {!selectedChannel.selected ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={loading || saving || !selectedChannel.ready}
+                    onClick={() => void selectChannel()}
+                  >
+                    <Check className="h-4 w-4" />
+                    Set as Default
+                  </Button>
+                ) : (
+                  <Badge tone="primary">Default provider</Badge>
+                )}
+                {selectedChannel.canDelete ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={loading || saving}
+                    onClick={(event) => void removeChannel(event.currentTarget)}
+                    className="text-red-700 dark:text-red-300 hover:border-red-600/48 dark:hover:border-red-400/48 hover:bg-red-600/10"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Delete Provider
+                  </Button>
+                ) : null}
+              </div>
             </div>
 
-            <section className="min-w-0">
-              <div key={selectedChannel?.channelId ?? "channel-none"}>
-                {selectedChannel ? (
-                  <div className="grid gap-6">
-                    <div className="grid gap-3 border-b border-black/10 pb-4 dark:border-white/10">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="min-w-0 truncate text-[clamp(1.45rem,2vw,2rem)] font-semibold tracking-tight text-neutral-900 dark:text-white">
-                            {selectedChannel.name}
-                          </h2>
-                          <Badge tone="default">{channelKind(selectedChannel)}</Badge>
-                        </div>
-                        <div className="mt-2 truncate font-mono text-xs text-neutral-600 dark:text-neutral-400">
-                          {selectedChannel.baseUrl || "No base URL"}
-                        </div>
-                      </div>
+            <div className="grid gap-6">
+              <div className="grid content-start gap-5">
+                <div>
+                  <SectionHeading title="Status" />
+                  <dl className="mt-3 divide-y divide-border/54 border-y border-black/10 dark:border-white/10">
+                    <DetailRow label="State" value={selectedChannel.ready ? "ready" : selectedChannel.reason || "pending"} />
+                    <DetailRow label="Provider ID" value={selectedChannel.channelId} mono />
+                    <DetailRow label="Type" value={channelKind(selectedChannel)} />
+                    <DetailRow label="Models endpoint" value={selectedChannel.modelsUrl || "—"} mono />
+                  </dl>
+                </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        {!selectedChannel.selected ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={loading || saving || !selectedChannel.ready}
-                            onClick={() => void selectChannel()}
-                          >
-                            <Check className="h-4 w-4" />
-                            Set as Default
-                          </Button>
-                        ) : (
-                          <Badge tone="primary">Default provider</Badge>
-                        )}
-                        {selectedChannel.canDelete ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            disabled={loading || saving}
-                            onClick={() => void removeChannel()}
-                            className="text-red-700 dark:text-red-300 hover:border-red-600/48 dark:hover:border-red-400/48 hover:bg-red-600/10"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                            Delete Provider
-                          </Button>
-                        ) : null}
-                      </div>
-                    </div>
-
-                    <div className="grid gap-6">
-                      <div className="grid content-start gap-5">
-                        <div>
-                          <SectionHeading title="Status" />
-                          <dl className="mt-3 divide-y divide-border/54 border-y border-black/10 dark:border-white/10">
-                            <DetailRow label="State" value={selectedChannel.ready ? "ready" : selectedChannel.reason || "pending"} />
-                            <DetailRow label="Provider ID" value={selectedChannel.channelId} mono />
-                            <DetailRow label="Type" value={channelKind(selectedChannel)} />
-                            <DetailRow label="Models endpoint" value={selectedChannel.modelsUrl || "—"} mono />
-                          </dl>
-                        </div>
-
-                        {selectedChannel.canRename ? (
-                          <form
-                            className="grid gap-3"
-                            onSubmit={(event) => {
-                              event.preventDefault();
-                              void saveName();
-                            }}
-                          >
-                            <SectionHeading title="Provider name" />
-                            <div className="grid gap-2 @4xl:grid-cols-[minmax(0,1fr)_auto]">
-                              <Input
-                                id="selected-channel-name"
-                                name="selected-channel-name"
-                                value={nameDraft}
-                                onValueChange={setNameDraft}
-                                placeholder="Provider name…"
-                                autoComplete="off"
-                                spellCheck={false}
-                              />
-                              <Button
-                                type="submit"
-                                variant="secondary"
-                                disabled={loading || saving || !nameDraft.trim() || nameDraft.trim() === selectedChannel.name}
-                              >
-                                <Pencil className="h-4 w-4" />
-                                Rename
-                              </Button>
-                            </div>
-                          </form>
-                        ) : null}
-                      </div>
-
-                      <form
-                        className="grid content-start gap-4 border-t border-black/10 pt-5 dark:border-white/10"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          void saveKey();
-                        }}
+                {selectedChannel.canRename ? (
+                  <form
+                    className="grid gap-3"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void saveName();
+                    }}
+                  >
+                    <SectionHeading title="Provider name" />
+                    <div className="grid gap-2 @4xl:grid-cols-[minmax(0,1fr)_auto]">
+                      <Input
+                        id="selected-channel-name"
+                        name="selected-channel-name"
+                        value={nameDraft}
+                        onValueChange={setNameDraft}
+                        placeholder="Provider name…"
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                      <Button
+                        type="submit"
+                        variant="secondary"
+                        disabled={loading || saving || !nameDraft.trim() || nameDraft.trim() === selectedChannel.name}
                       >
-                        <div className="grid gap-3">
-                          <div>
-                            <SectionHeading title="Provider API key" />
-                            <div className="mt-1 text-sm text-neutral-600 dark:text-neutral-400">
-                              Stored: {selectedChannel.apiKeyMasked || (selectedChannel.hasApiKey ? "set" : "none")}
-                            </div>
-                          </div>
-                          {selectedChannel.canClearKey ? (
-                            <Button type="button" size="sm" variant="secondary" disabled={loading || saving} onClick={() => void clearKey()}>
-                              Remove Key
-                            </Button>
-                          ) : null}
-                        </div>
+                        <Pencil className="h-4 w-4" />
+                        Rename
+                      </Button>
+                    </div>
+                  </form>
+                ) : null}
+              </div>
 
-                        {selectedChannel.canSetKey ? (
-                          <div className="grid gap-2">
-                            <label htmlFor="selected-channel-api-key" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
-                              New API key
-                            </label>
-                            <div className="grid gap-2 @4xl:grid-cols-[minmax(0,1fr)_auto]">
-                              <Input
-                                id="selected-channel-api-key"
-                                name="selected-channel-api-key"
-                                value={keyDraft}
-                                onValueChange={setKeyDraft}
-                                placeholder={selectedChannel.hasApiKey ? "Paste replacement key…" : "Paste API key…"}
-                                type="password"
-                                autoComplete="off"
-                                spellCheck={false}
-                              />
-                              <Button type="submit" disabled={loading || saving || !keyDraft.trim()}>
-                                <KeyRound className="h-4 w-4" />
-                                Save API Key
-                              </Button>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="text-sm leading-6 text-neutral-600 dark:text-neutral-400">
-                            This provider is managed by the gateway.
-                          </div>
-                        )}
-                      </form>
+              <form
+                className="grid content-start gap-4 border-t border-black/10 pt-5 dark:border-white/10"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void saveKey();
+                }}
+              >
+                <div className="grid gap-3">
+                  <div>
+                    <SectionHeading title="Provider API key" />
+                    <div className="mt-1 text-sm text-neutral-600 dark:text-neutral-400">
+                      Stored: {selectedChannel.apiKeyMasked || (selectedChannel.hasApiKey ? "set" : "none")}
+                    </div>
+                  </div>
+                  {selectedChannel.canClearKey ? (
+                    <Button type="button" size="sm" variant="secondary" disabled={loading || saving} onClick={() => void clearKey()}>
+                      Remove Key
+                    </Button>
+                  ) : null}
+                </div>
+
+                {selectedChannel.canSetKey ? (
+                  <div className="grid gap-2">
+                    <label htmlFor="selected-channel-api-key" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                      New API key
+                    </label>
+                    <div className="grid gap-2 @4xl:grid-cols-[minmax(0,1fr)_auto]">
+                      <Input
+                        id="selected-channel-api-key"
+                        name="selected-channel-api-key"
+                        value={keyDraft}
+                        onValueChange={setKeyDraft}
+                        placeholder={selectedChannel.hasApiKey ? "Paste replacement key…" : "Paste API key…"}
+                        type="password"
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                      <Button type="submit" disabled={loading || saving || !keyDraft.trim()}>
+                        <KeyRound className="h-4 w-4" />
+                        Save API Key
+                      </Button>
                     </div>
                   </div>
                 ) : (
-                  <div className="py-8 text-sm text-neutral-600 dark:text-neutral-400">No provider selected</div>
+                  <div className="text-sm leading-6 text-neutral-600 dark:text-neutral-400">
+                    This provider is managed by the gateway.
+                  </div>
                 )}
-              </div>
-            </section>
+              </form>
+            </div>
           </div>
-        </ContentSection>
-      </div>
+        ) : null}
+      </FormDialog>
+      {confirmDialog}
     </ConsoleShell>
   );
 }

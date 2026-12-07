@@ -59,5 +59,6 @@ A skill is a set of local instructions to follow that is stored in a `SKILL.md` 
 - Argus 全站禁止卡片布局和包裹信息区的圆角框，包括登录、概览指标、表单区、列表、设置和 Workbench。主内容区的独立分区沿纵向排列，通过标题、留白和细分隔线区分。禁止使用 GlassCard、围合边框、独立底色或阴影来包裹页面信息区。
 - 同一分区内的相关字段、统计指标、表单、表格和操作可按分区宽度使用多列。窄屏按需换行或堆叠。桌面默认显示导航侧栏，窄屏通过 Liquid Glass Dialog 打开导航。
 - Liquid Glass UI 是唯一通用交互组件库。页面与侧栏用普通布局元素组织。按钮、输入、选择器、弹窗、菜单与通知使用官方组件。按官方文档调整组件属性和类名，保持组件源码原样。
+- 列表中的单条记录通过行尾 Liquid Glass Menu 的「View details」打开 Liquid Glass Dialog。页面保持列表视图，记录详情按需显示。关闭后将焦点还给原行菜单。
 - 数据记录与 Markdown 表格保留原生语义。宽表在自身容器内滚动。聊天消息和多行编辑器可按需适配。
 - 新增页面或组件后，运行 `apps/web` 的 `npm run check:ui`、lint、typecheck、production build 和端到端测试。检查桌面默认显示侧栏、页面信息区没有卡片或圆角框、窄屏页面没有整体横向滚动。
