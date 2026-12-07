@@ -897,7 +897,7 @@ export default function UsersPage() {
       fitViewport
       wide
       actions={
-        <div className="grid w-[min(100cqw,24rem)] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 @lg:w-[29rem] [@media(max-height:560px)]:max-w-[min(calc(100cqw_-_6.25rem),24rem)]">
+        <div className="grid w-[min(100cqw,24rem)] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 @lg:w-[29rem] [@media(max-height:560px)]:@min-[20rem]:max-w-[min(calc(100cqw_-_6.25rem),24rem)]">
           <Button
             type="button"
             variant="secondary"

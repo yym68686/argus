@@ -507,6 +507,10 @@ test("Users displays full email addresses and paginates wrapped rows", async ({ 
   await expect(rows).toHaveCount(1);
   await expect.poll(() => countVisibleLines(email)).toBeGreaterThan(1);
   await expectTableFits();
+  await search.fill(longEmail);
+  await expect(label(longEmail)).toBeVisible();
+  await page.getByRole("button", { name: "Clear user search" }).click();
+  await expect(label("operator@example.test")).toBeVisible();
 });
 
 test("Users can ban and unban a specific row, and must confirm a ban", async ({ page }) => {

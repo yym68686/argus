@@ -52,7 +52,7 @@ export function ConsoleFrame({ header, history, wide = false, fitViewport = fals
         <Link href="/dashboard" prefetch={false} className="inline-flex items-center"><Brand /></Link>
         <MobileConsoleNavigation />
       </header>
-      <main id="argus-main" tabIndex={-1} className={`@container mx-auto w-full min-w-0 px-5 py-6 md:px-8 lg:py-8 ${wide ? "max-w-[100rem]" : "max-w-6xl"} ${fitViewport ? "min-h-0 overflow-clip [@media(max-height:560px)]:py-3" : ""}`}>
+      <main id="argus-main" tabIndex={-1} className={`@container mx-auto w-full min-w-0 px-5 py-6 md:px-8 lg:py-8 ${wide ? "max-w-[100rem]" : "max-w-6xl"} ${fitViewport ? "min-h-0 overflow-clip max-[359px]:px-3 [@media(max-height:560px)]:py-3" : ""}`}>
         <div className={fitViewport
           ? "grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-4 [@media(max-height:560px)]:gap-2"
           : "grid min-w-0 content-start gap-6"}>
@@ -72,7 +72,7 @@ export function ConsoleShell({ title, subtitle, actions, compactHeader, fitViewp
       wide={wide}
       fitViewport={fitViewport}
       header={
-        <div className={`flex min-w-0 flex-wrap justify-between gap-4 ${compactHeader ? "items-center" : "items-end"}`}>
+        <div className={`flex min-w-0 flex-wrap justify-between gap-4 ${compactHeader ? "items-center" : "items-end"} ${fitViewport ? "[@media(max-height:560px)]:gap-y-2" : ""}`}>
           <div className="min-w-0">
             {compactHeader ? null : <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">{category}</p>}
             <h1 className="text-3xl font-semibold tracking-tight">{title}</h1>
