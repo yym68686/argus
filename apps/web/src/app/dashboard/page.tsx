@@ -5,7 +5,7 @@ import { AtSign, Bot, KeyRound, RefreshCw, Send, Server, WalletCards } from "luc
 import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
-import { Badge, EmptyState, Fact, InlineError, PanelCard, Skeleton, StatCard } from "@/components/console-primitives";
+import { Badge, EmptyState, Fact, InlineError, ContentSection, RecordField, Skeleton, Stat } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input } from "@/components/argus-ui/controls";
 import type { AdminAgentEntry, UsageEventEntry, UsageSummary } from "@/lib/admin";
@@ -234,7 +234,7 @@ export default function DashboardPage() {
     <ConsoleShell
       title="Dashboard"
       actions={
-        <div className="flex flex-wrap justify-start gap-2 xl:justify-end">
+        <div className="grid gap-2">
           <Button type="button" variant="secondary" onClick={() => void handleTelegramLink()} disabled={telegramLinkBusy || !wsUrl.trim()}>
             <Send className={cn("h-4 w-4", telegramLinkBusy ? "animate-pulse" : null)} />
             {telegramLinkState?.linked ? "Open Telegram" : "Connect Telegram"}
@@ -250,27 +250,27 @@ export default function DashboardPage() {
         {error ? <InlineError message={error} /> : null}
 
         {showSkeleton ? (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-3">
             {Array.from({ length: 4 }).map((_, index) => (
-              <div key={index} className="min-w-0 rounded-2xl border border-black/10 bg-black/5 dark:border-white/10 dark:bg-white/5 rounded-[20px] p-4">
+              <div key={index} className="min-w-0 border-b border-black/10 py-3 dark:border-white/10">
                 <Skeleton className="h-3 w-24 rounded-full" />
                 <Skeleton className="mt-3 h-8 w-28" />
               </div>
             ))}
           </div>
         ) : (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            <StatCard label="Agents" value={formatInt(agentCount)} tone="primary" />
-            <StatCard label="24h tokens" value={formatCompact(recentSummary?.totalTokens)} />
-            <StatCard label="Total tokens" value={formatCompact(totalSummary?.totalTokens)} />
-            <StatCard label="Est. spend" value={formatUsd(totalSummary?.estimatedCostUsd)} />
+          <div className="grid gap-3">
+            <Stat label="Agents" value={formatInt(agentCount)} tone="primary" />
+            <Stat label="24h tokens" value={formatCompact(recentSummary?.totalTokens)} />
+            <Stat label="Total tokens" value={formatCompact(totalSummary?.totalTokens)} />
+            <Stat label="Est. spend" value={formatUsd(totalSummary?.estimatedCostUsd)} />
           </div>
         )}
 
-        <div className="grid gap-4 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
+        <div className="grid gap-6">
           <section className="space-y-4">
-            <PanelCard title="Account">
-              <div className="grid gap-3 sm:grid-cols-2">
+            <ContentSection title="Account">
+              <div className="grid gap-3">
                 <Fact label="User" value={accountLabel} />
                 <Fact label="Login" value={user?.username || String(user?.userId || "—")} mono />
                 <Fact label="Email" value={user?.email || "—"} />
@@ -282,7 +282,7 @@ export default function DashboardPage() {
                 <Fact label="API keys" value={`${formatInt(activeKeys)} active / ${formatInt(keyCount)} total`} />
               </div>
               {!user?.email ? (
-                <form className="mt-4 flex flex-col gap-2 sm:flex-row" onSubmit={handleEmailBind}>
+                <form className="mt-4 grid gap-2" onSubmit={handleEmailBind}>
                   <Input
                     type="email"
                     value={emailDraft}
@@ -295,25 +295,25 @@ export default function DashboardPage() {
                   </Button>
                 </form>
               ) : null}
-            </PanelCard>
+            </ContentSection>
 
-            <PanelCard title="Capacity">
-              <div className="grid gap-3 sm:grid-cols-2">
+            <ContentSection title="Capacity">
+              <div className="grid gap-3">
                 <DashboardFact icon={<Bot className="h-4 w-4" />} label="Ready agents" value={`${formatInt(readyAgents)} / ${formatInt(agentCount)}`} />
                 <DashboardFact icon={<Server className="h-4 w-4" />} label="Managed sessions" value={`${formatInt(sessionCount)} / ${formatLimit(agentsState?.limits.maxManagedSessions)}`} />
                 <DashboardFact icon={<KeyRound className="h-4 w-4" />} label="Developer keys" value={`${formatInt(keyCount)} / ${formatLimit(keysState?.limits.maxApiKeys)}`} />
                 <DashboardFact icon={<WalletCards className="h-4 w-4" />} label="Monthly quota" value={formatLimit(quota)} />
               </div>
-            </PanelCard>
+            </ContentSection>
           </section>
 
           <section className="space-y-4">
-            <PanelCard title="Token usage">
-              <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_220px]">
+            <ContentSection title="Token usage">
+              <div className="grid gap-4">
                 <div className="space-y-3">
                   {tokenBreakdown(totalSummary).map((item) => (
                     <div key={item.label} className="border-l border-black/10 dark:border-white/10 px-3 py-2">
-                      <div className="flex items-center justify-between gap-3">
+                      <div className="grid gap-1">
                         <span className="block text-sm font-medium text-neutral-700 dark:text-neutral-300">{item.label}</span>
                         <span className="font-mono text-[12.5px] text-neutral-900 dark:text-white">{formatInt(item.value)}</span>
                       </div>
@@ -329,24 +329,24 @@ export default function DashboardPage() {
                   <Fact label="Last call" value={formatRelative(totalSummary?.lastAtMs)} />
                 </div>
               </div>
-            </PanelCard>
+            </ContentSection>
 
-            <PanelCard title="Agents">
+            <ContentSection title="Agents">
               {agents.length ? (
                 <div className="grid gap-2">
                   {agents.slice(0, 6).map((agent) => (
                     <div key={agent.agentId} className="border-l border-black/10 dark:border-white/10 px-3 py-2.5">
-                      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="grid gap-2">
                         <div className="min-w-0">
                           <div className="truncate font-medium text-neutral-900 dark:text-white">{agent.shortName || agent.agentId}</div>
                           <div className="mt-1 truncate font-mono text-[12px] text-neutral-600 dark:text-neutral-400">{agent.agentId}</div>
                         </div>
-                        <div className="flex shrink-0 flex-wrap gap-2">
+                        <div className="grid justify-items-start gap-2">
                           {agent.agentId === agentsState?.currentAgentId ? <Badge tone="primary">current</Badge> : null}
                           <Badge tone={agentProvisioningTone(agent)}>{agentProvisioningLabel(agent)}</Badge>
                         </div>
                       </div>
-                      <div className="mt-3 flex flex-wrap gap-2">
+              <div className="mt-3 grid gap-2">
                         {agent.model ? <Badge tone="default">{agent.model}</Badge> : null}
                         {agent.sessionId ? <Badge tone="default">{agent.sessionId}</Badge> : null}
                         {agent.lastReadyAtMs ? <Badge tone="default">{formatRelative(agent.lastReadyAtMs)}</Badge> : null}
@@ -357,51 +357,41 @@ export default function DashboardPage() {
               ) : (
                 <EmptyState title="No agents" />
               )}
-            </PanelCard>
+            </ContentSection>
           </section>
         </div>
-          <PanelCard title="Recent calls">
+          <ContentSection title="Recent calls">
             {recentEvents.length ? (
-              <div className="argus-data-table">
-                <table className="w-full border-collapse text-sm">
-                  <thead className="bg-black/5 dark:bg-white/5 text-left text-[10px] uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">
-                    <tr>
-                      <th className="px-4 py-3">When</th>
-                      <th className="px-4 py-3">Agent</th>
-                      <th className="px-4 py-3">Channel</th>
-                      <th className="px-4 py-3">Model</th>
-                      <th className="px-4 py-3 text-right">Tokens</th>
-                      <th className="px-4 py-3">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {recentEvents.map((event) => {
-                      const status = usageStatus(event);
-                      return (
-                        <tr
-                          key={[event.createdAtMs, event.responseId || "", event.sessionId || "", event.agentId || ""].join(":")}
-                          className="border-t border-black/10 dark:border-white/10"
-                        >
-                          <td className="px-4 py-3 text-neutral-600 dark:text-neutral-400">{formatWhen(event.createdAtMs)}</td>
-                          <td className="px-4 py-3 font-mono text-[12.5px]">{event.agentId || "—"}</td>
-                          <td className="px-4 py-3">{event.channelName || event.channelId || "—"}</td>
-                          <td className="px-4 py-3 font-mono text-[12.5px]">{event.model || event.requestedModel || "—"}</td>
-                          <td className="px-4 py-3 text-right font-medium">{formatInt(event.totalTokens)}</td>
-                          <td className="px-4 py-3">
-                            <span className={cn("inline-flex items-center rounded-md border px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]", status.className)}>
-                              {status.label}
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+              <div className="min-w-0">
+                <ul className="grid min-w-0 text-sm">
+                {recentEvents.map((event) => {
+                  const status = usageStatus(event);
+                  return (
+                    <li
+                      key={[event.createdAtMs, event.responseId || "", event.sessionId || "", event.agentId || ""].join(":")}
+                      className="border-t border-black/10 dark:border-white/10"
+                    >
+                      <dl className="grid min-w-0 gap-3 py-4">
+                        <RecordField label="When" className="text-neutral-600 dark:text-neutral-400">{formatWhen(event.createdAtMs)}</RecordField>
+                        <RecordField label="Agent" className="font-mono text-[12.5px]">{event.agentId || "—"}</RecordField>
+                        <RecordField label="Channel">{event.channelName || event.channelId || "—"}</RecordField>
+                        <RecordField label="Model" className="font-mono text-[12.5px]">{event.model || event.requestedModel || "—"}</RecordField>
+                        <RecordField label="Tokens" className="font-medium">{formatInt(event.totalTokens)}</RecordField>
+                        <RecordField label="Status">
+                          <span className={cn("inline-flex items-center rounded-md border px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]", status.className)}>
+                            {status.label}
+                          </span>
+                        </RecordField>
+                      </dl>
+                    </li>
+                  );
+                })}
+                </ul>
               </div>
             ) : (
               <EmptyState title="No usage" />
             )}
-          </PanelCard>
+          </ContentSection>
       </div>
     </ConsoleShell>
   );
@@ -422,8 +412,8 @@ function DashboardFact({
   value: string;
 }) {
   return (
-    <div className="flex min-w-0 items-start gap-3 border-l border-black/10 dark:border-white/10 px-3 py-2">
-      <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-black/10 dark:border-white/10 bg-white/24 dark:bg-neutral-900/24 text-blue-700 dark:text-blue-300">
+    <div className="grid min-w-0 gap-2 border-b border-black/10 py-3 dark:border-white/10">
+      <span className="text-blue-700 dark:text-blue-300">
         {icon}
       </span>
       <span className="min-w-0">

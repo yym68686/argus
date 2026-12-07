@@ -4,9 +4,9 @@ import * as React from "react";
 import { Laptop, Monitor } from "lucide-react";
 import { toast } from "@/components/argus-ui/notifications";
 
-import { Badge, EmptyState, Fact, InlineError, PanelCard, Skeleton } from "@/components/console-primitives";
+import { Badge, EmptyState, Fact, InlineError, ContentSection, Skeleton } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
-import { GlassButtonGroup, GlassButtonGroupItem } from "@/components/liquid-glass/glass-button-group";
+import { Button } from "@/components/argus-ui/controls";
 import {
   type HostAgentEnrollTokenResponse,
   type HostAgentSummary,
@@ -166,7 +166,7 @@ export default function DevicesPage() {
 
       <div className="grid gap-5">
         <section className="space-y-4">
-          <PanelCard title="Connected Devices">
+          <ContentSection title="Connected Devices">
             {showSkeleton ? (
               <div className="grid gap-3">
                 {Array.from({ length: 3 }).map((_, index) => (
@@ -182,14 +182,14 @@ export default function DevicesPage() {
                   const online = hostIsOnline(host);
                   return (
                     <div key={host.hostId} className="border-l border-black/10 dark:border-white/10 px-3 py-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="grid justify-items-start gap-2">
                         <div>
                           <div className="font-medium text-neutral-900 dark:text-white">{hostLabel(host)}</div>
                           <div className="text-xs text-neutral-600 dark:text-neutral-400">{host.hostId}</div>
                         </div>
                         <Badge tone={online ? "success" : "default"}>{online ? "Connected" : "Offline"}</Badge>
                       </div>
-                      <div className="mt-3 grid gap-2 md:grid-cols-2">
+                      <div className="mt-3 grid gap-2">
                         <Fact label="Platform" value={host.platform || "unknown"} />
                         <Fact label="Last seen" value={formatStamp(host.lastSeenAtMs)} />
                       </div>
@@ -200,7 +200,7 @@ export default function DevicesPage() {
             ) : (
               <EmptyState title="No devices connected yet" />
             )}
-          </PanelCard>
+          </ContentSection>
         </section>
       </div>
     </ConsoleShell>
@@ -222,16 +222,15 @@ function ConnectCommandActions({
     detectedPlatform === "windows" ? ["windows", "unix"] : ["unix", "windows"];
 
   return (
-    <GlassButtonGroup aria-label="Copy a device installation command" size="lg" material="tinted"
-      className="max-w-full flex-wrap bg-neutral-200 dark:bg-neutral-700 text-neutral-900 dark:text-white">
+    <div className="grid justify-items-start gap-2">
       {platforms.map((platform) => (
-        <GlassButtonGroupItem
+        <Button
           key={platform}
           type="button"
+          variant="secondary"
           disabled={disabled}
           aria-label={`Copy ${platformLabel(platform)} install command`}
           onClick={() => void onCopy(platform)}
-          className="min-w-0 gap-2 px-3!"
         >
           {platform === "windows" ? (
             <Monitor className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -241,8 +240,8 @@ function ConnectCommandActions({
           <span className="min-w-0 truncate">
             {copyingPlatform === platform ? "Copying…" : `Copy ${platformLabel(platform)}`}
           </span>
-        </GlassButtonGroupItem>
+        </Button>
       ))}
-    </GlassButtonGroup>
+    </div>
   );
 }

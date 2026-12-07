@@ -13,10 +13,10 @@ import {
   useStoredGatewayAuthToken,
   useStoredGatewayWsUrl,
 } from "@/lib/gateway";
-import { Button, Input } from "@/components/argus-ui/controls";
+import { Button, Input, Select } from "@/components/argus-ui/controls";
 import { Brand } from "@/components/argus-ui/brand";
 import { ThemeButton } from "@/components/argus-ui/theme-button";
-import { GlassTabs } from "@/components/liquid-glass/glass-tabs";
+import { InlineError } from "@/components/console-primitives";
 
 interface AdminGateProps {
   children: React.ReactNode;
@@ -199,8 +199,8 @@ export function AdminGate({ children }: AdminGateProps) {
 
   if (!hydrated || loading || (adminRouteRequested && user && !user.isAdmin)) {
     return (
-      <main id="argus-main" tabIndex={-1} className="grid min-h-dvh place-items-center p-4" aria-busy="true">
-        <section className="min-w-0 w-full max-w-md rounded-2xl border border-black/10 bg-white p-4 dark:border-white/10 dark:bg-white/5" role="status">
+      <main id="argus-main" tabIndex={-1} className="mx-auto grid min-h-dvh w-full max-w-xl content-center gap-4 px-4" aria-busy="true">
+        <section className="grid gap-4 border-y border-black/10 py-4 dark:border-white/10" role="status">
           <Brand />
           <p className="mt-5 text-sm text-neutral-600 dark:text-neutral-400">{user && adminRouteRequested && !user.isAdmin ? "Redirecting…" : "Loading workspace…"}</p>
         </section>
@@ -211,37 +211,33 @@ export function AdminGate({ children }: AdminGateProps) {
   if (!user) {
     return (
       <AuthContext.Provider value={contextValue}>
-        <main id="argus-main" tabIndex={-1} className="mx-auto grid min-h-dvh w-full max-w-5xl content-center items-start gap-3 p-3 lg:grid-cols-2">
-          <div className="grid min-w-0 content-start gap-3 rounded-2xl border border-black/10 bg-black/5 p-4 dark:border-white/10 dark:bg-white/5">
-            <div className="flex items-center justify-between gap-4">
+        <main id="argus-main" tabIndex={-1} className="mx-auto grid min-h-dvh w-full max-w-xl content-center gap-6 overflow-x-clip px-6 py-8">
+          <div className="grid min-w-0 content-start gap-3 border-b border-black/10 pb-6 dark:border-white/10">
+            <div className="grid justify-items-start gap-3">
               <Brand />
               <ThemeButton />
             </div>
             <div>
-              <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400"><span /> Gateway operations</p>
-              <p className="text-2xl font-semibold">Your agent workspace.</p>
               <p className="max-w-prose text-sm text-neutral-600 dark:text-neutral-400">Connect devices, manage agents and credentials, and follow gateway activity in one place.</p>
             </div>
           </div>
 
-          <section className="min-w-0 w-full max-w-md rounded-2xl border border-black/10 bg-white p-4 dark:border-white/10 dark:bg-white/5" aria-labelledby="mx-auto grid min-h-dvh w-full max-w-5xl content-center items-start gap-3 p-3 lg:grid-cols-2-title">
+          <section className="grid min-w-0 gap-3" aria-labelledby="sign-in-title">
             <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">Workspace access</p>
-            <h1 id="mx-auto grid min-h-dvh w-full max-w-5xl content-center items-start gap-3 p-3 lg:grid-cols-2-title" className="mt-2 text-3xl font-semibold tracking-tight">
+            <h1 id="sign-in-title" className="mt-2 text-3xl font-semibold tracking-tight">
               {mode === "register" ? "Create your account" : "Sign in to Argus"}
             </h1>
 
             {allowRegistration ? (
-              <GlassTabs
-                aria-label="Account access"
-                className="mt-5"
-                size="lg"
+              <Select
+                label="Account access"
                 value={mode}
                 options={[
                   { value: "login", label: "Sign in" },
                   { value: "register", label: "Create account" },
                 ]}
                 onValueChange={(next) => {
-                  setMode(next);
+                  setMode(next === "register" ? "register" : "login");
                   setPassword("");
                   setError(null);
                 }}
@@ -290,7 +286,7 @@ export function AdminGate({ children }: AdminGateProps) {
                     clearable={false} placeholder="Invite code" autoComplete="off" spellCheck={false} />
                 </div>
               ) : null}
-              {error ? <p role="alert" className="rounded-xl border border-red-600/40 dark:border-red-400/40 bg-red-600/10 p-3 text-sm text-red-700 dark:text-red-300">{error}</p> : null}
+              {error ? <InlineError message={error} /> : null}
               <Button type="submit" size="lg" className="w-full" disabled={submitting || (mode === "register" && !allowRegistration)}
                 iconPosition="start" icon={mode === "register" ? <AtSign aria-hidden="true" /> : <LockKeyhole aria-hidden="true" />}>
                 {submitting ? "Working…" : mode === "register" ? "Create account" : "Sign in"}

@@ -6,7 +6,7 @@ import { toast } from "@/components/argus-ui/notifications";
 
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { useAuth } from "@/components/admin-gate";
-import { Badge, EmptyState, InlineError, PanelCard, Skeleton, StatCard } from "@/components/console-primitives";
+import { Badge, EmptyState, InlineError, ContentSection, RecordField, Skeleton, Stat } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button } from "@/components/argus-ui/controls";
 import { type AdminSessionRow, type AdminUserSummary, deleteAdminSession, fetchAdminSessions, fetchAdminUsers } from "@/lib/admin";
@@ -174,15 +174,15 @@ export default function SessionFleetPage() {
       <div className="grid gap-4">
         {error ? <InlineError message={error} /> : null}
 
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-          <StatCard label="Sessions" value={formatInt(sessions.length)} tone="primary" />
-          <StatCard label="Running" value={formatInt(runningCount)} />
-          <StatCard label="Containers" value={formatInt(containerCount)} />
-          <StatCard label="Owners" value={formatInt(ownerCount)} />
+        <div className="grid gap-3">
+          <Stat label="Sessions" value={formatInt(sessions.length)} tone="primary" />
+          <Stat label="Running" value={formatInt(runningCount)} />
+          <Stat label="Containers" value={formatInt(containerCount)} />
+          <Stat label="Owners" value={formatInt(ownerCount)} />
         </div>
 
-        <PanelCard title="All sessions" contentClassName="space-y-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
+        <ContentSection title="All sessions" contentClassName="space-y-3">
+          <div className="grid justify-items-start gap-2 text-xs text-neutral-600 dark:text-neutral-400">
             <Badge tone="default">{formatInt(sessions.length)} total</Badge>
             <Badge tone="default">{formatInt(runningCount)} running</Badge>
           </div>
@@ -192,7 +192,7 @@ export default function SessionFleetPage() {
               {Array.from({ length: 6 }).map((_, index) => (
                 <div
                   key={index}
-                  className="grid gap-3 border-t border-black/10 dark:border-white/10 px-4 py-3 first:border-t-0 md:grid-cols-[1.5fr_0.7fr_1fr_1fr_0.8fr_0.7fr]"
+                  className="grid gap-3 border-t border-black/10 py-3 first:border-t-0 dark:border-white/10"
                 >
                   {Array.from({ length: 6 }).map((__, cellIndex) => (
                     <Skeleton key={cellIndex} className="h-4 w-full" />
@@ -201,68 +201,58 @@ export default function SessionFleetPage() {
               ))}
             </div>
           ) : sessions.length ? (
-            <div className="argus-data-table">
-              <table className="w-full border-collapse text-sm">
-                <thead className="bg-black/5 dark:bg-white/5 text-left text-[10px] uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">
-                  <tr>
-                    <th className="px-4 py-3">Session</th>
-                    <th className="px-4 py-3">Owner</th>
-                    <th className="px-4 py-3">Agent</th>
-                    <th className="px-4 py-3">Container</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sessions.map((session) => {
-                    const sessionId = String(session.sessionId || "").trim();
-                    const label = sessionDisplayName(session);
-                    const deleting = deletingId === sessionId;
-                    return (
-                      <tr key={sessionId || `${label}:${session.containerId || ""}`} className="border-t border-black/10 dark:border-white/10">
-                        <td className="px-4 py-3">
-                          <div className="min-w-0">
-                            <div className="truncate font-medium text-neutral-900 dark:text-white">{label}</div>
-                            {sessionId && label !== sessionId ? (
-                              <div className="mt-1 truncate font-mono text-[12.5px] text-neutral-600 dark:text-neutral-400">
-                                {sessionId}
-                              </div>
-                            ) : null}
-                            {session.provider ? (
-                              <div className="mt-2">
-                                <Badge tone="default">{session.provider}</Badge>
-                              </div>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 break-all text-[12.5px]">{ownerDisplayValue(session, usersById)}</td>
-                        <td className="px-4 py-3 font-mono text-[12.5px]">{sessionValue(session.agentId)}</td>
-                        <td className="px-4 py-3 font-mono text-[12.5px]">{sessionValue(session.containerId)}</td>
-                        <td className="px-4 py-3">
-                          <Badge tone={sessionStatusTone(session.status)}>{normalizedSessionStatus(session.status)}</Badge>
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="destructive"
-                            disabled={!sessionId || deleting}
-                            onClick={() => void handleDelete(session)}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                            {deleting ? "Deleting" : "Delete"}
-                          </Button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+            <div className="min-w-0">
+              <ul className="grid min-w-0 text-sm">
+              {sessions.map((session) => {
+                const sessionId = String(session.sessionId || "").trim();
+                const label = sessionDisplayName(session);
+                const deleting = deletingId === sessionId;
+                return (
+                  <li key={sessionId || `${label}:${session.containerId || ""}`} className="border-t border-black/10 dark:border-white/10">
+                    <dl className="grid min-w-0 gap-3 py-4">
+                      <RecordField label="Session">
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-neutral-900 dark:text-white">{label}</div>
+                          {sessionId && label !== sessionId ? (
+                            <div className="mt-1 truncate font-mono text-[12.5px] text-neutral-600 dark:text-neutral-400">
+                              {sessionId}
+                            </div>
+                          ) : null}
+                          {session.provider ? (
+                            <div className="mt-2">
+                              <Badge tone="default">{session.provider}</Badge>
+                            </div>
+                          ) : null}
+                        </div>
+                      </RecordField>
+                      <RecordField label="Owner" className="break-all text-[12.5px]">{ownerDisplayValue(session, usersById)}</RecordField>
+                      <RecordField label="Agent" className="font-mono text-[12.5px]">{sessionValue(session.agentId)}</RecordField>
+                      <RecordField label="Container" className="font-mono text-[12.5px]">{sessionValue(session.containerId)}</RecordField>
+                      <RecordField label="Status">
+                        <Badge tone={sessionStatusTone(session.status)}>{normalizedSessionStatus(session.status)}</Badge>
+                      </RecordField>
+                      <RecordField label="Action">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="destructive"
+                          disabled={!sessionId || deleting}
+                          onClick={() => void handleDelete(session)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                          {deleting ? "Deleting" : "Delete"}
+                        </Button>
+                      </RecordField>
+                    </dl>
+                  </li>
+                );
+              })}
+              </ul>
             </div>
           ) : (
             <EmptyState title="No sessions" />
           )}
-        </PanelCard>
+        </ContentSection>
       </div>
     </ConsoleShell>
   );

@@ -6,7 +6,7 @@ import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
 import { useConfirmDialog } from "@/components/confirm-dialog";
-import { EmptyState, Fact, InlineError, PanelCard, Skeleton, StatCard } from "@/components/console-primitives";
+import { EmptyState, Fact, InlineError, ContentSection, Skeleton, Stat } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input } from "@/components/argus-ui/controls";
 import {
@@ -206,7 +206,7 @@ function AdminSettingsPage() {
     <ConsoleShell
       title="Settings"
       actions={
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid justify-items-start gap-2">
           <Input
             value={wsUrl}
             onValueChange={setWsUrl}
@@ -226,9 +226,9 @@ function AdminSettingsPage() {
 
       <div className="grid gap-4">
         {showSkeleton ? (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-3">
             {Array.from({ length: 4 }).map((_, index) => (
-              <div key={index} className="min-w-0 rounded-2xl border border-black/10 bg-black/5 dark:border-white/10 dark:bg-white/5 rounded-[20px] p-4">
+              <div key={index} className="min-w-0 border-b border-black/10 py-3 dark:border-white/10">
                 <Skeleton className="h-3 w-24 rounded-full" />
                 <Skeleton className="mt-3 h-8 w-28" />
                 <Skeleton className="mt-3 h-3 w-full max-w-[14rem]" />
@@ -236,21 +236,21 @@ function AdminSettingsPage() {
             ))}
           </div>
         ) : (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            <StatCard
+          <div className="grid gap-3">
+            <Stat
               label="Gateway health"
               value={health?.ok ? "Healthy" : "Unknown"}
               tone={health?.ok ? "primary" : "default"}
             />
-            <StatCard label="Gateway version" value={overview?.version || "unknown"} />
-            <StatCard label="Tracked users" value={formatInt(overview?.totals.userCount)} />
-            <StatCard label="Live sessions" value={formatInt(overview?.totals.sessionCount)} />
+            <Stat label="Gateway version" value={overview?.version || "unknown"} />
+            <Stat label="Tracked users" value={formatInt(overview?.totals.userCount)} />
+            <Stat label="Live sessions" value={formatInt(overview?.totals.sessionCount)} />
           </div>
         )}
 
-        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
+        <div className="grid gap-6">
           <section className="space-y-4">
-            <PanelCard
+            <ContentSection
               title="Gateway LLM API"
               action={
                 <Button
@@ -268,7 +268,7 @@ function AdminSettingsPage() {
               }
             >
               {showSkeleton ? (
-                <div className="grid gap-3 lg:grid-cols-4">
+                <div className="grid gap-3">
                   {Array.from({ length: 4 }).map((_, index) => (
                     <div
                       key={index}
@@ -281,7 +281,7 @@ function AdminSettingsPage() {
                 </div>
               ) : (
                 <div className="grid gap-4">
-                  <div className="grid gap-3 lg:grid-cols-4">
+                  <div className="grid gap-3">
                     <Fact
                       label="Default access"
                       value={
@@ -311,7 +311,7 @@ function AdminSettingsPage() {
                       void saveGatewayApi();
                     }}
                   >
-                    <div className="grid gap-3 lg:grid-cols-[minmax(0,1.2fr)_minmax(13rem,0.8fr)]">
+                    <div className="grid gap-3">
                       <div className="grid gap-1.5">
                         <label htmlFor="gateway-openai-base-url" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
                           Base URL
@@ -341,7 +341,7 @@ function AdminSettingsPage() {
                         />
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="grid justify-items-start gap-2">
                       <Button type="submit" disabled={gatewayApiBusy || !gatewayBaseUrlDraft.trim()}>
                         <Save className="h-4 w-4" />
                         {gatewayApiBusy ? "Saving…" : "Save API"}
@@ -366,25 +366,24 @@ function AdminSettingsPage() {
                       </Button>
                     </div>
                   </form>
-                  <div className="grid gap-3 lg:grid-cols-2">
+                  <div className="grid gap-3">
                     <Fact label="Responses URL" value={gatewayAccess?.gatewayOpenaiResponsesUrl || "—"} mono />
                     <Fact label="Models URL" value={gatewayAccess?.gatewayOpenaiModelsUrl || "—"} mono />
                   </div>
                 </div>
               )}
-            </PanelCard>
+            </ContentSection>
 
-            <PanelCard
+            <ContentSection
               title="Telegram Bot"
               action={
-                <div className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-black/10 dark:border-white/10 bg-white/28 dark:bg-neutral-900/28 px-3 text-xs font-medium text-neutral-600 dark:text-neutral-400">
-                  <Bot className="h-4 w-4" />
-                  {telegramBotToken?.source || "unknown"}
-                </div>
+                <p className="text-xs text-neutral-600 dark:text-neutral-400">
+                  Token source · {telegramBotToken?.source || "unknown"}
+                </p>
               }
             >
               {showSkeleton ? (
-                <div className="grid gap-3 lg:grid-cols-3">
+                <div className="grid gap-3">
                   {Array.from({ length: 3 }).map((_, index) => (
                     <div
                       key={index}
@@ -397,7 +396,7 @@ function AdminSettingsPage() {
                 </div>
               ) : (
                 <div className="grid gap-4">
-                  <div className="grid gap-3 lg:grid-cols-3">
+                  <div className="grid gap-3">
                     <Fact label="Status" value={telegramBotToken?.configured ? "configured" : "missing"} />
                     <Fact label="Active token" value={telegramBotToken?.tokenMasked || "—"} mono />
                     <Fact
@@ -408,7 +407,7 @@ function AdminSettingsPage() {
                   </div>
                   {telegramBotToken?.error ? <InlineError message={telegramBotToken.error} /> : null}
                   <form
-                    className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_auto_auto]"
+                    className="grid gap-2"
                     onSubmit={(event) => {
                       event.preventDefault();
                       void saveTelegramToken();
@@ -438,11 +437,11 @@ function AdminSettingsPage() {
                   </form>
                 </div>
               )}
-            </PanelCard>
+            </ContentSection>
 
-            <PanelCard title="Connection" >
+            <ContentSection title="Connection" >
               {showSkeleton ? (
-                <div className="grid gap-3 lg:grid-cols-2">
+                <div className="grid gap-3">
                   {Array.from({ length: 6 }).map((_, index) => (
                     <div
                       key={index}
@@ -454,7 +453,7 @@ function AdminSettingsPage() {
                   ))}
                 </div>
               ) : (
-                <div className="grid gap-3 lg:grid-cols-2">
+                <div className="grid gap-3">
                   <Fact label="WebSocket" value={wsUrl || "—"} mono />
                   <Fact label="Version" value={overview?.version || "unknown"} />
                   <Fact label="Health" value={health?.ok ? "ok" : "unknown"} />
@@ -463,11 +462,11 @@ function AdminSettingsPage() {
                   <Fact label="Origin" value="same host" />
                 </div>
               )}
-            </PanelCard>
+            </ContentSection>
           </section>
 
           <section className="space-y-4">
-            <PanelCard title="Checks">
+            <ContentSection title="Checks">
               <div className="space-y-3">
                 <ContractRow label="Gateway health" ok={Boolean(health?.ok)} detail="GET /healthz" />
                 <ContractRow label="Admin overview" ok={Boolean(overview?.ok)} detail="GET /admin/overview" />
@@ -482,9 +481,9 @@ function AdminSettingsPage() {
                   detail="GET /admin/usage"
                 />
               </div>
-            </PanelCard>
+            </ContentSection>
 
-            <PanelCard title="Deploy">
+            <ContentSection title="Deploy">
               {showSkeleton ? (
                 <div className="grid gap-3">
                   {Array.from({ length: 4 }).map((_, index) => (
@@ -507,7 +506,7 @@ function AdminSettingsPage() {
               ) : (
                 <EmptyState title="No overview" />
               )}
-            </PanelCard>
+            </ContentSection>
           </section>
         </div>
       </div>
@@ -517,20 +516,11 @@ function AdminSettingsPage() {
 
 function ContractRow({ label, ok, detail }: { label: string; ok: boolean; detail: string }) {
   return (
-    <div className="flex items-center justify-between gap-3 border-l border-black/10 dark:border-white/10 py-2.5 pl-3 pr-1">
-      <div className="flex min-w-0 items-center gap-3">
-        <div
-          className={cn(
-            "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border",
-            ok
-              ? "border-emerald-500/28 bg-emerald-500/10 text-emerald-400"
-              : "border-black/10 dark:border-white/10 bg-white/40 dark:bg-neutral-900/40 text-neutral-600 dark:text-neutral-400"
-          )}
-        >
-          {ok ? <CheckCircle2 className="h-4 w-4" /> : <XCircle className="h-4 w-4" />}
-        </div>
-        <div className="font-medium text-neutral-900 dark:text-white">{label}</div>
-      </div>
+    <div className="grid gap-2 border-b border-black/10 py-3 dark:border-white/10">
+      <p className="font-medium">{label}</p>
+      <p className={cn("text-xs", ok ? "text-emerald-700 dark:text-emerald-400" : "text-neutral-600 dark:text-neutral-400")}>
+        {ok ? "Available" : "Unavailable"}
+      </p>
       <code className="text-xs text-neutral-600 dark:text-neutral-400">{detail}</code>
     </div>
   );

@@ -4,7 +4,7 @@ import React from "react";
 import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
-import { Badge, EmptyState, Fact, InlineError, PanelCard, Skeleton, StatCard } from "@/components/console-primitives";
+import { Badge, EmptyState, Fact, InlineError, ContentSection, RecordField, Skeleton, Stat } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Input, Select } from "@/components/argus-ui/controls";
 import { EntityOption } from "@/components/argus-ui/entity-option";
@@ -147,10 +147,10 @@ function AdminUsagePage() {
   return (
     <ConsoleShell title="Usage">
       <div className="grid gap-4">
-        <PanelCard
+        <ContentSection
           title={selectedUserLabel || "Global"}
           action={
-            <div className="grid gap-2 md:grid-cols-[minmax(0,1.3fr)_110px_110px]">
+            <div className="grid gap-3">
               <Select
                 label="Account"
                 value={selectedUserId}
@@ -176,22 +176,22 @@ function AdminUsagePage() {
           }
 
         >
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-3">
             <Fact label="Selected user" value={selectedUserLabel || "All users"} />
             <Fact label="Window" value={hours.trim() ? `${hours.trim()}h` : "all"} />
             <Fact label="Rows" value={usageUnavailable ? "unavailable" : formatInt(usage?.events.length)} />
             <Fact label="Last" value={usageUnavailable ? "unavailable" : formatWhen(filteredSummary?.lastAtMs)} />
           </div>
-        </PanelCard>
+        </ContentSection>
 
         {usageUnavailable ? (
-          <PanelCard title="Usage unavailable">
+          <ContentSection title="Usage unavailable">
             <InlineError message={usageError || "Usage ledger is unavailable."} />
-          </PanelCard>
+          </ContentSection>
         ) : showUsageSkeleton ? (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-3">
             {Array.from({ length: 4 }).map((_, index) => (
-              <div key={index} className="min-w-0 rounded-2xl border border-black/10 bg-black/5 dark:border-white/10 dark:bg-white/5 rounded-[20px] p-4">
+              <div key={index} className="min-w-0 border-b border-black/10 py-3 dark:border-white/10">
                 <Skeleton className="h-3 w-24 rounded-full" />
                 <Skeleton className="mt-3 h-8 w-28" />
                 <Skeleton className="mt-3 h-3 w-full max-w-[14rem]" />
@@ -199,22 +199,22 @@ function AdminUsagePage() {
             ))}
           </div>
         ) : (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            <StatCard label="Filtered tokens" value={formatCompact(filteredSummary?.totalTokens)} tone="primary" />
-            <StatCard label="Filtered requests" value={formatInt(filteredSummary?.requestCount)} />
-            <StatCard
+          <div className="grid gap-3">
+            <Stat label="Filtered tokens" value={formatCompact(filteredSummary?.totalTokens)} tone="primary" />
+            <Stat label="Filtered requests" value={formatInt(filteredSummary?.requestCount)} />
+            <Stat
               label="Input / output"
               value={`${formatCompact(filteredSummary?.inputTokens)} / ${formatCompact(filteredSummary?.outputTokens)}`}
             />
-            <StatCard label="Est. cost" value={formatUsd(filteredSummary?.estimatedCostUsd)} />
+            <Stat label="Est. cost" value={formatUsd(filteredSummary?.estimatedCostUsd)} />
           </div>
         )}
 
         {!usageUnavailable ? (
           <div key={selectedUserId || "global"}>
-          <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
+          <div className="grid gap-6">
             <section className="space-y-4">
-              <PanelCard title="Top users">
+              <ContentSection title="Top users">
                 {showUsersSkeleton ? (
                   <div className="space-y-3">
                     {Array.from({ length: 6 }).map((_, index) => (
@@ -228,7 +228,7 @@ function AdminUsagePage() {
                 ) : usersUnavailable ? (
                   <InlineError message={usersError || "Gateway user roster is unavailable."} />
                 ) : users.length ? (
-                  <ul className="grid gap-2 sm:grid-cols-2 xl:grid-cols-1">
+                  <ul className="grid gap-2">
                     {users.slice(0, 8).map((currentUser) => (
                       <EntityOption key={currentUser.userId} title={usageUserLabel(currentUser)}
                         detail={currentUser.currentChannel?.name || currentUser.currentChannelId || "gateway"}
@@ -252,12 +252,12 @@ function AdminUsagePage() {
                 ) : (
                   <EmptyState title="No users" />
                 )}
-              </PanelCard>
+              </ContentSection>
             </section>
 
             <section className="space-y-4">
-              <PanelCard title="Recent calls" contentClassName="space-y-3">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
+              <ContentSection title="Recent calls" contentClassName="space-y-3">
+                <div className="grid justify-items-start gap-2 text-xs text-neutral-600 dark:text-neutral-400">
                   <Badge tone="default">{selectedUserLabel || "all users"}</Badge>
                   <Badge tone="default">{hours.trim() ? `${hours.trim()}h` : "all time"}</Badge>
                   <Badge tone="default">{formatInt(usage?.events.length)} rows</Badge>
@@ -267,7 +267,7 @@ function AdminUsagePage() {
                 {showUsageSkeleton ? (
                   <div className="space-y-3">
                     {Array.from({ length: 7 }).map((_, index) => (
-                      <div key={index} className="grid gap-3 border-t border-black/10 dark:border-white/10 px-4 py-3 first:border-t-0 md:grid-cols-[1.15fr_0.7fr_0.95fr_0.95fr_0.95fr_0.7fr_0.7fr]">
+                      <div key={index} className="grid gap-3 border-t border-black/10 py-3 first:border-t-0 dark:border-white/10">
                         {Array.from({ length: 7 }).map((__, cellIndex) => (
                           <Skeleton key={cellIndex} className="h-4 w-full" />
                         ))}
@@ -275,59 +275,48 @@ function AdminUsagePage() {
                     ))}
                   </div>
                 ) : (
-                  <div className="argus-data-table">
-                    <table className="w-full border-collapse text-sm">
-                      <thead className="bg-black/5 dark:bg-white/5 text-left text-[10px] uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">
-                        <tr>
-                          <th className="px-4 py-3">When</th>
-                          <th className="px-4 py-3">User</th>
-                          <th className="px-4 py-3">Agent</th>
-                          <th className="px-4 py-3">Channel</th>
-                          <th className="px-4 py-3">Model</th>
-                          <th className="px-4 py-3 text-right">Tokens</th>
-                          <th className="px-4 py-3">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {usage?.events.map((event) => (
-                          <tr
-                            key={[
-                              event.createdAtMs,
-                              event.responseId || "",
-                              event.sessionId || "",
-                              event.agentId || "",
-                              event.channelId || "",
-                            ].join(":")}
-                            className="border-t border-black/10 dark:border-white/10"
-                          >
-                            <td className="px-4 py-3 text-neutral-600 dark:text-neutral-400">{formatWhen(event.createdAtMs)}</td>
-                            <td className="px-4 py-3">{labelForUserId(event.ownerUserId)}</td>
-                            <td className="px-4 py-3 font-mono text-[12.5px]">{event.agentId || "—"}</td>
-                            <td className="px-4 py-3">{event.channelName || event.channelId || "—"}</td>
-                            <td className="px-4 py-3 font-mono text-[12.5px]">{event.model || event.requestedModel || "—"}</td>
-                            <td className="px-4 py-3 text-right font-medium">{formatInt(event.totalTokens)}</td>
-                            <td className="px-4 py-3">
-                              <span
-                                className={cn(
-                                  "inline-flex items-center rounded-md border px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]",
-                                  event.error
-                                    ? "border-red-600/36 dark:border-red-400/36 bg-red-600/10 text-red-700 dark:text-red-300"
-                                    : "border-emerald-500/28 bg-emerald-500/10 text-emerald-400"
-                                )}
-                              >
-                                {event.error ? event.error : event.status || "ok"}
-                              </span>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div className="min-w-0">
+                    <ul className="grid min-w-0 text-sm">
+                    {usage?.events.map((event) => (
+                      <li
+                        key={[
+                          event.createdAtMs,
+                          event.responseId || "",
+                          event.sessionId || "",
+                          event.agentId || "",
+                          event.channelId || "",
+                        ].join(":")}
+                        className="border-t border-black/10 dark:border-white/10"
+                      >
+                        <dl className="grid min-w-0 gap-3 py-4">
+                          <RecordField label="When" className="text-neutral-600 dark:text-neutral-400">{formatWhen(event.createdAtMs)}</RecordField>
+                          <RecordField label="User">{labelForUserId(event.ownerUserId)}</RecordField>
+                          <RecordField label="Agent" className="font-mono text-[12.5px]">{event.agentId || "—"}</RecordField>
+                          <RecordField label="Channel">{event.channelName || event.channelId || "—"}</RecordField>
+                          <RecordField label="Model" className="font-mono text-[12.5px]">{event.model || event.requestedModel || "—"}</RecordField>
+                          <RecordField label="Tokens" className="font-medium">{formatInt(event.totalTokens)}</RecordField>
+                          <RecordField label="Status">
+                            <span
+                              className={cn(
+                                "inline-flex items-center rounded-md border px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]",
+                                event.error
+                                  ? "border-red-600/36 dark:border-red-400/36 bg-red-600/10 text-red-700 dark:text-red-300"
+                                  : "border-emerald-500/28 bg-emerald-500/10 text-emerald-400"
+                              )}
+                            >
+                              {event.error ? event.error : event.status || "ok"}
+                            </span>
+                          </RecordField>
+                        </dl>
+                      </li>
+                    ))}
+                    </ul>
                     {!usage?.events.length ? (
                       <div className="px-4 py-8 text-center text-sm text-neutral-600 dark:text-neutral-400">No usage</div>
                     ) : null}
                   </div>
                 )}
-              </PanelCard>
+              </ContentSection>
             </section>
           </div>
           </div>

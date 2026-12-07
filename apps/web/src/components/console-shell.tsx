@@ -1,18 +1,13 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 
-import { ConsoleSidebarAccount } from "@/components/console-sidebar-account";
-import { ConsoleNav, MobileConsoleNav } from "@/components/console-nav";
+import { ConsoleNavigation } from "@/components/console-nav";
 import { Brand } from "@/components/argus-ui/brand";
-import { ThemeButton } from "@/components/argus-ui/theme-button";
-import { cn } from "@/lib/utils";
 
 interface ConsoleFrameProps {
   header?: ReactNode;
-  contextRail?: ReactNode;
+  history?: ReactNode;
   children: ReactNode;
-  bodyClassName?: string;
-  pageClassName?: string;
 }
 
 interface ConsoleShellProps {
@@ -35,30 +30,18 @@ const pageCopy: Record<string, [string, string]> = {
   Nodes: ["Administration", "Inspect connected nodes and their current status."],
 };
 
-export function ConsoleFrame({ header, contextRail, children, bodyClassName, pageClassName }: ConsoleFrameProps) {
+export function ConsoleFrame({ header, history, children }: ConsoleFrameProps) {
   return (
-    <div className="grid min-h-dvh lg:h-dvh lg:grid-cols-[232px_minmax(0,1fr)]">
-      <aside className="min-h-0 flex-col overflow-hidden border-r border-black/10 bg-black/5 dark:border-white/10 dark:bg-white/5 hidden lg:flex">
-        <Link href="/dashboard" prefetch={false} className="inline-flex items-center p-4"><Brand /></Link>
-        <ConsoleNav />
-        <ConsoleSidebarAccount />
-      </aside>
-      <div className="min-h-0 min-w-0">
-        <div className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-black/10 bg-white px-3 dark:border-white/10 dark:bg-neutral-900 lg:hidden">
-          <Link href="/dashboard" prefetch={false} className="inline-flex items-center p-4"><Brand /></Link>
-          <div className="flex items-center gap-2">
-            <ThemeButton />
-            <MobileConsoleNav />
-          </div>
-        </div>
-        <div className={cn("grid min-h-0 min-w-0 lg:h-full", contextRail && "xl:grid-cols-[280px_minmax(0,1fr)]")}>
-          {contextRail ? <aside className="min-h-0 min-w-0 overflow-hidden border-b border-black/10 bg-black/5 dark:border-white/10 dark:bg-white/5 xl:border-r xl:border-b-0" aria-label="Workbench history">{contextRail}</aside> : null}
-          <main id="argus-main" tabIndex={-1} className={cn("grid min-h-0 grid-rows-[auto_minmax(0,1fr)] min-w-0", pageClassName)}>
-            {header ? <header className="border-b border-black/10 dark:border-white/10">{header}</header> : null}
-            <div className={cn("min-h-0 min-w-0", bodyClassName ?? "min-h-0 w-full min-w-0 overflow-auto p-3 sm:p-4")}>{children}</div>
-          </main>
-        </div>
-      </div>
+    <div className="mx-auto flex min-h-dvh w-full max-w-5xl flex-col overflow-x-clip px-6">
+      <header className="grid justify-items-start gap-3 border-b border-black/10 py-4 dark:border-white/10">
+        <Link href="/dashboard" prefetch={false} className="inline-flex w-fit items-center"><Brand /></Link>
+        <ConsoleNavigation />
+      </header>
+      <main id="argus-main" tabIndex={-1} className="grid min-w-0 flex-1 content-start gap-6 py-6">
+        {header ? <header className="grid min-w-0 gap-3">{header}</header> : null}
+        {history ? <section className="min-w-0 border-y border-black/10 py-4 dark:border-white/10" aria-label="Workbench history">{history}</section> : null}
+        {children}
+      </main>
     </div>
   );
 }
@@ -68,13 +51,13 @@ export function ConsoleShell({ title, subtitle, actions, children }: ConsoleShel
   return (
     <ConsoleFrame
       header={
-        <div className="flex flex-wrap items-end justify-between gap-3 p-4">
+        <div className="grid min-w-0 gap-3">
           <div className="min-w-0">
             <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">{category}</p>
             <h1 className="text-2xl font-semibold">{title}</h1>
             {subtitle || copy ? <p className="mt-1 max-w-prose text-sm text-neutral-600 dark:text-neutral-400">{subtitle || copy}</p> : null}
           </div>
-          {actions ? <div className="min-w-0 max-w-full">{actions}</div> : null}
+          {actions ? <div className="grid min-w-0 gap-2">{actions}</div> : null}
         </div>
       }
     >

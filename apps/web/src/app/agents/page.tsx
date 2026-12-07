@@ -7,7 +7,7 @@ import { toast } from "@/components/argus-ui/notifications";
 import { EntityOption } from "@/components/argus-ui/entity-option";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { useAuth } from "@/components/admin-gate";
-import { Badge, EmptyState, Fact, InlineError, PanelCard } from "@/components/console-primitives";
+import { Badge, EmptyState, Fact, InlineError, ContentSection } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input } from "@/components/argus-ui/controls";
 import { formatWhen } from "@/lib/format";
@@ -330,19 +330,19 @@ export default function AgentsPage() {
       {error ? <InlineError message={error} /> : null}
 
       <div className="grid gap-4">
-        <PanelCard title={user.email || user.username || `User ${user.userId}`} >
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+        <ContentSection title={user.email || user.username || `User ${user.userId}`} >
+          <div className="grid gap-3">
             <Fact label="Current" value={agentsState?.currentAgent?.shortName || agentsState?.currentAgentId || "—"} />
             <Fact label="Session" value={agentsState?.currentSessionId || "—"} mono />
             <Fact label="Agents" value={String(agents.length)} />
             <Fact label="Sessions" value={String(agentsState?.counts.sessions ?? 0)} />
             <Fact label="Limit" value={String(agentsState?.limits.maxAgents ?? "—")} />
           </div>
-        </PanelCard>
+        </ContentSection>
 
-        <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
+        <div className="grid gap-6">
           <section className="space-y-4">
-            <PanelCard title="Agents">
+            <ContentSection title="Agents">
               {agents.length ? (
                 <ul className="grid gap-2">
                   {agents.map((agent) => {
@@ -367,9 +367,9 @@ export default function AgentsPage() {
               ) : (
                 <EmptyState title="No agents" />
               )}
-            </PanelCard>
+            </ContentSection>
 
-            <PanelCard title="New agent">
+            <ContentSection title="New agent">
               <div className="grid gap-3">
                 <Input value={createName} onValueChange={setCreateName} placeholder="agent name" />
                 <Button type="button" disabled={loading || saving} onClick={() => void createAgent()}>
@@ -377,16 +377,16 @@ export default function AgentsPage() {
                   Create
                 </Button>
               </div>
-            </PanelCard>
+            </ContentSection>
           </section>
 
           <section className="space-y-4">
             <div key={selectedAgent?.agentId ?? "agent-none"} className="space-y-4">
-            <PanelCard
+            <ContentSection
               title={selectedAgent?.shortName || selectedAgent?.agentId || "Agent"}
               action={
                 selectedAgent ? (
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="grid justify-items-start gap-2">
                     {selectedAgent.agentId !== agentsState?.currentAgentId ? (
                       <Button
                         type="button"
@@ -420,7 +420,7 @@ export default function AgentsPage() {
             >
               {selectedAgent ? (
                 <div className="grid gap-4">
-                  <div className="flex flex-wrap gap-2">
+                  <div className="grid justify-items-start gap-2">
                     <Badge tone={agentProvisioningTone(selectedAgent)}>
                       {agentProvisioningLabel(selectedAgent)}
                     </Badge>
@@ -430,7 +430,7 @@ export default function AgentsPage() {
                   </div>
 
                   {agentProvisioningState(selectedAgent) === "pending" ? (
-                    <div className="rounded-[16px] border border-amber-500/28 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+                    <div className="border-l-2 border-amber-500 py-2 pl-3 text-sm text-amber-800 dark:text-amber-300">
                       Provisioning is still running. You can wait for the connection endpoint, or refresh again in a few seconds.
                     </div>
                   ) : null}
@@ -440,7 +440,7 @@ export default function AgentsPage() {
                   ) : null}
 
                   {selectedAgentIsOwner && !selectedAgent.isDefault ? (
-                    <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto]">
+                    <div className="grid gap-2">
                       <Input value={renameName} onValueChange={setRenameName} placeholder="agent name" />
                       <Button
                         type="button"
@@ -455,7 +455,7 @@ export default function AgentsPage() {
                   ) : null}
 
                   {selectedAgentIsOwner ? (
-                    <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto]">
+                    <div className="grid gap-2">
                       <Input value={modelDraft} onValueChange={setModelDraft} placeholder="model" />
                       <Button type="button" variant="secondary" disabled={loading || saving || !modelDraft.trim()} onClick={() => void saveModel()}>
                         Save model
@@ -466,7 +466,7 @@ export default function AgentsPage() {
                   )}
 
                   {agentsState?.availableModels?.length ? (
-                    <div className="flex flex-wrap gap-2">
+                    <div className="grid justify-items-start gap-2">
                       {agentsState.availableModels.map((model) => (
                         <Badge key={model} tone={model === selectedAgent.model ? "primary" : "default"}>
                           {model}
@@ -475,7 +475,7 @@ export default function AgentsPage() {
                     </div>
                   ) : null}
 
-                  <div className="grid gap-3 md:grid-cols-2">
+                  <div className="grid gap-3">
                     <Fact label="ID" value={selectedAgent.agentId} mono />
                     <Fact label="Session" value={selectedAgent.sessionId || "—"} mono />
                     <Fact label="Workspace" value={selectedAgent.workspaceHostPath || "—"} mono />
@@ -487,12 +487,12 @@ export default function AgentsPage() {
               ) : (
                 <EmptyState title="No selection" />
               )}
-            </PanelCard>
+            </ContentSection>
 
-            <PanelCard title="Connection info">
+            <ContentSection title="Connection info">
               {selectedAgent && connection && connection.agentId === selectedAgent.agentId ? (
                 <div className="grid gap-4">
-                  <div className="grid gap-3 md:grid-cols-2">
+                  <div className="grid gap-3">
                     <Fact label="Gateway" value={connection.gatewayBaseUrl || "—"} mono />
                     <Fact label="Provider" value={connection.provider || "—"} />
                     <Fact label="Session" value={connection.sessionId} mono />
@@ -515,7 +515,7 @@ export default function AgentsPage() {
                 </div>
               ) : (
                 <div className="grid gap-3">
-                  <div className="rounded-[16px] border border-black/10 dark:border-white/10 bg-white/24 dark:bg-neutral-900/24 px-4 py-3 text-sm text-neutral-600 dark:text-neutral-400">
+                  <div className="border-l-2 border-black/10 px-3 py-2 text-sm text-neutral-600 dark:border-white/10 dark:text-neutral-400">
                     {selectedAgent
                       ? agentProvisioningState(selectedAgent) === "failed"
                         ? "Provisioning failed. Retry the agent before generating connection details."
@@ -530,7 +530,7 @@ export default function AgentsPage() {
                   </Button>
                 </div>
               )}
-            </PanelCard>
+            </ContentSection>
             </div>
           </section>
         </div>
@@ -541,9 +541,9 @@ export default function AgentsPage() {
 
 function ConnectionRow({ label, value, onCopy }: { label: string; value: string; onCopy: () => void }) {
   return (
-    <div className="grid gap-2 md:grid-cols-[9rem_minmax(0,1fr)_auto] md:items-center">
+    <div className="grid gap-2 border-b border-black/10 py-3 dark:border-white/10">
       <div className="text-xs font-medium uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">{label}</div>
-      <code className="rounded-[14px] border border-black/10 dark:border-white/10 bg-white/26 dark:bg-neutral-900/26 px-3 py-2 text-xs text-neutral-900 dark:text-white">{value}</code>
+      <code className="break-all font-mono text-xs text-neutral-900 dark:text-white">{value}</code>
       <Button type="button" size="sm" variant="secondary" onClick={onCopy}>
         <Copy className="h-4 w-4" />
         Copy

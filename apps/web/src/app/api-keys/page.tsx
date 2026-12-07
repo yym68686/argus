@@ -8,7 +8,7 @@ import { FormDialog } from "@/components/argus-ui/form-dialog";
 import { EntityOption } from "@/components/argus-ui/entity-option";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { useAuth } from "@/components/admin-gate";
-import { Badge, EmptyState, Fact, InlineError, PanelCard } from "@/components/console-primitives";
+import { Badge, EmptyState, Fact, InlineError, ContentSection } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input } from "@/components/argus-ui/controls";
 import type { AdminChannelEntry } from "@/lib/admin";
@@ -372,18 +372,18 @@ export default function ApiKeysPage() {
       {error ? <InlineError message={error} /> : null}
 
       <div className="grid gap-4">
-        <PanelCard title={user.email || user.username || `User ${user.userId}`} >
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+        <ContentSection title={user.email || user.username || `User ${user.userId}`} >
+          <div className="grid gap-3">
             <Fact label="Default Provider" value={channelsState?.currentChannel?.name || "—"} />
             <Fact label="Providers" value={String(channels.length)} />
             <Fact label="Ready" value={`${readyCount}/${channels.length || 0}`} />
             <Fact label="Provider Keys" value={String(keyedCount)} />
             <Fact label="Argus API keys" value={String(developerKeysState?.counts.apiKeys ?? developerKeys.length)} />
           </div>
-        </PanelCard>
+        </ContentSection>
 
         {revealedKey ? (
-          <PanelCard
+          <ContentSection
             title="New Argus API key"
             action={
               <Button type="button" size="sm" variant="secondary" onClick={() => copyText(revealedKey.token, "Argus API key")}>
@@ -393,18 +393,18 @@ export default function ApiKeysPage() {
             }
           >
             <div className="grid gap-3">
-              <div className="rounded-[16px] border border-blue-600/28 dark:border-blue-400/28 bg-blue-600/10 px-4 py-3 text-sm text-neutral-900 dark:text-white">
+              <div className="border-l-2 border-blue-600 px-3 py-2 text-sm text-neutral-900 dark:border-blue-400 dark:text-white">
                 This token is shown once. Save it in your application config now.
               </div>
               <Fact label={revealedKey.name || "Argus API key"} value={revealedKey.token} mono />
             </div>
-          </PanelCard>
+          </ContentSection>
         ) : null}
 
-        <PanelCard
+        <ContentSection
           title="Argus API keys"
           action={
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="grid gap-2">
               <label htmlFor="developer-key-name" className="sr-only">
                 Argus API key name
               </label>
@@ -416,7 +416,7 @@ export default function ApiKeysPage() {
                 placeholder="default…"
                 autoComplete="off"
                 spellCheck={false}
-                className="w-[13rem]"
+                className="w-full"
               />
               <Button type="button" disabled={loading || saving} onClick={() => void createDeveloperKey()}>
                 <Plus className="h-4 w-4" />
@@ -428,18 +428,18 @@ export default function ApiKeysPage() {
           {developerKeys.length ? (
             <div className="space-y-2">
               {developerKeys.map((key) => (
-                <div key={key.keyId} className="flex flex-col gap-3 border-l border-black/10 dark:border-white/10 px-3 py-2.5 md:flex-row md:items-center md:justify-between">
+                <div key={key.keyId} className="grid gap-3 border-b border-black/10 py-3 dark:border-white/10">
                   <div className="min-w-0">
                     <div className="truncate font-medium text-neutral-900 dark:text-white">{key.name}</div>
                     <div className="mt-1 truncate text-xs text-neutral-600 dark:text-neutral-400">{key.keyId}</div>
-                    <div className="mt-2 flex flex-wrap gap-2">
+                    <div className="mt-2 grid justify-items-start gap-2">
                       <Badge tone={key.active ? "success" : "default"}>{key.active ? "active" : "revoked"}</Badge>
                       {key.tokenPreview ? <Badge tone="default">{key.tokenPreview}</Badge> : null}
                       {key.lastUsedAtMs ? <Badge tone="default">used {formatWhen(key.lastUsedAtMs)}</Badge> : null}
                       {key.expiresAtMs ? <Badge tone="warning">expires {formatWhen(key.expiresAtMs)}</Badge> : null}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="grid gap-2">
                     {!key.active ? null : (
                       <Button type="button" size="sm" variant="destructive" disabled={loading || saving} onClick={(event) => void revokeDeveloperKey(key.keyId, event.currentTarget)}>
                         <Trash2 className="h-4 w-4" />
@@ -453,12 +453,10 @@ export default function ApiKeysPage() {
           ) : (
             <EmptyState title="No Argus API keys" />
           )}
-        </PanelCard>
+        </ContentSection>
 
-        <PanelCard
+        <ContentSection
           title="LLM providers"
-          className="overflow-hidden"
-          contentClassName="-mx-4 -mb-4 -mt-4 min-w-0 md:-mx-5 md:-mb-5"
           action={
             <Button
               type="button"
@@ -518,7 +516,7 @@ export default function ApiKeysPage() {
                   autoComplete="off"
                   spellCheck={false}
                 />
-                <div className="flex flex-wrap items-center justify-end gap-2">
+                <div className="grid justify-items-start gap-2">
                   <Button type="submit" disabled={loading || saving}>
                     <Plus className="h-4 w-4" />
                     Add Provider
@@ -540,10 +538,10 @@ export default function ApiKeysPage() {
             </form>
           </FormDialog>
 
-          <div className="grid min-h-[32rem] xl:grid-cols-[minmax(16rem,19rem)_minmax(0,1fr)]">
-            <aside className="border-b border-black/10 dark:border-white/10 bg-white/10 dark:bg-neutral-900/10 xl:border-b-0 xl:border-r" aria-label="LLM providers">
+          <div className="grid min-w-0 gap-6">
+            <div className="min-w-0 border-b border-black/10 pb-4 dark:border-white/10">
               {channels.length ? (
-              <ul className="grid max-h-[32rem] gap-2 overflow-y-auto p-3">
+              <ul className="grid gap-2">
                   {channels.map((channel) => {
                     const active = selectedChannel?.channelId === channel.channelId;
                     const status = providerStatus(channel);
@@ -562,15 +560,15 @@ export default function ApiKeysPage() {
                   })}
               </ul>
               ) : <EmptyState title="No providers" />}
-            </aside>
+            </div>
 
-            <section className="min-w-0 p-5 md:p-6">
+            <section className="min-w-0">
               <div key={selectedChannel?.channelId ?? "channel-none"}>
                 {selectedChannel ? (
                   <div className="grid gap-6">
-                    <div className="flex flex-col gap-4 border-b border-black/10 dark:border-white/10 pb-5 lg:flex-row lg:items-start lg:justify-between">
+                    <div className="grid gap-3 border-b border-black/10 pb-4 dark:border-white/10">
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="grid gap-2 justify-items-start">
                           <h2 className="min-w-0 truncate text-[clamp(1.45rem,2vw,2rem)] font-semibold tracking-tight text-neutral-900 dark:text-white">
                             {selectedChannel.name}
                           </h2>
@@ -581,7 +579,7 @@ export default function ApiKeysPage() {
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="grid gap-2">
                         {!selectedChannel.selected ? (
                           <Button
                             type="button"
@@ -611,7 +609,7 @@ export default function ApiKeysPage() {
                       </div>
                     </div>
 
-                    <div className="grid gap-6 2xl:grid-cols-[minmax(0,0.95fr)_minmax(22rem,1.05fr)]">
+                    <div className="grid gap-6">
                       <div className="grid content-start gap-5">
                         <div>
                           <SectionHeading title="Status" />
@@ -632,7 +630,7 @@ export default function ApiKeysPage() {
                             }}
                           >
                             <SectionHeading title="Provider name" />
-                            <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+                            <div className="grid gap-2">
                               <Input
                                 id="selected-channel-name"
                                 name="selected-channel-name"
@@ -656,13 +654,13 @@ export default function ApiKeysPage() {
                       </div>
 
                       <form
-                        className="grid content-start gap-4 border-t border-black/10 dark:border-white/10 pt-5 2xl:border-l 2xl:border-t-0 2xl:pl-6 2xl:pt-0"
+                        className="grid content-start gap-4 border-t border-black/10 pt-5 dark:border-white/10"
                         onSubmit={(event) => {
                           event.preventDefault();
                           void saveKey();
                         }}
                       >
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                        <div className="grid gap-3">
                           <div>
                             <SectionHeading title="Provider API key" />
                             <div className="mt-1 text-sm text-neutral-600 dark:text-neutral-400">
@@ -681,7 +679,7 @@ export default function ApiKeysPage() {
                             <label htmlFor="selected-channel-api-key" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
                               New API key
                             </label>
-                            <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+                            <div className="grid gap-2">
                               <Input
                                 id="selected-channel-api-key"
                                 name="selected-channel-api-key"
@@ -712,7 +710,7 @@ export default function ApiKeysPage() {
               </div>
             </section>
           </div>
-        </PanelCard>
+        </ContentSection>
       </div>
     </ConsoleShell>
   );
@@ -724,7 +722,7 @@ function SectionHeading({ title }: { title: string }) {
 
 function DetailRow({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div className="grid gap-2 py-3 sm:grid-cols-[7rem_minmax(0,1fr)]">
+    <div className="grid gap-2 border-b border-black/10 py-3 dark:border-white/10">
       <dt className="text-xs font-medium text-neutral-600 dark:text-neutral-400">{label}</dt>
       <dd className={cn("min-w-0 break-words text-sm font-medium leading-6 text-neutral-900 dark:text-white", mono ? "font-mono text-[12.5px]" : null)}>
         {value}

@@ -63,7 +63,7 @@ export function useConfirmDialog() {
       {alert ? <GlassDialogIcon><AlertTriangle aria-hidden="true" /></GlassDialogIcon> : null}
       <GlassDialogTitle>{options.title}</GlassDialogTitle>
       {options.body ? <GlassDialogDescription>{options.body}</GlassDialogDescription> : null}
-      <GlassDialogFooter>
+      <GlassDialogFooter stack className="flex-col!">
         <GlassDialogClose ref={cancel}>{options.cancelLabel ?? "Cancel"}</GlassDialogClose>
         <Button variant={alert ? "destructive" : "default"} onClick={() => close(true)}>
           {options.confirmLabel ?? "Confirm"}

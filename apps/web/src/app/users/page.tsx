@@ -5,7 +5,7 @@ import { Bot, KeyRound, Pencil, Plus, RadioTower, RefreshCw, RotateCcw, SlidersH
 import { toast } from "@/components/argus-ui/notifications";
 
 import { useConfirmDialog } from "@/components/confirm-dialog";
-import { Badge, EmptyState, Fact, InlineError, PanelCard, Skeleton } from "@/components/console-primitives";
+import { Badge, EmptyState, Fact, InlineError, ContentSection, RecordField, Skeleton } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input, Select } from "@/components/argus-ui/controls";
 import { FormDialog } from "@/components/argus-ui/form-dialog";
@@ -782,13 +782,11 @@ export default function UsersPage() {
     <ConsoleShell title="Users">
       {confirmDialog}
       <div className="space-y-6">
-        <PanelCard
+        <ContentSection
           eyebrow="Fleet roster"
           title={rosterTitle}
-          className="overflow-hidden"
-          contentClassName="-mx-4 -mb-4 -mt-4 min-w-0 md:-mx-5 md:-mb-5"
           action={
-            <div className="grid gap-2 lg:grid-cols-[auto_minmax(0,1fr)_auto]">
+            <div className="grid gap-2">
               <Button
                 type="button"
                 variant="secondary"
@@ -819,114 +817,97 @@ export default function UsersPage() {
           {showUsersSkeleton ? (
             <UsersRosterSkeleton />
           ) : users.length ? (
-            <div className="argus-data-table">
-              <table className="w-full min-w-[960px] border-collapse text-sm">
-                <thead className="bg-black/5 dark:bg-white/5 text-left text-[10px] uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">
-                  <tr>
-                    <th className="w-[25%] px-5 py-3.5">User</th>
-                    <th className="w-[10%] px-4 py-3.5">Status</th>
-                    <th className="w-[18%] px-4 py-3.5">Current agent</th>
-                    <th className="w-[12%] px-4 py-3.5">Channel</th>
-                    <th className="w-[8%] px-4 py-3.5">Model</th>
-                    <th className="w-[5%] px-4 py-3.5 text-right">Agents</th>
-                    <th className="w-[5%] px-4 py-3.5 text-right">Channels</th>
-                    <th className="hidden 2xl:table-cell w-[5%] px-4 py-3.5 text-right">Sessions</th>
-                    <th className="hidden 2xl:table-cell w-[7%] px-4 py-3.5 text-right">24h tokens</th>
-                    <th className="hidden 2xl:table-cell w-[7rem] px-5 py-3.5 text-right">Last active</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {users.map((user) => {
-                    const active = user.userId === selectedUserId;
-                    const userLabel = userPrimaryLabel(user);
-                    const secondaryLabels = userSecondaryLabels(user);
-                    return (
-                      <tr
-                        key={user.userId}
-                        className={cn(
-                          "border-t border-black/10 dark:border-white/10 align-top",
-                          active ? "bg-blue-600/10 " : null,
-                        )}
-                      >
-                        <td className="px-5 py-3.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Button variant={active ? "secondary" : "ghost"} aria-pressed={active} onClick={() => selectUser(user.userId)}
-                              className="max-w-[22rem] justify-start! px-3!" title={userLabel}>
-                              <span className="truncate">{userLabel}</span>
-                            </Button>
-                            {user.email ? <Badge tone="default">web</Badge> : null}
-                            {user.telegramProfile ? <Badge tone="default">tg</Badge> : null}
+            <div className="min-w-0">
+              <ul className="grid min-w-0 text-sm">
+              {users.map((user) => {
+                const active = user.userId === selectedUserId;
+                const userLabel = userPrimaryLabel(user);
+                const secondaryLabels = userSecondaryLabels(user);
+                return (
+                  <li
+                    key={user.userId}
+                    className="border-t border-black/10 dark:border-white/10"
+                  >
+                    <dl className="grid min-w-0 gap-3 py-4">
+                      <RecordField label="User">
+                        <div className="grid justify-items-start gap-2">
+                          <Button variant={active ? "secondary" : "ghost"} aria-pressed={active} onClick={() => selectUser(user.userId)}
+                            className="max-w-[22rem] justify-start! px-3!" title={userLabel}>
+                            <span className="truncate">{userLabel}</span>
+                          </Button>
+                          {user.email ? <Badge tone="default">web</Badge> : null}
+                          {user.telegramProfile ? <Badge tone="default">tg</Badge> : null}
+                        </div>
+                        {secondaryLabels.map((label) => (
+                          <div key={label} className="mt-1 truncate text-[12.5px] text-neutral-600 dark:text-neutral-400">
+                            {label}
                           </div>
-                          {secondaryLabels.map((label) => (
-                            <div key={label} className="mt-1 truncate text-[12.5px] text-neutral-600 dark:text-neutral-400">
-                              {label}
-                            </div>
-                          ))}
-                        </td>
-                        <td className="px-4 py-3">
-                          <Badge tone={user.initialized ? "success" : "warning"}>
-                            {user.initialized ? "initialized" : "pending"}
-                          </Badge>
-                        </td>
-                        <td className="px-4 py-3 font-mono text-[12.5px]">
-                          <div className="max-w-[17rem] truncate">{user.currentAgentId || user.defaultAgentId || "—"}</div>
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="truncate">{user.currentChannel?.name || user.currentChannelId || "gateway"}</div>
-                          <div className="mt-1 text-[12px] text-neutral-600 dark:text-neutral-400">
-                            {user.readyChannelCount}/{user.channelCount} ready
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 font-mono text-[12.5px]">
-                          <div className="max-w-[8rem] truncate">{user.currentModel || "—"}</div>
-                        </td>
-                        <td className="px-4 py-3 text-right font-medium tabular-nums">{userAgentLimitLabel(user)}</td>
-                        <td className="px-4 py-3 text-right font-medium tabular-nums">{formatInt(user.channelCount)}</td>
-                        <td className="hidden px-4 py-3 text-right font-medium tabular-nums 2xl:table-cell">{formatInt(user.sessionCount)}</td>
-                        <td className="hidden px-4 py-3 text-right font-medium tabular-nums 2xl:table-cell">{formatCompact(user.usage24h.totalTokens)}</td>
-                        <td className="hidden px-5 py-3 text-right 2xl:table-cell">
-                          <div className="whitespace-nowrap" title={formatWhen(user.lastActiveMs)}>
-                            {formatRelative(user.lastActiveMs)}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                        ))}
+                      </RecordField>
+                      <RecordField label="Status">
+                        <Badge tone={user.initialized ? "success" : "warning"}>
+                          {user.initialized ? "initialized" : "pending"}
+                        </Badge>
+                      </RecordField>
+                      <RecordField label="Current agent" className="font-mono text-[12.5px]">
+                        <div className="max-w-[17rem] truncate">{user.currentAgentId || user.defaultAgentId || "—"}</div>
+                      </RecordField>
+                      <RecordField label="Channel">
+                        <div className="truncate">{user.currentChannel?.name || user.currentChannelId || "gateway"}</div>
+                        <div className="mt-1 text-[12px] text-neutral-600 dark:text-neutral-400">
+                          {user.readyChannelCount}/{user.channelCount} ready
+                        </div>
+                      </RecordField>
+                      <RecordField label="Model" className="font-mono text-[12.5px]">
+                        <div className="max-w-[8rem] truncate">{user.currentModel || "—"}</div>
+                      </RecordField>
+                      <RecordField label="Agents" className="font-medium tabular-nums">{userAgentLimitLabel(user)}</RecordField>
+                      <RecordField label="Channels" className="font-medium tabular-nums">{formatInt(user.channelCount)}</RecordField>
+                      <RecordField label="Sessions" className="font-medium tabular-nums">{formatInt(user.sessionCount)}</RecordField>
+                      <RecordField label="24h tokens" className="font-medium tabular-nums">{formatCompact(user.usage24h.totalTokens)}</RecordField>
+                      <RecordField label="Last active">
+                        <div className="whitespace-nowrap" title={formatWhen(user.lastActiveMs)}>
+                          {formatRelative(user.lastActiveMs)}
+                        </div>
+                      </RecordField>
+                    </dl>
+                  </li>
+                );
+              })}
+              </ul>
             </div>
           ) : (
             <div className="px-4 pb-4 md:px-5">
               <EmptyState title="No users" />
             </div>
           )}
-        </PanelCard>
+        </ContentSection>
 
         <section className="space-y-6">
           <div key={selectedUserId ?? "user-none"} className="space-y-6">
             {usersError && !selectedUserId ? (
-              <PanelCard title="User">
+              <ContentSection title="User">
                 <InlineError message={usersError} />
-              </PanelCard>
+              </ContentSection>
             ) : !selectedUserId ? (
-              <PanelCard title="User">
+              <ContentSection title="User">
                 <EmptyState title="No selection" />
-              </PanelCard>
+              </ContentSection>
             ) : showDetailSkeleton ? (
               <UserDetailSkeleton label={selectedUserLabel || "Loading user"} />
             ) : detailError ? (
-              <PanelCard title={selectedUserLabel || `ID ${selectedUserId}`}>
+              <ContentSection title={selectedUserLabel || `ID ${selectedUserId}`}>
                 <InlineError message={detailError} />
-              </PanelCard>
+              </ContentSection>
             ) : detail ? (
               <>
-              <PanelCard
+              <ContentSection
                 eyebrow="Selected user"
                 title={userPrimaryLabel(detail.user)}
                 subtitle={userIdentitySubtitle(detail.user)}
 
                 action={
-                  <div className="flex flex-wrap gap-2">
+                  <div className="grid justify-items-start gap-2">
                     {detail.user.email ? <Badge tone="default">web</Badge> : null}
                     {detail.user.telegramProfile ? <Badge tone="default">tg</Badge> : null}
                     {detail.user.initialized ? (
@@ -939,7 +920,7 @@ export default function UsersPage() {
                   </div>
                 }
               >
-                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+                <div className="grid gap-3">
                   <Fact label="Email" value={detail.user.email || "—"} />
                   <Fact
                     label="Telegram ID"
@@ -976,7 +957,7 @@ export default function UsersPage() {
                       }}
                     >
                       <span className="text-sm font-medium text-neutral-900 dark:text-white">Agent creation limit</span>
-                      <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_auto_auto]">
+                      <div className="grid gap-2">
                         <Input
                           value={agentLimitDraft}
                           onValueChange={setAgentLimitDraft}
@@ -1002,7 +983,7 @@ export default function UsersPage() {
                       </div>
                     </form>
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-black/10 dark:border-white/10 pt-4">
+                    <div className="grid gap-3 border-t border-black/10 pt-4 dark:border-white/10">
                       <div className="max-w-[48rem] text-sm leading-6 text-neutral-600 dark:text-neutral-400">
                         Remove this user and their agents, channel settings, Telegram profile, and console sessions.
                       </div>
@@ -1013,10 +994,10 @@ export default function UsersPage() {
                     </div>
                   </div>
                 </ManageDetails>
-              </PanelCard>
+              </ContentSection>
 
-              <div className="grid gap-4 xl:grid-cols-2">
-                <PanelCard
+              <div className="grid gap-6">
+                <ContentSection
                   eyebrow="Agent fleet"
                   title="Agents"
                   subtitle="Create dedicated agents, switch the active binding, and pin per-agent model defaults."
@@ -1045,7 +1026,7 @@ export default function UsersPage() {
                       >
                         <div className="grid gap-2">
                           <label className="text-sm font-medium text-neutral-900 dark:text-white" htmlFor="new-agent-name">Agent name</label>
-                          <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto]">
+                          <div className="grid gap-2">
                             <Input
                               id="new-agent-name"
                               value={newAgentName}
@@ -1065,17 +1046,17 @@ export default function UsersPage() {
                       const isCurrent = detail.user.currentAgentId === agent.agentId;
                       const state = agentProvisioningState(agent);
                       return (
-                        <article key={agent.agentId} className="rounded-xl border border-black/10 dark:border-white/10 bg-white/18 dark:bg-neutral-900/18 p-4">
-                          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
+                        <article key={agent.agentId} className="border-b border-black/10 py-4 dark:border-white/10">
+                          <div className="grid gap-4">
                             <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-2">
+                              <div className="grid gap-2 justify-items-start">
                                 <div className="min-w-0 truncate font-medium text-neutral-900 dark:text-white">{agent.shortName || agent.agentId}</div>
                                 {isCurrent ? <Badge tone="primary">current</Badge> : agent.isDefault ? <Badge tone="default">main</Badge> : null}
                                 <Badge tone={agentProvisioningTone(agent)}>
                                   {agentProvisioningLabel(agent)}
                                 </Badge>
                               </div>
-                              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-neutral-600 dark:text-neutral-400">
+                              <div className="mt-2 grid gap-1 text-xs leading-5 text-neutral-600 dark:text-neutral-400">
                                 <span>
                                   session <code className="font-mono">{agent.sessionId || "—"}</code>
                                 </span>
@@ -1086,7 +1067,7 @@ export default function UsersPage() {
                               ) : null}
                             </div>
 
-                            <div className="flex flex-wrap gap-2 lg:justify-end">
+                            <div className="grid gap-2">
                               {!isCurrent ? (
                                 <Button
                                   type="button"
@@ -1112,7 +1093,7 @@ export default function UsersPage() {
                               {!agent.isDefault ? (
                                 <label className="grid gap-2">
                                   <span className="text-sm font-medium text-neutral-900 dark:text-white">Display name</span>
-                                  <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto]">
+                                  <div className="grid gap-2">
                                     <Input
                                       value={agentNameDraftById[agent.agentId] ?? agent.shortName ?? agent.agentId}
                                       onChange={(event) =>
@@ -1133,7 +1114,7 @@ export default function UsersPage() {
                                 </label>
                               ) : null}
 
-                              <div className="grid items-end gap-2 md:grid-cols-[minmax(0,1fr)_auto]">
+                              <div className="grid gap-2">
                                   <Select
                                     label="Default model"
                                     value={modelDraftByAgent[agent.agentId] ?? agent.model ?? ""}
@@ -1149,7 +1130,7 @@ export default function UsersPage() {
                                   </Button>
                                 </div>
 
-                              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-black/10 dark:border-white/10 pt-4">
+                              <div className="grid gap-3 border-t border-black/10 pt-4 dark:border-white/10">
                                 <div className="text-xs leading-5 text-neutral-600 dark:text-neutral-400">
                                   <div className="break-all">
                                     agent id <code className="font-mono">{agent.agentId}</code>
@@ -1171,9 +1152,9 @@ export default function UsersPage() {
                       <EmptyState title="No agents" />
                     )}
                   </div>
-                </PanelCard>
+                </ContentSection>
 
-                <PanelCard
+                <ContentSection
                   eyebrow="Upstreams"
                   title="Channels"
                   subtitle="Switch upstreams and set gateway access."
@@ -1200,7 +1181,7 @@ export default function UsersPage() {
                           void createChannel();
                         }}
                       >
-                        <div className="grid gap-4 md:grid-cols-2">
+                        <div className="grid gap-4">
                           <label className="grid gap-2">
                             <span className="text-sm font-medium text-neutral-900 dark:text-white">Channel name</span>
                             <Input
@@ -1228,7 +1209,7 @@ export default function UsersPage() {
                             />
                           </label>
                         </div>
-                        <div className="mt-4 flex justify-end">
+                        <div className="mt-4">
                           <Button
                             type="submit"
                             disabled={pendingActions["create-channel"] || !newChannelName.trim() || !newChannelBaseUrl.trim() || !newChannelApiKey.trim()}
@@ -1241,10 +1222,10 @@ export default function UsersPage() {
                     </FormDialog>
 
                     {detail.channels.channels.length ? detail.channels.channels.map((channel) => (
-                        <article key={channel.channelId} className="rounded-xl border border-black/10 dark:border-white/10 bg-white/18 dark:bg-neutral-900/18 p-4">
-                          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start">
+                        <article key={channel.channelId} className="border-b border-black/10 py-4 dark:border-white/10">
+                          <div className="grid gap-4">
                             <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-2">
+                              <div className="grid gap-2 justify-items-start">
                                 <div className="min-w-0 truncate font-medium text-neutral-900 dark:text-white">{channel.name}</div>
                                 {channel.selected ? <Badge tone="primary">selected</Badge> : null}
                                 {channel.disabledByAdmin ? (
@@ -1259,7 +1240,7 @@ export default function UsersPage() {
                                 {channel.baseUrl || "Gateway-managed channel"}
                                 {channel.apiKeyMasked ? ` · key ${channel.apiKeyMasked}` : ""}
                               </div>
-                              <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-neutral-600 dark:text-neutral-400">
+                              <div className="mt-1 grid gap-1 text-xs leading-5 text-neutral-600 dark:text-neutral-400">
                                 {channel.channelId === "gateway" ? (
                                   <span>gateway access {gatewayAccessBadge(channel).label}</span>
                                 ) : null}
@@ -1270,7 +1251,7 @@ export default function UsersPage() {
                               ) : null}
                             </div>
 
-                            <div className="flex flex-wrap gap-2 lg:justify-end">
+                            <div className="grid gap-2">
                               {!channel.selected && channel.ready ? (
                                 <Button
                                   type="button"
@@ -1290,7 +1271,7 @@ export default function UsersPage() {
                               {channel.canRename ? (
                                 <label className="grid gap-2">
                                   <span className="text-sm font-medium text-neutral-900 dark:text-white">Display name</span>
-                                  <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto]">
+                                  <div className="grid gap-2">
                                     <Input
                                       value={channelNameDraftById[channel.channelId] ?? channel.name}
                                       onChange={(event) =>
@@ -1313,7 +1294,7 @@ export default function UsersPage() {
                               {channel.canSetKey ? (
                                 <label className="grid gap-2">
                                   <span className="text-sm font-medium text-neutral-900 dark:text-white">API key</span>
-                                  <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto]">
+                                  <div className="grid gap-2">
                                     <Input
                                       value={channelKeyDraftById[channel.channelId] ?? ""}
                                       onChange={(event) =>
@@ -1335,7 +1316,7 @@ export default function UsersPage() {
                                 </label>
                               ) : null}
 
-                              <div className="flex flex-wrap items-center gap-2 border-t border-black/10 dark:border-white/10 pt-4">
+                              <div className="grid gap-2 border-t border-black/10 pt-4 dark:border-white/10">
                                 {channel.canAdminToggleAccess
                                   ? gatewayAccessActions(channel).map((action) => (
                                       <Button
@@ -1368,62 +1349,50 @@ export default function UsersPage() {
                       <EmptyState title="No channels" />
                     )}
                   </div>
-                </PanelCard>
+                </ContentSection>
               </div>
 
-              <PanelCard
+              <ContentSection
                 eyebrow="Ledger"
                 title="Usage"
-                className="overflow-hidden"
-                contentClassName="-mx-4 -mb-4 -mt-4 min-w-0 md:-mx-5 md:-mb-5"
               >
-                <div className="argus-data-table">
-                  <table className="w-full border-collapse text-sm">
-                    <thead className="bg-black/5 dark:bg-white/5 text-left text-[10px] uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">
-                      <tr>
-                        <th className="px-4 py-3">When</th>
-                        <th className="px-4 py-3">Agent</th>
-                        <th className="px-4 py-3">Channel</th>
-                        <th className="px-4 py-3">Model</th>
-                        <th className="px-4 py-3 text-right">Tokens</th>
-                        <th className="px-4 py-3">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {detail.recentUsage.map((entry) => (
-                        <tr
-                          key={[
-                            entry.createdAtMs,
-                            entry.responseId || "",
-                            entry.sessionId || "",
-                            entry.agentId || "",
-                            entry.channelId || "",
-                            entry.model || entry.requestedModel || "",
-                          ].join(":")}
-                          className="border-t border-black/10 dark:border-white/10"
-                        >
-                          <td className="px-4 py-3 text-neutral-600 dark:text-neutral-400">{formatWhen(entry.createdAtMs)}</td>
-                          <td className="px-4 py-3 font-mono text-[12.5px]">{entry.agentId || "—"}</td>
-                          <td className="px-4 py-3">{entry.channelName || entry.channelId || "—"}</td>
-                          <td className="px-4 py-3 font-mono text-[12.5px]">{entry.model || entry.requestedModel || "—"}</td>
-                          <td className="px-4 py-3 text-right font-medium">{formatInt(entry.totalTokens)}</td>
-                          <td className="px-4 py-3">
-                            <span className={cn(
-                              "inline-flex items-center rounded-md border px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]",
-                              entry.error ? "border-red-600/36 dark:border-red-400/36 bg-red-600/10 text-red-700 dark:text-red-300" : "border-emerald-500/28 bg-emerald-500/10 text-emerald-400"
-                            )}>
-                              {entry.error ? "error" : entry.status || "ok"}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                <div className="min-w-0">
+                  <ul className="grid min-w-0 text-sm">
+                  {detail.recentUsage.map((entry) => (
+                    <li
+                      key={[
+                        entry.createdAtMs,
+                        entry.responseId || "",
+                        entry.sessionId || "",
+                        entry.agentId || "",
+                        entry.channelId || "",
+                        entry.model || entry.requestedModel || "",
+                      ].join(":")}
+                      className="border-t border-black/10 dark:border-white/10"
+                    >
+                      <dl className="grid min-w-0 gap-3 py-4">
+                        <RecordField label="When" className="text-neutral-600 dark:text-neutral-400">{formatWhen(entry.createdAtMs)}</RecordField>
+                        <RecordField label="Agent" className="font-mono text-[12.5px]">{entry.agentId || "—"}</RecordField>
+                        <RecordField label="Channel">{entry.channelName || entry.channelId || "—"}</RecordField>
+                        <RecordField label="Model" className="font-mono text-[12.5px]">{entry.model || entry.requestedModel || "—"}</RecordField>
+                        <RecordField label="Tokens" className="font-medium">{formatInt(entry.totalTokens)}</RecordField>
+                        <RecordField label="Status">
+                          <span className={cn(
+                            "inline-flex items-center rounded-md border px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]",
+                            entry.error ? "border-red-600/36 dark:border-red-400/36 bg-red-600/10 text-red-700 dark:text-red-300" : "border-emerald-500/28 bg-emerald-500/10 text-emerald-400"
+                          )}>
+                            {entry.error ? "error" : entry.status || "ok"}
+                          </span>
+                        </RecordField>
+                      </dl>
+                    </li>
+                  ))}
+                  </ul>
                   {!detail.recentUsage.length ? (
                     <div className="px-4 py-8 text-center text-sm text-neutral-600 dark:text-neutral-400">No usage</div>
                   ) : null}
                 </div>
-              </PanelCard>
+              </ContentSection>
               </>
             ) : null}
           </div>
@@ -1478,63 +1447,14 @@ function gatewayAccessActions(
 
 function UsersRosterSkeleton() {
   return (
-    <div className="argus-data-table">
-      <table className="w-full min-w-[960px] border-collapse text-sm">
-        <thead className="bg-black/5 dark:bg-white/5 text-left text-[10px] uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">
-          <tr>
-            {["User", "Status", "Current agent", "Channel", "Model", "Agents", "Channels", "Sessions", "24h tokens", "Last active"].map((label, index) => (
-              <th
-                key={label}
-                className={cn(
-                  "px-4 py-3.5",
-                  index >= 7 ? "hidden 2xl:table-cell" : null
-                )}
-              >
-                {label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {Array.from({ length: 6 }).map((_, index) => (
-            <tr key={index} className="border-t border-black/10 dark:border-white/10">
-              <td className="px-4 py-3">
-                <Skeleton className="h-4 w-28" />
-                <Skeleton className="mt-2 h-3 w-40" />
-              </td>
-              <td className="px-4 py-3">
-                <Skeleton className="h-6 w-24" />
-              </td>
-              <td className="px-4 py-3">
-                <Skeleton className="h-4 w-28" />
-              </td>
-              <td className="px-4 py-3">
-                <Skeleton className="h-4 w-24" />
-                <Skeleton className="mt-2 h-3 w-16" />
-              </td>
-              <td className="px-4 py-3">
-                <Skeleton className="h-4 w-24" />
-              </td>
-              <td className="px-4 py-3">
-                <Skeleton className="ml-auto h-4 w-8" />
-              </td>
-              <td className="px-4 py-3">
-                <Skeleton className="ml-auto h-4 w-8" />
-              </td>
-              <td className="hidden px-4 py-3 2xl:table-cell">
-                <Skeleton className="ml-auto h-4 w-8" />
-              </td>
-              <td className="hidden px-4 py-3 2xl:table-cell">
-                <Skeleton className="ml-auto h-4 w-16" />
-              </td>
-              <td className="hidden px-4 py-3 2xl:table-cell">
-                <Skeleton className="h-4 w-20" />
-                <Skeleton className="mt-2 h-3 w-28" />
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="grid gap-4" aria-hidden="true">
+      {Array.from({ length: 3 }, (_, index) => (
+        <div key={index} className="grid gap-2 border-b border-black/10 py-3 dark:border-white/10">
+          <Skeleton className="h-4 w-28" />
+          <Skeleton className="h-3 w-40" />
+          <Skeleton className="h-3 w-24" />
+        </div>
+      ))}
     </div>
   );
 }
@@ -1542,71 +1462,69 @@ function UsersRosterSkeleton() {
 function UserDetailSkeleton({ label }: { label: string }) {
   return (
     <>
-      <PanelCard
+      <ContentSection
         eyebrow="Selected user"
         title={label}
 
       >
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+        <div className="grid gap-3">
           {Array.from({ length: 8 }).map((_, index) => (
             <div
               key={index}
-              className="min-w-0 border-l border-black/10 dark:border-white/10 py-1.5 pl-3"
+              className="min-w-0 border-b border-black/10 py-2 dark:border-white/10"
             >
               <Skeleton className="h-3 w-24 rounded-full" />
               <Skeleton className="mt-3 h-5 w-40" />
             </div>
           ))}
         </div>
-      </PanelCard>
+      </ContentSection>
 
-      <div className="grid gap-4 xl:grid-cols-2">
-        <PanelCard eyebrow="Agent fleet" title="Agents">
+      <div className="grid gap-6">
+        <ContentSection eyebrow="Agent fleet" title="Agents">
           <div className="grid gap-3">
             {Array.from({ length: 2 }).map((_, index) => (
               <div
                 key={index}
-                className="min-w-0 border-l border-black/10 dark:border-white/10 px-3 py-2.5"
+                className="min-w-0 border-b border-black/10 py-3 dark:border-white/10"
               >
                 <Skeleton className="h-5 w-40" />
                 <Skeleton className="mt-3 h-3 w-56" />
-                <div className="mt-4 grid gap-2 md:grid-cols-[minmax(0,1fr)_7rem]">
+                <div className="mt-4 grid gap-2">
                   <Skeleton className="h-10 w-full" />
                   <Skeleton className="h-10 w-full" />
                 </div>
               </div>
             ))}
           </div>
-        </PanelCard>
+        </ContentSection>
 
-        <PanelCard eyebrow="Upstreams" title="Channels">
+        <ContentSection eyebrow="Upstreams" title="Channels">
           <div className="grid gap-3">
             {Array.from({ length: 3 }).map((_, index) => (
               <div
                 key={index}
-                className="min-w-0 border-l border-black/10 dark:border-white/10 px-3 py-2.5"
+                className="min-w-0 border-b border-black/10 py-3 dark:border-white/10"
               >
                 <Skeleton className="h-5 w-32" />
                 <Skeleton className="mt-3 h-3 w-64" />
-                <div className="mt-4 flex flex-wrap gap-2">
+                <div className="mt-4 grid gap-2">
                   <Skeleton className="h-8 w-24" />
                   <Skeleton className="h-8 w-36" />
                 </div>
               </div>
             ))}
           </div>
-        </PanelCard>
+        </ContentSection>
       </div>
 
-      <PanelCard
+      <ContentSection
         eyebrow="Ledger"
         title="Usage"
-        className="overflow-hidden"
-        contentClassName="-mx-4 -mb-4 -mt-4 min-w-0 md:-mx-5 md:-mb-5"
       >
         <div className="space-y-3">
           {Array.from({ length: 6 }).map((_, index) => (
-            <div key={index} className="grid gap-3 border-t border-black/10 dark:border-white/10 px-4 py-3 first:border-t-0 md:grid-cols-[1.1fr_0.9fr_0.9fr_1fr_0.6fr]">
+            <div key={index} className="grid gap-3 border-t border-black/10 py-3 first:border-t-0 dark:border-white/10">
               <Skeleton className="h-4 w-full" />
               <Skeleton className="h-4 w-full" />
               <Skeleton className="h-4 w-full" />
@@ -1615,7 +1533,7 @@ function UserDetailSkeleton({ label }: { label: string }) {
             </div>
           ))}
         </div>
-      </PanelCard>
+      </ContentSection>
     </>
   );
 }

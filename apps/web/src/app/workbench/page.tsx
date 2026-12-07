@@ -2,7 +2,7 @@
 
 import React from "react";
 import { CheckCircle2, RefreshCw, SquarePen, XCircle } from "lucide-react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "@/components/argus-ui/notifications";
 
@@ -12,9 +12,9 @@ import { ConsoleFrame } from "@/components/console-shell";
 import { cn } from "@/lib/utils";
 import { Button, Input, Select } from "@/components/argus-ui/controls";
 import { Disclosure } from "@/components/argus-ui/disclosure";
-import { GlassTabs } from "@/components/liquid-glass/glass-tabs";
-import { Fact, PanelCard } from "@/components/console-primitives";
-import { ChatComposer, HistoryRail, type SessionRow, type ThreadRow } from "./workbench-view";
+import { Fact, ContentSection } from "@/components/console-primitives";
+import { labelMarkdownTables } from "./markdown-tables";
+import { ChatComposer, WorkbenchHistory, type SessionRow, type ThreadRow } from "./workbench-view";
 import { buildGatewayHeaders, useGatewayWsUrlState, withGatewayAdminToken } from "@/lib/gateway";
 
 const ARGUS_WEB_VERSION = process.env.NEXT_PUBLIC_ARGUS_VERSION || "0.0.0";
@@ -2460,8 +2460,8 @@ export default function Page() {
 
   return (
     <ConsoleFrame
-      contextRail={
-        <HistoryRail
+      history={
+        <WorkbenchHistory
           query={historyQuery}
           onQueryChange={setHistoryQuery}
           sessions={sessionsFiltered}
@@ -2498,17 +2498,17 @@ export default function Page() {
         />
       }
       header={
-        <div className="grid min-w-0 gap-3 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="grid min-w-0 gap-3">
+          <div className="grid gap-3">
             <div className="min-w-0">
-              <p className="text-sm text-neutral-600 dark:text-neutral-400">Workbench</p>
-              <h1 className="break-words text-2xl font-semibold">{activePane === "connection" ? "Connection" : activeThreadTitle}</h1>
+              <h1 className="break-words text-2xl font-semibold">Workbench</h1>
+              {activePane === "chat" && activeThreadId ? <p className="mt-1 wrap-anywhere text-sm">{activeThreadTitle}</p> : null}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <GlassTabs
-                aria-label="Workbench view"
+            <div className="grid gap-2">
+              <Select
+                label="Workbench view"
                 value={activePane}
-                onValueChange={setActivePane}
+                onValueChange={(view) => setActivePane(view === "connection" ? "connection" : "chat")}
                 options={[{ value: "chat", label: "Chat" }, { value: "connection", label: "Connection" }]}
               />
               <Button icon={<SquarePen aria-hidden="true" />} iconPosition="start" onClick={() => {
@@ -2524,17 +2524,15 @@ export default function Page() {
           </p>
         </div>
       }
-      bodyClassName="min-h-0 min-w-0 flex-1"
-      pageClassName="xl:h-dvh"
     >
       {activePane === "connection" ? (
-        <section className="grid h-full min-h-0 content-start gap-3 overflow-auto p-3 2xl:grid-cols-2" aria-label="Connection settings">
-          <PanelCard title="Gateway connection">
+        <section className="grid min-w-0 content-start gap-6" aria-label="Connection settings">
+          <ContentSection title="Gateway connection">
             <div className="grid gap-3">
               <label className="grid gap-2 text-sm font-medium">WebSocket URL
                 <Input value={wsUrl} onValueChange={setWsUrl} clearable={false} spellCheck={false} />
               </label>
-              <div className="grid items-end gap-3 sm:grid-cols-2">
+              <div className="grid gap-3">
                 <label className="grid gap-2 text-sm font-medium">CWD
                   <Input size="lg" value={cwd} onValueChange={setCwd} spellCheck={false} />
                 </label>
@@ -2558,9 +2556,9 @@ export default function Page() {
                 </Button>
               </div>
             </div>
-          </PanelCard>
-          <PanelCard title="Connection status">
-            <div className="grid gap-3 sm:grid-cols-2">
+          </ContentSection>
+          <ContentSection title="Connection status">
+            <div className="grid gap-3">
               <Fact label="Connected" value={sessionsLoaded ? String(connectedSessionCount) : "—"} />
               <Fact label="Threads" value={String(loadedThreadCount)} />
               <Fact label="Session" value={activeSessionId || "—"} mono />
@@ -2568,21 +2566,21 @@ export default function Page() {
               <Fact label="Policy" value={approvalPolicy} mono />
               <Fact label="State" value={activeConnStatus?.text ?? "disconnected"} />
             </div>
-          </PanelCard>
+          </ContentSection>
         </section>
       ) : null}
 
-      <section className={cn("h-[max(28rem,63dvh)] min-h-0 grid-rows-[minmax(0,1fr)_auto] gap-3 p-3 xl:h-full",
+      <section className={cn("min-h-[65dvh] min-w-0 grid-rows-[minmax(0,1fr)_auto] gap-3",
         activePane === "chat" ? "grid" : "hidden")} aria-label="Chat">
         <div ref={chatScrollRef} className="min-h-0 overflow-auto" aria-label="Conversation">
           <div className="mx-auto grid w-full max-w-5xl gap-3 px-1 py-2">
             {showChatEmptyState ? (
-              <PanelCard title="No thread" subtitle="Select a thread from History, or create a new session.">
-                <div className="flex flex-wrap gap-2">
+              <ContentSection title="No thread" subtitle="Select a thread from History, or create a new session.">
+                <div className="grid gap-2">
                   <Button variant="secondary" onClick={() => setActivePane("connection")}>Connection settings</Button>
                   <Button disabled={!hasEndpoint || sessionsBusy} onClick={newSession}>New session</Button>
                 </div>
-              </PanelCard>
+              </ContentSection>
             ) : null}
             {displayMessages.map((message, index) => (
               <React.Fragment key={message.id}>
@@ -2633,7 +2631,7 @@ const markdownComponents = {
     if (!isBlock) {
       return (
         <code
-          className="rounded-md border border-black/10 dark:border-white/10 bg-white/50 dark:bg-neutral-900/50 px-1.5 py-0.5 font-mono text-[0.85em] text-neutral-900 dark:text-white"
+          className="font-mono text-[0.85em] text-neutral-900 dark:text-white"
           {...props}
         >
           {children}
@@ -2647,21 +2645,28 @@ const markdownComponents = {
     );
   },
   pre: ({ children }: any) => (
-    <pre className="my-3 overflow-x-auto rounded-[18px] border border-black/10 dark:border-white/10 bg-white/32 dark:bg-neutral-900/32 p-4 font-mono text-[0.85em] leading-relaxed text-neutral-900 dark:text-white ">
+    <pre className="my-3 overflow-x-auto border-l border-black/10 pl-3 font-mono text-[0.85em] leading-relaxed text-neutral-900 dark:border-white/10 dark:text-white">
       {children}
     </pre>
   ),
-  table: ({ children }: any) => (
-    <div className="my-3 overflow-x-auto rounded-[18px] border border-black/10 dark:border-white/10 bg-white/32 dark:bg-neutral-900/32">
-      <table className="w-full border-collapse text-sm">{children}</table>
-    </div>
+  table: ({ children }) => <table role="table" className="my-3 block w-full text-sm">{children}</table>,
+  thead: ({ children }) => <thead role="rowgroup" className="sr-only">{children}</thead>,
+  tbody: ({ children }) => <tbody role="rowgroup" className="block">{children}</tbody>,
+  tr: ({ children }) => <tr role="row" className="grid min-w-0 gap-3 border-t border-black/10 py-3 dark:border-white/10">{children}</tr>,
+  th: ({ children }) => <th role="columnheader" scope="col">{children}</th>,
+  td: ({ children, node }) => (
+    <td role="cell" className="grid min-w-0 gap-1">
+      {node?.properties.dataLabel ? (
+        <span aria-hidden="true" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">{String(node.properties.dataLabel)}</span>
+      ) : null}
+      {children}
+    </td>
   ),
-  thead: ({ children }: any) => <thead className="bg-white/40 dark:bg-neutral-900/40">{children}</thead>,
-  th: ({ children }: any) => (
-    <th className="border-b border-black/10 dark:border-white/10 px-3 py-2 text-left font-medium text-neutral-900 dark:text-white">{children}</th>
-  ),
-  td: ({ children }: any) => <td className="border-b border-black/10 dark:border-white/10 px-3 py-2 align-top">{children}</td>
-};
+} satisfies Components;
+
+function WorkbenchMarkdown({ children }: { children: string }) {
+  return <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[labelMarkdownTables]} components={markdownComponents}>{children}</ReactMarkdown>;
+}
 
 function TurnProgress({
   summary,
@@ -2700,9 +2705,9 @@ function TurnProgress({
                 if (seg.kind === "markdown") {
                   return (
                     <div key={`md_${idx}`} className="break-words text-sm leading-relaxed text-neutral-900/70 dark:text-white/70">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                      <WorkbenchMarkdown>
                         {seg.text}
-                      </ReactMarkdown>
+                      </WorkbenchMarkdown>
                     </div>
                   );
                 }
@@ -2712,9 +2717,9 @@ function TurnProgress({
               })}
               {!segments.length && hasSummary ? (
                 <div className="break-words text-sm leading-relaxed text-neutral-900/70 dark:text-white/70">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                  <WorkbenchMarkdown>
                     {summary}
-                  </ReactMarkdown>
+                  </WorkbenchMarkdown>
                 </div>
               ) : null}
               {!segments.length && !hasSummary && hasTools ? (
@@ -2784,16 +2789,14 @@ const ToolBubble = React.memo(function ToolBubble({
 
   return (
     <div className="w-full">
-      <div className="max-w-[78ch]">
-        <div className="relative overflow-hidden rounded-[18px] border border-black/10 dark:border-white/10 bg-white/24 dark:bg-neutral-900/24 ">
-          <div className="pointer-events-none absolute left-4 top-3 text-[10px] font-semibold uppercase tracking-[0.08em] text-neutral-600 dark:text-neutral-400">
+      <div className="max-w-[78ch] border-b border-black/10 py-3 dark:border-white/10">
+        <div className="grid gap-2">
+          <div className="grid gap-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-neutral-600 dark:text-neutral-400">
             {label}
-          </div>
-          <div className="absolute right-4 top-3">
             <ToolStatusBadge status={meta.status} />
           </div>
 
-          <div className="px-4 pb-4 pt-10">
+          <div className="grid gap-2">
             {meta.kind === "mcpToolCall" && (meta.server.trim() || meta.tool.trim()) ? (
               <div className="text-xs text-neutral-600 dark:text-neutral-400">
                 <span className="font-mono">{meta.server}</span>
@@ -2859,8 +2862,9 @@ const Bubble = React.memo(function Bubble({
 
   if (message.role === "user") {
     return (
-      <div className="flex w-full justify-end">
-        <div data-message-surface="user" className="max-w-[86%] px-4 py-3">
+      <div className="w-full border-b border-black/10 py-3 dark:border-white/10">
+        <div data-message-surface="user" className="grid gap-1">
+          <p className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">You</p>
           <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-neutral-900 dark:text-white">{message.text}</div>
         </div>
       </div>
@@ -2869,11 +2873,12 @@ const Bubble = React.memo(function Bubble({
 
   if (message.role === "assistant") {
     return (
-      <div className="w-full">
-        <div data-message-surface="assistant" className="max-w-[78ch] break-words px-4 py-3 text-sm leading-relaxed">
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+      <div className="w-full border-b border-black/10 py-3 dark:border-white/10">
+        <div data-message-surface="assistant" className="grid gap-1 text-sm leading-relaxed">
+          <p className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">Argus</p>
+          <WorkbenchMarkdown>
             {message.text}
-          </ReactMarkdown>
+          </WorkbenchMarkdown>
         </div>
       </div>
     );
@@ -2891,9 +2896,9 @@ const Bubble = React.memo(function Bubble({
                   if (seg.kind === "markdown") {
                     return (
                       <div key={`md_${idx}`} className="break-words text-sm leading-relaxed text-neutral-900/70 dark:text-white/70">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                        <WorkbenchMarkdown>
                           {seg.text}
-                        </ReactMarkdown>
+                        </WorkbenchMarkdown>
                       </div>
                     );
                   }
@@ -2903,9 +2908,9 @@ const Bubble = React.memo(function Bubble({
                 })
               : (
                   <div className="break-words text-sm leading-relaxed text-neutral-900/70 dark:text-white/70">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                    <WorkbenchMarkdown>
                       {message.text}
-                    </ReactMarkdown>
+                    </WorkbenchMarkdown>
                   </div>
                 )}
             {turnTools && turnTools.length

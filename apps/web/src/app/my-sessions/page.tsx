@@ -7,7 +7,7 @@ import { toast } from "@/components/argus-ui/notifications";
 import { useAuth } from "@/components/admin-gate";
 import { GlassPopover, GlassPopoverContent, GlassPopoverTitle, GlassPopoverTrigger } from "@/components/liquid-glass/glass-popover";
 import { useConfirmDialog } from "@/components/confirm-dialog";
-import { Badge, EmptyState, InlineError, PanelCard, Skeleton, StatCard } from "@/components/console-primitives";
+import { Badge, EmptyState, InlineError, ContentSection, RecordField, Skeleton, Stat } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input } from "@/components/argus-ui/controls";
 import type { AdminAgentEntry, AdminSessionRow } from "@/lib/admin";
@@ -263,15 +263,15 @@ export default function SessionsPage() {
       <div className="grid gap-4">
         {error ? <InlineError message={error} /> : null}
 
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-          <StatCard label="Sessions" value={formatInt(sessions.length)} tone="primary" />
-          <StatCard label="Running" value={formatInt(runningCount)} />
-          <StatCard label="Agents" value={formatInt(agentCount)} />
-          <StatCard label="Providers" value={formatInt(providerCount)} />
+        <div className="grid gap-3">
+          <Stat label="Sessions" value={formatInt(sessions.length)} tone="primary" />
+          <Stat label="Running" value={formatInt(runningCount)} />
+          <Stat label="Agents" value={formatInt(agentCount)} />
+          <Stat label="Providers" value={formatInt(providerCount)} />
         </div>
 
-        <PanelCard title="Your sessions" contentClassName="space-y-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
+        <ContentSection title="Your sessions" contentClassName="space-y-3">
+          <div className="grid justify-items-start gap-2 text-xs text-neutral-600 dark:text-neutral-400">
             <Badge tone="default">{formatInt(sessions.length)} total</Badge>
             <Badge tone="default">{formatInt(runningCount)} running</Badge>
             <Badge tone="default">{formatInt(containerCount)} containers</Badge>
@@ -282,7 +282,7 @@ export default function SessionsPage() {
               {Array.from({ length: 5 }).map((_, index) => (
                 <div
                   key={index}
-                  className="grid gap-3 border-t border-black/10 dark:border-white/10 px-4 py-3 first:border-t-0 md:grid-cols-[1.4fr_1fr_1.35fr_1fr_0.8fr_0.7fr]"
+                  className="grid gap-3 border-t border-black/10 py-3 first:border-t-0 dark:border-white/10"
                 >
                   {Array.from({ length: 6 }).map((__, cellIndex) => (
                     <Skeleton key={cellIndex} className="h-4 w-full" />
@@ -291,152 +291,141 @@ export default function SessionsPage() {
               ))}
             </div>
           ) : sessions.length ? (
-            <div className="argus-data-table">
-              <table className="w-full border-collapse text-sm">
-                <thead className="bg-black/5 dark:bg-white/5 text-left text-[10px] uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">
-                  <tr>
-                    <th className="px-4 py-3">Session</th>
-                    <th className="px-4 py-3">Agent</th>
-                    <th className="px-4 py-3">Sharing</th>
-                    <th className="px-4 py-3">Container</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sessions.map((session, index) => {
-                    const sessionId = String(session.sessionId || "").trim();
-                    const label = sessionDisplayName(session);
-                    const deleting = deletingId === sessionId;
-                    const agentId = String(session.agentId || "").trim();
-                    const agent = agentId ? agentsById.get(agentId) ?? null : null;
-                    const shareUserIds = agentShareUserIds(agent);
-                    const canShare = Boolean(agent?.isOwner && agent.agentId);
-                    return (
-                      <tr key={sessionId || `${label}:${session.containerId || ""}:${index}`} className="border-t border-black/10 dark:border-white/10">
-                        <td className="px-4 py-3">
-                          <div className="min-w-0">
-                            <div className="truncate font-medium text-neutral-900 dark:text-white">{label}</div>
-                            {sessionId && label !== sessionId ? (
-                              <div className="mt-1 truncate font-mono text-[12.5px] text-neutral-600 dark:text-neutral-400">
-                                {sessionId}
-                              </div>
-                            ) : null}
-                            {session.provider ? (
-                              <div className="mt-2">
-                                <Badge tone="default">{session.provider}</Badge>
-                              </div>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="min-w-0">
-                            <div className="truncate font-medium text-neutral-900 dark:text-white">{agent?.shortName || sessionValue(session.agentId)}</div>
-                            {agentId ? (
-                              <div className="mt-1 truncate font-mono text-[12.5px] text-neutral-600 dark:text-neutral-400">{agentId}</div>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3">
-                          {canShare && agent ? (
-                            <GlassPopover>
-                              <div className="flex items-center gap-2">
-                                <GlassPopoverTrigger  aria-label={`Manage sharing for ${label}`}>
-                                  <Users aria-hidden="true" /> Manage
-                                </GlassPopoverTrigger>
-                                <span className="whitespace-nowrap text-xs text-neutral-600 dark:text-neutral-400">{shareUserIds.length} shared</span>
-                              </div>
-                              <GlassPopoverContent side="bottom" align="start" className="w-[min(21rem,calc(100vw-2rem))]">
-                                <GlassPopoverTitle>Manage sharing</GlassPopoverTitle>
-                                <div className="flex flex-wrap gap-2">
-                                {shareUserIds.length ? (
-                                  shareUserIds.map((targetUserId) => {
-                                    const sharedUser = sharedUsersById[String(targetUserId)] ?? null;
-                                    const key = `${agent.agentId}:${targetUserId}`;
-                                    const removing = unsharingKey === key;
-                                    return (
-                                      <span
-                                        key={targetUserId}
-                                        className="inline-flex max-w-full items-center gap-1 rounded-[999px] border border-black/10 dark:border-white/10 bg-white/30 dark:bg-neutral-900/30 px-2 py-1 text-xs text-neutral-900 dark:text-white"
+            <div className="min-w-0">
+              <ul className="grid min-w-0 text-sm">
+              {sessions.map((session, index) => {
+                const sessionId = String(session.sessionId || "").trim();
+                const label = sessionDisplayName(session);
+                const deleting = deletingId === sessionId;
+                const agentId = String(session.agentId || "").trim();
+                const agent = agentId ? agentsById.get(agentId) ?? null : null;
+                const shareUserIds = agentShareUserIds(agent);
+                const canShare = Boolean(agent?.isOwner && agent.agentId);
+                return (
+                  <li key={sessionId || `${label}:${session.containerId || ""}:${index}`} className="border-t border-black/10 dark:border-white/10">
+                    <dl className="grid min-w-0 gap-3 py-4">
+                      <RecordField label="Session">
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-neutral-900 dark:text-white">{label}</div>
+                          {sessionId && label !== sessionId ? (
+                            <div className="mt-1 truncate font-mono text-[12.5px] text-neutral-600 dark:text-neutral-400">
+                              {sessionId}
+                            </div>
+                          ) : null}
+                          {session.provider ? (
+                            <div className="mt-2">
+                              <Badge tone="default">{session.provider}</Badge>
+                            </div>
+                          ) : null}
+                        </div>
+                      </RecordField>
+                      <RecordField label="Agent">
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-neutral-900 dark:text-white">{agent?.shortName || sessionValue(session.agentId)}</div>
+                          {agentId ? (
+                            <div className="mt-1 truncate font-mono text-[12.5px] text-neutral-600 dark:text-neutral-400">{agentId}</div>
+                          ) : null}
+                        </div>
+                      </RecordField>
+                      <RecordField label="Sharing">
+                        {canShare && agent ? (
+                          <GlassPopover>
+                            <div className="grid justify-items-start gap-2">
+                              <GlassPopoverTrigger  aria-label={`Manage sharing for ${label}`}>
+                                <Users aria-hidden="true" /> Manage
+                              </GlassPopoverTrigger>
+                              <span className="whitespace-nowrap text-xs text-neutral-600 dark:text-neutral-400">{shareUserIds.length} shared</span>
+                            </div>
+                            <GlassPopoverContent side="bottom" align="start" className="w-[min(21rem,calc(100vw-2rem))]">
+                              <GlassPopoverTitle>Manage sharing</GlassPopoverTitle>
+                              <div className="grid justify-items-start gap-2">
+                              {shareUserIds.length ? (
+                                shareUserIds.map((targetUserId) => {
+                                  const sharedUser = sharedUsersById[String(targetUserId)] ?? null;
+                                  const key = `${agent.agentId}:${targetUserId}`;
+                                  const removing = unsharingKey === key;
+                                  return (
+                                    <span
+                                      key={targetUserId}
+                                      className="grid max-w-full justify-items-start gap-2 text-xs text-neutral-900 dark:text-white"
+                                    >
+                                      <span className="max-w-[11rem] truncate">{sharedUserLabel(sharedUser, targetUserId)}</span>
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="ghost"
+                                        className="w-8 px-0!"
+                                        disabled={removing || loading || sharingAgentId === agent.agentId}
+                                        onClick={() => void handleUnshare(agent, targetUserId)}
+                                        aria-label={`Remove ${sharedUserLabel(sharedUser, targetUserId)}`}
                                       >
-                                        <Users className="h-3.5 w-3.5 shrink-0 text-neutral-600 dark:text-neutral-400" />
-                                        <span className="max-w-[11rem] truncate">{sharedUserLabel(sharedUser, targetUserId)}</span>
-                                        <Button
-                                          type="button"
-                                          size="sm"
-                                          variant="ghost"
-                                          className="w-8 px-0!"
-                                          disabled={removing || loading || sharingAgentId === agent.agentId}
-                                          onClick={() => void handleUnshare(agent, targetUserId)}
-                                          aria-label={`Remove ${sharedUserLabel(sharedUser, targetUserId)}`}
-                                        >
-                                          <X className="h-3.5 w-3.5" />
-                                        </Button>
-                                      </span>
-                                    );
-                                  })
-                                ) : (
-                                  <span className="text-xs text-neutral-600 dark:text-neutral-400">No shares</span>
-                                )}
-                              </div>
-                              <form className="grid gap-2" onSubmit={(event) => {
-                                event.preventDefault();
-                                if (!loading && sharingAgentId === null) void handleShare(agent.agentId);
-                              }}>
-                                <Input
-                                  aria-label="Account to share with"
-                                  value={shareDraftByAgentId[agent.agentId] ?? ""}
-                                  onValueChange={(value) =>
-                                    setShareDraftByAgentId((current) => ({
-                                      ...current,
-                                      [agent.agentId]: value,
-                                    }))
-                                  }
-                                  placeholder="email or username"
-                                />
-                                <Button
-                                  type="submit"
-                                  variant="secondary"
-                                  disabled={loading || sharingAgentId !== null || !String(shareDraftByAgentId[agent.agentId] || "").trim()}
-                                >
-                                  <UserPlus className="h-4 w-4" />
-                                  Share
-                                </Button>
-                              </form>
-                              </GlassPopoverContent>
-                            </GlassPopover>
-                          ) : agent ? (
-                            <Badge tone="default">{agent.isOwner ? "not owned" : "shared"}</Badge>
-                          ) : (
-                            <span className="text-xs text-neutral-600 dark:text-neutral-400">-</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 font-mono text-[12.5px]">{sessionValue(session.containerId)}</td>
-                        <td className="px-4 py-3">
-                          <Badge tone={sessionStatusTone(session.status)}>{normalizedSessionStatus(session.status)}</Badge>
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="destructive"
-                            disabled={!sessionId || deleting}
-                            onClick={() => void handleDelete(session)}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                            {deleting ? "Deleting" : "Delete"}
-                          </Button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                                        <X className="h-3.5 w-3.5" />
+                                      </Button>
+                                    </span>
+                                  );
+                                })
+                              ) : (
+                                <span className="text-xs text-neutral-600 dark:text-neutral-400">No shares</span>
+                              )}
+                            </div>
+                            <form className="grid gap-2" onSubmit={(event) => {
+                              event.preventDefault();
+                              if (!loading && sharingAgentId === null) void handleShare(agent.agentId);
+                            }}>
+                              <Input
+                                aria-label="Account to share with"
+                                value={shareDraftByAgentId[agent.agentId] ?? ""}
+                                onValueChange={(value) =>
+                                  setShareDraftByAgentId((current) => ({
+                                    ...current,
+                                    [agent.agentId]: value,
+                                  }))
+                                }
+                                placeholder="email or username"
+                              />
+                              <Button
+                                type="submit"
+                                variant="secondary"
+                                disabled={loading || sharingAgentId !== null || !String(shareDraftByAgentId[agent.agentId] || "").trim()}
+                              >
+                                <UserPlus className="h-4 w-4" />
+                                Share
+                              </Button>
+                            </form>
+                            </GlassPopoverContent>
+                          </GlassPopover>
+                        ) : agent ? (
+                          <Badge tone="default">{agent.isOwner ? "not owned" : "shared"}</Badge>
+                        ) : (
+                          <span className="text-xs text-neutral-600 dark:text-neutral-400">-</span>
+                        )}
+                      </RecordField>
+                      <RecordField label="Container" className="font-mono text-[12.5px]">{sessionValue(session.containerId)}</RecordField>
+                      <RecordField label="Status">
+                        <Badge tone={sessionStatusTone(session.status)}>{normalizedSessionStatus(session.status)}</Badge>
+                      </RecordField>
+                      <RecordField label="Action">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="destructive"
+                          disabled={!sessionId || deleting}
+                          onClick={() => void handleDelete(session)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                          {deleting ? "Deleting" : "Delete"}
+                        </Button>
+                      </RecordField>
+                    </dl>
+                  </li>
+                );
+              })}
+              </ul>
             </div>
           ) : (
             <EmptyState title="No sessions" />
           )}
-        </PanelCard>
+        </ContentSection>
       </div>
     </ConsoleShell>
   );

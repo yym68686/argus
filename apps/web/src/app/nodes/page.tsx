@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { Badge, EmptyState, Fact, InlineError, PanelCard } from "@/components/console-primitives";
+import { Badge, EmptyState, Fact, InlineError, ContentSection } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input, Select } from "@/components/argus-ui/controls";
 import { EntityOption } from "@/components/argus-ui/entity-option";
@@ -178,9 +178,9 @@ export default function NodesPage() {
 
   return (
     <ConsoleShell title="Nodes">
-      <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
+      <div className="grid gap-6">
         <section className="space-y-4">
-          <PanelCard
+          <ContentSection
             eyebrow="Inventory"
             title="Connected nodes"
             subtitle={nodes.length ? `${nodes.length} node-host peers are currently visible.` : "No node-host peers are currently visible."}
@@ -199,15 +199,15 @@ export default function NodesPage() {
             ) : (
               <EmptyState title="No nodes" body="Start node-host on a machine and it will appear here once the gateway sees it." />
             )}
-          </PanelCard>
+          </ContentSection>
 
-          <PanelCard
+          <ContentSection
             eyebrow="Selected peer"
             title={selected?.displayName || selected?.nodeId || "Node"}
             subtitle="Quick identity snapshot for the currently selected node."
           >
             {selected ? (
-              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-1">
+              <div className="grid gap-3">
                 <Fact label="Node id" value={selected.nodeId} mono />
                 <Fact label="Platform" value={selected.platform || "—"} />
                 <Fact label="Version" value={selected.version || "—"} />
@@ -220,18 +220,18 @@ export default function NodesPage() {
             ) : (
               <EmptyState title="No selection" body="Pick a node from the inventory to inspect metadata and target commands." />
             )}
-          </PanelCard>
+          </ContentSection>
         </section>
 
         <section className="space-y-4">
-          <div className="grid gap-4 xl:grid-cols-[1.1fr_0.9fr]">
-            <PanelCard
+          <div className="grid gap-6">
+            <ContentSection
               eyebrow="Invoke"
               title="Remote command"
               subtitle="Send one-off requests to the selected peer. For interactive flows, start with pty=true and yieldMs=0."
             >
               <div className="grid gap-4">
-                <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_120px]">
+                <div className="grid gap-3">
                   <Select
                     label="Node"
                     value={nodePick}
@@ -250,7 +250,7 @@ export default function NodesPage() {
                   <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-command">Command</label>
                   <Input id="node-command" value={command} onValueChange={setCommand} />
                   {selected?.commands?.length ? (
-                    <div className="flex flex-wrap gap-2">
+                    <div className="grid justify-items-start gap-2">
                       {selected.commands.slice(0, 12).map((item) => (
                         <Button key={item} variant="secondary" onClick={() => setCommand(item)}>{item}</Button>
                       ))}
@@ -263,7 +263,7 @@ export default function NodesPage() {
                   <Textarea id="node-params" value={paramsText} onChange={(event) => setParamsText(event.target.value)} className="min-h-[16rem]" />
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="grid justify-items-start gap-2">
                   <Button type="button" onClick={invoke} disabled={loading || !nodePick || !command.trim()}>
                     {loading ? "Invoking…" : "Invoke"}
                   </Button>
@@ -290,25 +290,25 @@ export default function NodesPage() {
                   </Button>
                 </div>
               </div>
-            </PanelCard>
+            </ContentSection>
 
-            <PanelCard eyebrow="Result" title="Latest response" subtitle="Raw invoke output from the node proxy." contentClassName="space-y-3">
+            <ContentSection eyebrow="Result" title="Latest response" subtitle="Raw invoke output from the node proxy." contentClassName="space-y-3">
               {invokeError ? <InlineError message={invokeError} /> : null}
               <pre data-glass-skip="" tabIndex={0} aria-label="Latest response"
-                className="rounded-2xl border border-black/10 bg-black/5 p-3 font-mono outline-offset-2 dark:border-white/10 dark:bg-white/5 min-h-32 max-h-[28rem] overflow-auto whitespace-pre text-xs">{invokeOut || "No response yet."}</pre>
+                className="min-h-32 max-h-[28rem] overflow-auto border-l border-black/10 pl-3 font-mono text-xs outline-offset-2 dark:border-white/10 whitespace-pre">{invokeOut || "No response yet."}</pre>
               {invokeOut ? <Button variant="secondary" onClick={() => void navigator.clipboard.writeText(invokeOut).then(
                 () => toast.success("Response copied"), () => toast.error("Copy failed"),
               )}>Copy response</Button> : null}
-            </PanelCard>
+            </ContentSection>
           </div>
 
-          <PanelCard
+          <ContentSection
             eyebrow="Interactive helpers"
             title="Reuse the returned jobId"
             subtitle="Fetch logs, send more input, or terminate the remote process once a command has been started."
           >
             <div className="grid gap-4">
-              <div className="grid gap-3 md:grid-cols-2">
+              <div className="grid gap-3">
                 <div className="grid gap-2">
                   <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-job">Job ID</label>
                   <Input id="node-job" value={jobId} onValueChange={setJobId} />
@@ -319,7 +319,7 @@ export default function NodesPage() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid justify-items-start gap-2">
                 <Button type="button" variant="secondary" onClick={() => invokeForJob("process.get")} disabled={loading || !jobId.trim()}>
                   Get
                 </Button>
@@ -345,7 +345,7 @@ export default function NodesPage() {
                 </Button>
               </div>
 
-              <div className="grid gap-4 xl:grid-cols-2">
+              <div className="grid gap-6">
                 <div className="grid gap-2">
                   <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-write">Write data</label>
                   <Textarea id="node-write" value={writeData} onChange={(event) => setWriteData(event.target.value)} className="min-h-[7rem]" />
@@ -378,7 +378,7 @@ export default function NodesPage() {
                 </div>
               </div>
 
-              <div className="grid gap-3 md:grid-cols-2">
+              <div className="grid gap-3">
                 <div className="grid gap-2">
                   <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="node-send">Send keys (comma separated)</label>
                   <Input id="node-send" value={sendKeys} onValueChange={setSendKeys} />
@@ -389,7 +389,7 @@ export default function NodesPage() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-2">
+              <div className="grid justify-items-start gap-2">
                 <Badge tone="default">process.write</Badge>
                 <Badge tone="default">process.send_keys</Badge>
                 <Badge tone="default">process.paste</Badge>
@@ -412,7 +412,7 @@ export default function NodesPage() {
                 </Button>
               </div>
             </div>
-          </PanelCard>
+          </ContentSection>
         </section>
       </div>
     </ConsoleShell>

@@ -99,7 +99,10 @@ async function mockWorkbench(page: Page) {
         : request.method === "argus/input/enqueue" ? { turnId: "turn-a" } : {};
       ws.send(JSON.stringify({ id: request.id, result }));
       if (request.method === "argus/input/enqueue") {
-        ws.send(JSON.stringify({ method: "item/agentMessage/delta", params: { threadId: "thread-a", turnId: "turn-a", delta: "Fixture response" } }));
+        ws.send(JSON.stringify({ method: "item/agentMessage/delta", params: {
+          threadId: "thread-a", turnId: "turn-a",
+          delta: "Fixture response\n\n| **Service** | State |\n| --- | --- |\n| Gateway | Healthy |",
+        } }));
       }
     });
   });
@@ -118,6 +121,22 @@ for (const [route, title] of Object.entries(routes)) {
     if (route === "workbench") await mockWorkbench(page);
     expect((await page.goto(`/${route}`, { waitUntil: "domcontentloaded" }))?.status()).toBe(200);
     await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+    for (const width of [1440, 375]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => page.evaluate(() => {
+        const main = document.querySelector("main")!;
+        const content = [main, ...main.querySelectorAll<HTMLElement>("section, header, div, form, ul, li, dl, tr")];
+        return {
+          overflow: document.documentElement.scrollWidth > innerWidth,
+          columns: content.filter((element) => {
+            const style = getComputedStyle(element);
+            return style.display === "grid" && style.gridTemplateColumns.trim().split(/\s+/).length > 1;
+          }).map((element) => element.className),
+          cards: main.querySelectorAll("[data-glass-card], aside").length,
+        };
+      })).toEqual({ overflow: false, columns: [], cards: 0 });
+    }
+    await page.getByRole("button", { name: "Open navigation" }).click();
     await expect(page.getByRole("navigation", { name: "Console" })).toBeVisible();
     expect(errors).toEqual([]);
     expect(unknown).toEqual([]);
@@ -127,9 +146,11 @@ for (const [route, title] of Object.entries(routes)) {
 test("sign-in, registration mode and non-admin scope", async ({ page }) => {
   const { requests } = await mockGateway(page, { admin: false, signedIn: false, registration: true });
   await page.goto("/dashboard");
-  await page.getByRole("radio", { name: "Create account" }).click();
+  await page.getByRole("combobox", { name: "Account access" }).click();
+  await page.getByRole("option", { name: "Create account" }).click();
   await expect(page.getByLabel("Invite code")).toBeVisible();
-  await page.getByRole("radio", { name: "Sign in" }).click();
+  await page.getByRole("combobox", { name: "Account access" }).click();
+  await page.getByRole("option", { name: "Sign in" }).click();
   await page.getByLabel("Email or Telegram ID").fill("operator@example.test");
   await page.getByLabel("Password", { exact: true }).fill("fixture-password");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -175,17 +196,17 @@ test("provider form retains the API contract and password masking", async ({ pag
   }]);
 });
 
-test("mobile navigation, theme and grouped copy remain usable without WebGL2", async ({ page }) => {
+test("mobile navigation, theme and device copy remain usable without WebGL2", async ({ page }) => {
   await mockGateway(page, { admin: false, webgl: false });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/devices");
   const copy = page.getByRole("button", { name: /Copy .* install command/ }).first();
   await copy.click();
   await expect.poll(() => page.evaluate(() => sessionStorage.getItem("test.clipboard"))).toContain("fixture-enroll-token");
-  await page.getByRole("button", { name: "Toggle color theme" }).click();
-  await expect(page.locator("html")).not.toHaveClass(/dark/);
   await page.getByRole("button", { name: "Open navigation" }).click();
   const navigation = page.getByRole("dialog", { name: "Navigation" });
+  await navigation.getByRole("button", { name: "Toggle color theme" }).click();
+  await expect(page.locator("html")).not.toHaveClass(/dark/);
   await expect(navigation.getByRole("link", { name: "Agents" })).toBeVisible();
   await navigation.getByRole("link", { name: "Dashboard" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
@@ -193,7 +214,7 @@ test("mobile navigation, theme and grouped copy remain usable without WebGL2", a
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
-test("table sharing uses the owner popover and the existing mutation", async ({ page }) => {
+test("session sharing uses the owner popover and the existing mutation", async ({ page }) => {
   const { requests } = await mockGateway(page);
   await page.goto("/my-sessions");
   await page.getByRole("button", { name: "Manage sharing for Demo session" }).click();
@@ -228,11 +249,19 @@ test("Workbench restores threads, filters locally and does not send during compo
   await editor.press("Shift+Enter");
   await editor.pressSequentially("second line");
   await expect(editor).toHaveValue("first line\nsecond line");
-  await page.getByRole("radio", { name: "Connection" }).click();
+  await page.getByRole("combobox", { name: "Workbench view" }).click();
+  await page.getByRole("option", { name: "Connection" }).click();
   await expect(page.getByRole("combobox", { name: "Approval policy" })).toBeVisible();
-  await page.getByRole("radio", { name: "Chat" }).click();
+  await page.getByRole("combobox", { name: "Workbench view" }).click();
+  await page.getByRole("option", { name: "Chat" }).click();
   await expect(editor).toHaveValue("first line\nsecond line");
   await editor.press("Enter");
   await expect.poll(() => calls.filter((method) => method === "argus/input/enqueue").length).toBe(1);
   await expect(page.getByText("Fixture response")).toBeVisible();
+  const table = page.getByRole("table");
+  await expect(table.getByRole("columnheader", { name: "Service" })).toHaveCount(1);
+  const gateway = table.getByRole("cell", { name: "Gateway" });
+  const healthy = table.getByRole("cell", { name: "Healthy" });
+  await expect(gateway).toHaveText("ServiceGateway");
+  expect((await gateway.boundingBox())!.y).toBeLessThan((await healthy.boundingBox())!.y);
 });

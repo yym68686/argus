@@ -15,10 +15,8 @@ export function FormDialog({
   return (
     <GlassDialog open={open} onOpenChange={onOpenChange} dismissible={!busy}>
       <GlassDialogContent className="max-h-[calc(100dvh-2rem)]">
-        <div className="flex items-center justify-between gap-3">
-          <GlassDialogTitle>{title}</GlassDialogTitle>
-          <GlassDialogClose disabled={busy}>Close</GlassDialogClose>
-        </div>
+        <GlassDialogTitle>{title}</GlassDialogTitle>
+        <GlassDialogClose className="self-start" disabled={busy}>Close</GlassDialogClose>
         <div className="min-h-0 overflow-y-auto p-1 pb-3">{children}</div>
       </GlassDialogContent>
     </GlassDialog>
