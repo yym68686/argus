@@ -10,6 +10,7 @@ interface ConsoleFrameProps {
   header?: ReactNode;
   history?: ReactNode;
   wide?: boolean;
+  fitViewport?: boolean;
   children: ReactNode;
 }
 
@@ -17,6 +18,7 @@ interface ConsoleShellProps {
   title: string;
   subtitle?: string;
   compactHeader?: boolean;
+  fitViewport?: boolean;
   actions?: ReactNode;
   wide?: boolean;
   children: ReactNode;
@@ -34,22 +36,26 @@ const pageCopy: Record<string, [string, string]> = {
   Nodes: ["Administration", "Inspect connected nodes and their current status."],
 };
 
-export function ConsoleFrame({ header, history, wide = false, children }: ConsoleFrameProps) {
+export function ConsoleFrame({ header, history, wide = false, fitViewport = false, children }: ConsoleFrameProps) {
   return (
-    <div className="grid min-h-dvh min-w-0 overflow-x-clip lg:grid-cols-[14rem_minmax(0,1fr)]">
-      <aside aria-label="Workspace sidebar" className="sticky top-0 hidden h-dvh min-w-0 flex-col gap-5 self-start border-r border-black/10 bg-neutral-50 p-4 dark:border-white/10 dark:bg-neutral-900 lg:flex">
+    <div className={fitViewport
+      ? "grid h-dvh min-w-0 grid-rows-[auto_minmax(0,1fr)] overflow-clip lg:grid-cols-[14rem_minmax(0,1fr)] lg:grid-rows-1"
+      : "grid min-h-dvh min-w-0 overflow-x-clip lg:grid-cols-[14rem_minmax(0,1fr)]"}>
+      <aside aria-label="Workspace sidebar" className={`sticky top-0 hidden min-w-0 flex-col gap-5 self-start ${fitViewport ? "h-full" : "h-dvh"} border-r border-black/10 bg-neutral-50 p-4 dark:border-white/10 dark:bg-neutral-900 lg:flex`}>
         <Link href="/dashboard" prefetch={false} className="inline-flex w-fit items-center px-2 py-1"><Brand /></Link>
         <div className="min-h-0 flex-1 overflow-y-auto p-1">
           <ConsoleNav />
         </div>
         <ConsoleAccount />
       </aside>
-      <header className="flex min-w-0 items-center justify-between gap-3 border-b border-black/10 px-5 py-3 dark:border-white/10 lg:hidden">
+      <header className={`flex min-w-0 items-center justify-between gap-3 border-b border-black/10 px-5 py-3 dark:border-white/10 lg:hidden ${fitViewport ? "[@media(max-height:560px)]:py-1" : ""}`}>
         <Link href="/dashboard" prefetch={false} className="inline-flex items-center"><Brand /></Link>
         <MobileConsoleNavigation />
       </header>
-      <main id="argus-main" tabIndex={-1} className={`@container mx-auto w-full min-w-0 px-5 py-6 md:px-8 lg:py-8 ${wide ? "max-w-[100rem]" : "max-w-6xl"}`}>
-        <div className="grid min-w-0 content-start gap-6">
+      <main id="argus-main" tabIndex={-1} className={`@container mx-auto w-full min-w-0 px-5 py-6 md:px-8 lg:py-8 ${wide ? "max-w-[100rem]" : "max-w-6xl"} ${fitViewport ? "min-h-0 overflow-clip [@media(max-height:560px)]:py-3" : ""}`}>
+        <div className={fitViewport
+          ? "grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-4 [@media(max-height:560px)]:gap-2"
+          : "grid min-w-0 content-start gap-6"}>
           {header ? <header className="min-w-0">{header}</header> : null}
           {history ? <ContentSection title="History">{history}</ContentSection> : null}
           {children}
@@ -59,11 +65,12 @@ export function ConsoleFrame({ header, history, wide = false, children }: Consol
   );
 }
 
-export function ConsoleShell({ title, subtitle, actions, compactHeader, wide, children }: ConsoleShellProps) {
+export function ConsoleShell({ title, subtitle, actions, compactHeader, fitViewport, wide, children }: ConsoleShellProps) {
   const [category, copy] = pageCopy[title] ?? ["Control plane", ""];
   return (
     <ConsoleFrame
       wide={wide}
+      fitViewport={fitViewport}
       header={
         <div className={`flex min-w-0 flex-wrap justify-between gap-4 ${compactHeader ? "items-center" : "items-end"}`}>
           <div className="min-w-0">

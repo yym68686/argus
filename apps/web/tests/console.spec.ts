@@ -359,13 +359,15 @@ test("Users toolbar searches the full directory and paginates without a list scr
     expect(bounds.y + bounds.height).toBeGreaterThan(headingBounds.y);
   }
 
-  await expect(table.getByRole("row")).toHaveCount(11);
-  await expect(pager.getByText("1–10 of 18")).toBeVisible();
+  await expect.poll(() => table.getByRole("row").count()).toBeGreaterThan(11);
+  const firstPageSize = await table.getByRole("row").count() - 1;
+  expect(firstPageSize).toBeGreaterThan(10);
+  await expect(pager.getByText(`1–${firstPageSize} of 18`)).toBeVisible();
   await expect(previous).toBeDisabled();
   await expect(table.getByText("page-user-16@example.test")).toHaveCount(0);
   await next.click();
-  await expect(table.getByRole("row")).toHaveCount(9);
-  await expect(pager.getByText("11–18 of 18")).toBeVisible();
+  await expect(table.getByRole("row")).toHaveCount(19 - firstPageSize);
+  await expect(pager.getByText(`${firstPageSize + 1}–18 of 18`)).toBeVisible();
   await expect(next).toBeDisabled();
   await expect(table.getByText("page-user-16@example.test")).toBeVisible();
 
@@ -376,7 +378,7 @@ test("Users toolbar searches the full directory and paginates without a list scr
   await search.fill("not-a-user");
   await expect(page.getByText("No matching users")).toBeVisible();
   await page.getByRole("button", { name: "Clear user search" }).click();
-  await expect(pager.getByText("1–10 of 18")).toBeVisible();
+  await expect(pager.getByText(`1–${firstPageSize} of 18`)).toBeVisible();
 
   await create.click();
   const modal = page.getByRole("dialog", { name: "New user", exact: true });
@@ -385,9 +387,61 @@ test("Users toolbar searches the full directory and paginates without a list scr
   await expect(modal).toBeHidden();
   await expect(create).toBeFocused();
   await expect(table.getByText("new@example.test")).toBeVisible();
-  await expect(pager.getByText("1–10 of 19")).toBeVisible();
+  await expect(pager.getByText(`1–${firstPageSize} of 19`)).toBeVisible();
   expect(requests.some(({ path, method }) => path === "/admin/users/7301/bootstrap" && method === "POST")).toBe(true);
   expect(unknown).toEqual([]);
+});
+
+test("Users fits the viewport and keeps all visible rows and pagination accessible when resized", async ({ page }) => {
+  await mockGateway(page, { webgl: false, extraUsers: 38 });
+  await page.goto("/users");
+  const roster = page.getByRole("region", { name: "User directory" });
+  const pager = page.getByRole("navigation", { name: "User pagination" });
+  const rows = roster.getByRole("row").filter({ has: page.getByRole("rowheader") });
+  const next = pager.getByRole("button", { name: "Next page" });
+
+  const expectFitsViewport = async () => {
+    await expect.poll(() => page.evaluate(() => {
+      const root = document.scrollingElement!;
+      const main = document.querySelector("main")!;
+      const roster = document.querySelector('[aria-label="User directory"]')!;
+      const table = roster.querySelector("table")!;
+      const pager = document.querySelector('[aria-label="User pagination"]')!;
+      return root.scrollHeight <= root.clientHeight
+        && Math.abs(main.getBoundingClientRect().bottom - window.innerHeight) <= 1
+        && table.getBoundingClientRect().bottom <= roster.getBoundingClientRect().bottom + 1
+        && pager.getBoundingClientRect().bottom <= window.innerHeight
+        && window.innerHeight - pager.getBoundingClientRect().bottom < 70;
+    })).toBe(true);
+  };
+
+  await expect(rows.first()).toBeVisible();
+  await expect.poll(() => rows.count()).toBeGreaterThan(10);
+  await expectFitsViewport();
+  const tallCount = await rows.count();
+  await next.click();
+  const previousFirstUser = await rows.first().getByRole("rowheader").innerText();
+  await page.setViewportSize({ width: 1440, height: 550 });
+  await expect.poll(() => rows.count()).toBeLessThan(tallCount);
+  await expectFitsViewport();
+  await expect(rows.getByRole("rowheader", { name: previousFirstUser, exact: true })).toBeVisible();
+
+  await page.setViewportSize({ width: 375, height: 300 });
+  await expectFitsViewport();
+  const menuButton = rows.last().getByRole("button", { name: /^Actions for/ });
+  await expect(menuButton).toBeInViewport();
+  await menuButton.click();
+  await expect(page.getByRole("menuitem", { name: "View details" })).toBeInViewport();
+  await page.keyboard.press("Escape");
+
+  const search = page.getByRole("searchbox", { name: "Search users" });
+  await search.fill("member@example.test");
+  await expect(rows).toHaveCount(1);
+  await expectFitsViewport();
+  await expect(pager.getByText("Page 1 of 1")).toBeVisible();
+  await roster.hover();
+  await page.mouse.wheel(0, 500);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
 });
 
 test("Users can ban and unban a specific row, and must confirm a ban", async ({ page }) => {

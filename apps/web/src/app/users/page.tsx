@@ -25,7 +25,7 @@ import { formatCompact, formatInt, formatRelative, formatWhen } from "@/lib/form
 import { cn } from "@/lib/utils";
 import { gatewayFetchJson, useGatewayWsUrlState } from "@/lib/gateway";
 
-const USERS_PER_PAGE = 10;
+const DEFAULT_USERS_PER_PAGE = 1;
 
 function agentProvisioningState(agent: Pick<AdminAgentEntry, "provisioningState">): "pending" | "ready" | "failed" {
   const normalized = String(agent.provisioningState || "").trim().toLowerCase();
@@ -125,7 +125,8 @@ export default function UsersPage() {
   const [detailBusy, setDetailBusy] = React.useState(false);
   const [detailError, setDetailError] = React.useState<string | null>(null);
   const [query, setQuery] = React.useState("");
-  const [page, setPage] = React.useState(1);
+  const [pageOffset, setPageOffset] = React.useState(0);
+  const [pageSize, setPageSize] = React.useState(DEFAULT_USERS_PER_PAGE);
   const [bootstrapOpen, setBootstrapOpen] = React.useState(false);
   const [bootstrapUserId, setBootstrapUserId] = React.useState("");
   const [agentComposerOpen, setAgentComposerOpen] = React.useState(false);
@@ -825,11 +826,34 @@ export default function UsersPage() {
     user.userId, user.email, user.username, user.telegramProfile?.userId,
     user.telegramProfile?.username, user.telegramProfile?.displayName, user.privateChatKey,
   ].some((value) => String(value ?? "").toLowerCase().includes(search))) : users;
-  const pageCount = Math.max(1, Math.ceil(matches.length / USERS_PER_PAGE));
-  const currentPage = Math.min(page, pageCount);
-  if (currentPage !== page) setPage(currentPage);
-  const pageStart = (currentPage - 1) * USERS_PER_PAGE;
-  const visibleUsers = matches.slice(pageStart, pageStart + USERS_PER_PAGE);
+  const pageCount = Math.max(1, Math.ceil(matches.length / pageSize));
+  const currentPage = Math.min(Math.floor(pageOffset / pageSize) + 1, pageCount);
+  const pageStart = (currentPage - 1) * pageSize;
+  if (pageOffset && pageOffset >= matches.length) setPageOffset(pageStart);
+  const visibleUsers = matches.slice(pageStart, pageStart + pageSize);
+  const showTable = showUsersSkeleton || visibleUsers.length > 0;
+
+  React.useLayoutEffect(() => {
+    const container = rosterRegion.current;
+    const table = container?.querySelector("table");
+    if (!container || !table) return;
+
+    const fitRows = () => {
+      const headerHeight = table.tHead?.getBoundingClientRect().height ?? 0;
+      const rowHeight = table.tBodies[0]?.rows[0]?.getBoundingClientRect().height ?? 0;
+      if (rowHeight === 0) return;
+      // Reserve a pixel for the collapsed table borders and subpixel rounding.
+      const availableHeight = container.getBoundingClientRect().height - headerHeight - 1;
+      setPageSize(Math.max(1, Math.floor(availableHeight / rowHeight)));
+    };
+
+    const observer = new ResizeObserver(fitRows);
+    observer.observe(container);
+    observer.observe(table);
+    fitRows();
+    return () => observer.disconnect();
+  }, [showTable]);
+
   const selectedUser = selectedUserId
     ? detail?.user.userId === selectedUserId
       ? detail.user
@@ -842,9 +866,10 @@ export default function UsersPage() {
     <ConsoleShell
       title="Users"
       compactHeader
+      fitViewport
       wide
       actions={
-        <div className="grid w-[min(100cqw,24rem)] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 @lg:w-[29rem]">
+        <div className="grid w-[min(100cqw,24rem)] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 @lg:w-[29rem] [@media(max-height:560px)]:max-w-[calc(100cqw_-_6.25rem)]">
           <Button
             type="button"
             variant="secondary"
@@ -863,7 +888,7 @@ export default function UsersPage() {
             clearLabel="Clear user search"
             aria-label="Search users"
             value={query}
-            onValueChange={(value) => { setQuery(value); setPage(1); }}
+            onValueChange={(value) => { setQuery(value); setPageOffset(0); }}
             placeholder="Search users"
             spellCheck={false}
           />
@@ -874,10 +899,14 @@ export default function UsersPage() {
         </div>
       }
     >
-      <div className="min-w-0 space-y-4">
-        {usersError ? <InlineError message={usersError} /> : null}
-        <div ref={rosterRegion} tabIndex={-1} role="region" aria-label="User directory" aria-busy={usersBusy}>
-          {showUsersSkeleton || visibleUsers.length ? (
+      <div className="flex min-h-0 min-w-0 flex-col gap-4 [@media(max-height:560px)]:gap-2">
+        {usersError && showTable ? (
+          <p role="alert" title={usersError} className="shrink-0 truncate text-sm text-red-700 dark:text-red-300">
+            {usersError}
+          </p>
+        ) : null}
+        <div ref={rosterRegion} tabIndex={-1} role="region" aria-label="User directory" aria-busy={usersBusy} className="min-h-0 flex-1">
+          {showTable ? (
             <table className="w-full table-fixed border-collapse text-sm [&_td]:px-1 [&_td]:py-2 [&_th]:px-1 @lg:[&_td]:px-2 @lg:[&_th]:px-2">
               <caption className="sr-only">User directory</caption>
               <thead className="text-left text-xs text-neutral-600 dark:text-neutral-400 [&_th]:border-y [&_th]:border-black/10 [&_th]:py-3 [&_th]:font-medium dark:[&_th]:border-white/10">
@@ -900,7 +929,7 @@ export default function UsersPage() {
                 </tr>
               </thead>
               <tbody className="[&_td]:border-b [&_td]:border-black/10 [&_th]:border-b [&_th]:border-black/10 dark:[&_td]:border-white/10 dark:[&_th]:border-white/10">
-                {showUsersSkeleton ? <UsersRosterSkeleton /> : visibleUsers.map((user) => (
+                {showUsersSkeleton ? <UsersRosterSkeleton count={Math.min(pageSize, 3)} /> : visibleUsers.map((user) => (
                   <UserRosterRow
                     key={user.userId}
                     user={user}
@@ -914,21 +943,23 @@ export default function UsersPage() {
                 ))}
               </tbody>
             </table>
-          ) : !usersError ? (
+          ) : usersError ? (
+            <InlineError message={usersError} />
+          ) : (
             <EmptyState title={search ? "No matching users" : "No users"} />
-          ) : null}
+          )}
         </div>
         {matches.length > 0 ? (
-          <nav aria-label="User pagination" className="flex flex-wrap items-center justify-between gap-2">
+          <nav aria-label="User pagination" className="flex flex-none flex-wrap items-center justify-between gap-2">
             <p role="status" className="text-sm tabular-nums text-neutral-600 dark:text-neutral-400">
               {pageStart + 1}–{pageStart + visibleUsers.length} of {matches.length}
             </p>
             <div className="flex items-center gap-2">
-              <Button type="button" size="sm" variant="secondary" aria-label="Previous page" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>
+              <Button type="button" size="sm" variant="secondary" aria-label="Previous page" disabled={currentPage === 1} onClick={() => setPageOffset(pageStart - pageSize)}>
                 <ChevronLeft aria-hidden />
               </Button>
               <span className="text-sm tabular-nums">Page {currentPage} of {pageCount}</span>
-              <Button type="button" size="sm" variant="secondary" aria-label="Next page" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>
+              <Button type="button" size="sm" variant="secondary" aria-label="Next page" disabled={currentPage === pageCount} onClick={() => setPageOffset(pageStart + pageSize)}>
                 <ChevronRight aria-hidden />
               </Button>
             </div>
@@ -1608,12 +1639,12 @@ function UserRosterRow({
   );
 }
 
-function UsersRosterSkeleton() {
+function UsersRosterSkeleton({ count }: { count: number }) {
   return (
     <>
-      {Array.from({ length: 3 }, (_, index) => (
+      {Array.from({ length: count }, (_, index) => (
         <tr key={index} aria-hidden="true">
-          <td colSpan={15}><Skeleton className="my-2 h-3 w-40" /></td>
+          <td colSpan={15}><div className="flex h-8 items-center"><Skeleton className="h-3 w-40" /></div></td>
         </tr>
       ))}
     </>
