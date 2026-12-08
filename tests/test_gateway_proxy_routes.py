@@ -182,6 +182,22 @@ class GatewayProxyRouteTests(unittest.IsolatedAsyncioTestCase):
                 argus_app.openai_codex_models_proxy(request)
             self.assertEqual(caught.exception.status_code, 502)
 
+    async def test_configure_native_live_session_sets_model_catalog_url(self):
+        live = mock.Mock(metadata={}, workspace_runtime_path=None)
+        placement = mock.Mock(workspace_path=None)
+        with (
+            mock.patch.dict(argus_app.os.environ, {"ARGUS_OPENAI_TOKEN": "fixture-master"}),
+            mock.patch.object(argus_app, "_public_gateway_base_url", return_value="https://argus.example"),
+            mock.patch.object(argus_app, "_resolve_agent_model_for_session", return_value="gpt-5.5"),
+            mock.patch.object(argus_app, "_live_session_rpc", new=mock.AsyncMock()) as rpc,
+        ):
+            await argus_app._configure_native_live_session("sess_native", live, placement)
+        rpc.assert_awaited_once()
+        edits = rpc.await_args.args[2]["edits"]
+        provider_edit = next(e for e in edits if e["keyPath"] == "model_providers.OpenAI")
+        self.assertEqual(provider_edit["value"]["base_url"], "https://argus.example/openai/v1")
+        self.assertEqual(provider_edit["value"]["model_catalog_url"], "https://argus.example/openai/v1/models")
+
     def test_codex_models_does_not_accept_unscoped_or_untrusted_requests(self):
         master = "fixture-master"
         token = argus_app._openai_proxy_derive_session_token(master, "sess_123")

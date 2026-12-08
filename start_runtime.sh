@@ -20,6 +20,13 @@ cleanup() {
 
 trap cleanup TERM INT
 
+APP_WORKSPACE_DIR="${APP_WORKSPACE:-/workspace}"
+CODEX_HOME_DIR="${CODEX_HOME:-$APP_WORKSPACE_DIR/.codex}"
+CODEX_CONFIG_SEED_SCRIPT="${ARGUS_CODEX_CONFIG_SEED_SCRIPT:-/app/seed_codex_config.py}"
+if command -v codex >/dev/null 2>&1 && [ -f "$CODEX_CONFIG_SEED_SCRIPT" ] && command -v python3 >/dev/null 2>&1; then
+  python3 "$CODEX_CONFIG_SEED_SCRIPT" "$CODEX_HOME_DIR" || true
+fi
+
 if command -v sshd >/dev/null 2>&1; then
   mkdir -p /run/sshd /root/.ssh /workspace/.argus
   chmod 700 /root/.ssh 2>/dev/null || true

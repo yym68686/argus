@@ -24390,6 +24390,7 @@ async def _configure_native_live_session(
                     "value": {
                         "name": "OpenAI",
                         "base_url": f"{public_base}/openai/v1",
+                        "model_catalog_url": f"{public_base}/openai/v1/models",
                         "wire_api": "responses",
                         "env_key": "ARGUS_OPENAI_TOKEN",
                         "requires_openai_auth": False,
