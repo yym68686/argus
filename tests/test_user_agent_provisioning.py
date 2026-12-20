@@ -1,9 +1,11 @@
 import asyncio
 import importlib.util
+import json
 import os
 import pathlib
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -26,7 +28,7 @@ class InMemoryStateStore:
     async def load(self):
         return self.state
 
-    async def update(self, fn):
+    async def update(self, fn, *, skip_unchanged=False):
         fn(self.state)
         return self.state
 
@@ -659,6 +661,140 @@ class UserAgentProvisioningTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("u2-example", state.agents)
         self.assertEqual(state.pending_agent_runtime_cleanup, {})
         self.assertTrue(workspace.is_dir())
+
+    async def test_session_delete_accepts_once_and_waits_for_fugue_before_removing_references(self) -> None:
+        sid = "3416ab8781ab"
+        aid = "u1-main"
+        st = self.manager._store.state
+        st.sessions[sid] = argus_app.PersistedSessionAutomation(owner_user_id=1, placement=argus_app.SessionPlacement(kind="fugue"))
+        st.agents[aid] = argus_app.PersistedAgentRuntime(
+            agent_id=aid, session_id=sid, owner_user_id=1, workspace_host_path="", created_at_ms=1,
+        )
+        st.chat_bindings["1"] = aid
+        release = threading.Event()
+        started = threading.Event()
+
+        def slow_delete(session_id, force, *, wait_for_removal, expected_app_ids, archived_app_id):
+            self.assertEqual(archived_app_id, "app_original")
+            self.assertEqual(session_id, sid)
+            self.assertTrue(force and wait_for_removal)
+            self.assertEqual(expected_app_ids, ("app_original",))
+            started.set()
+            return release.wait(3)
+
+        with (
+            mock.patch.object(argus_app.app.state, "automation", self.manager, create=True),
+            mock.patch.object(argus_app, "_http_require_token") as admin_auth,
+            mock.patch.object(argus_app, "_http_require_auth"),
+            mock.patch.object(argus_app, "_principal_can_access_session", return_value=True) as permitted,
+            mock.patch.object(argus_app, "_active_runtime_provider_modes", return_value={"fugue"}),
+            mock.patch.object(argus_app, "_fugue_cfg"),
+            mock.patch.object(argus_app, "_fugue_find_session_apps_sync", return_value=[{"id": "app_original"}]) as discovery,
+            mock.patch.object(argus_app, "_fugue_list_argus_sessions_sync", return_value=[]),
+            mock.patch.object(argus_app, "_try_archive_running_fugue_workspace", return_value=True),
+            mock.patch.object(argus_app, "_fugue_delete_session_sync", side_effect=slow_delete) as remove,
+        ):
+            try:
+                result = await asyncio.wait_for(argus_app.admin_delete_session(sid, make_request()), timeout=0.5)
+                self.assertEqual(result.status_code, 202)
+                self.assertEqual(json.loads(result.body), {"ok": True, "status": "deleting", "sessionId": sid})
+                self.assertTrue(await asyncio.to_thread(started.wait, 1))
+                repeated = await asyncio.wait_for(argus_app.delete_session(sid, make_request()), timeout=0.5)
+                self.assertEqual(repeated.status_code, 202)
+                admin_auth.assert_called_once()
+                permitted.assert_called_once()
+                discovery.assert_called_once()
+                remove.assert_called_once()
+                self.assertTrue(self.manager._has_drain_work())
+                self.assertEqual(st.chat_bindings["1"], aid)
+                rows = await argus_app._list_managed_sessions_for_user(1)
+                self.assertEqual([(row["agentId"], row["status"]) for row in rows], [(aid, "deleting")])
+                self.assertEqual(await argus_app._list_managed_sessions_for_user(2), [])
+                with self.assertRaisesRegex(KeyError, "being deleted"):
+                    await asyncio.wait_for(argus_app._with_session_provision_lock(sid, mock.AsyncMock()), timeout=0.5)
+            finally:
+                release.set()
+            await self.manager._agent_cleanup_tasks[sid]
+            self.assertNotIn(sid, st.sessions)
+            self.assertNotIn(aid, st.agents)
+            self.assertNotIn("1", st.chat_bindings)
+            self.assertEqual(await argus_app._list_managed_sessions(), [])
+
+    async def test_session_delete_resumes_after_restart_and_preserves_ownership_on_failure(self) -> None:
+        sid = "3416ab8781ab"
+        state_path = pathlib.Path(self.tmpdir.name) / "state.db"
+        first = argus_app._SQLiteAutomationStateStore(state_path)
+        await first.load()
+        self.manager._store = first
+        first.state.sessions[sid] = argus_app.PersistedSessionAutomation(owner_user_id=1, placement=argus_app.SessionPlacement(kind="fugue"))
+        with (
+            mock.patch.object(argus_app.app.state, "automation", self.manager, create=True),
+            mock.patch.object(argus_app, "_active_runtime_provider_modes", return_value={"fugue"}),
+            mock.patch.object(argus_app, "_fugue_cfg"),
+            mock.patch.object(argus_app, "_fugue_find_session_apps_sync", return_value=[{"id": "app_original"}]),
+            mock.patch.object(argus_app, "_fugue_list_argus_sessions_sync", return_value=[{"sessionId": sid, "status": "deployed"}]),
+            mock.patch.object(argus_app, "_try_archive_running_fugue_workspace", return_value=False),
+            mock.patch.object(argus_app, "_fugue_delete_session_sync", side_effect=[RuntimeError("storage busy"), True]) as remove,
+        ):
+            with mock.patch.object(self.manager, "_schedule_user_agent_cleanup"):
+                await self.manager.queue_fugue_session_deletion(sid)
+            restored = argus_app._SQLiteAutomationStateStore(state_path)
+            await restored.load()
+            self.manager._store = restored
+            self.assertEqual(restored.state.sessions[sid].deletion_app_ids, ("app_original",))
+            retry_loop = asyncio.create_task(self.manager._retry_agent_runtime_cleanup())
+            try:
+                await asyncio.sleep(0)
+                with self.assertLogs(argus_app.log, level="ERROR"):
+                    await self.manager._agent_cleanup_tasks[sid]
+            finally:
+                retry_loop.cancel()
+                await asyncio.gather(retry_loop, return_exceptions=True)
+            await restored.load()
+            self.assertFalse(self.manager.session_deletion_pending(sid))
+            self.assertEqual(restored.state.sessions[sid].owner_user_id, 1)
+            self.assertEqual((await argus_app._list_managed_sessions())[0]["status"], "delete_failed")
+            self.manager._schedule_user_agent_cleanup(sid)
+            self.assertNotIn(sid, self.manager._agent_cleanup_tasks)
+            await self.manager.queue_fugue_session_deletion(sid)
+            await self.manager._agent_cleanup_tasks[sid]
+            self.assertEqual(remove.call_count, 2)
+            await restored.load()
+            self.assertNotIn(sid, restored.state.sessions)
+
+    async def test_delete_with_stale_container_id_does_not_schedule_replacement(self) -> None:
+        sid = "3416ab8781ab"
+        with (
+            mock.patch.object(argus_app.app.state, "automation", self.manager, create=True),
+            mock.patch.object(argus_app, "_http_require_token"),
+            mock.patch.object(argus_app, "_provision_mode", return_value="fugue"),
+            mock.patch.object(argus_app, "_fugue_cfg"),
+            mock.patch.object(argus_app, "_fugue_find_session_apps_sync", return_value=[{"id": "app_new"}]),
+        ):
+            with self.assertRaises(argus_app.HTTPException) as raised:
+                await argus_app.admin_delete_session(sid, make_request("expectedContainerId=app_old"))
+            self.assertEqual(raised.exception.status_code, 409)
+            self.assertFalse(self.manager._agent_cleanup_tasks)
+            self.assertNotIn(sid, self.manager._store.state.sessions)
+
+    async def test_session_delete_owner_and_missing_checks_precede_cleanup(self) -> None:
+        sid = "3416ab8781ab"
+        with (
+            mock.patch.object(argus_app.app.state, "automation", self.manager, create=True),
+            mock.patch.object(argus_app, "_http_require_auth"),
+            mock.patch.object(argus_app, "_principal_can_access_session", side_effect=[False, True]),
+            mock.patch.object(argus_app, "_provision_mode", return_value="fugue"),
+            mock.patch.object(argus_app, "_fugue_cfg"),
+            mock.patch.object(argus_app, "_fugue_find_session_apps_sync", return_value=[]) as discovery,
+            mock.patch.object(argus_app, "_fugue_delete_session_sync") as remove,
+        ):
+            for _ in range(2):
+                with self.assertRaises(argus_app.HTTPException) as raised:
+                    await argus_app.delete_session(sid, make_request())
+                self.assertEqual(raised.exception.status_code, 404)
+            discovery.assert_called_once()
+            remove.assert_not_called()
+            self.assertFalse(self.manager._agent_cleanup_tasks)
 
     async def test_delete_session_references_removes_main_agent_and_private_binding(self) -> None:
         async def fake_ensure_live_session(session_id: str, *, allow_create: bool):

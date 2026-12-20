@@ -139,3 +139,16 @@ test("failed provisioning exposes the gateway message without sending initialize
   expect(sent).toEqual([]);
   expect(attempts).toBe(1);
 });
+
+test("workbench leaves a deleting session disconnected without creating another", async ({ page }) => {
+  const gateway = await interactiveGateway(page);
+  await page.route("**/sessions", (route) => route.fulfill({ json: { ok: true, sessions: [
+    { sessionId: "session-a", name: "Deleting runtime", status: "deleting" },
+  ] } }));
+  await page.goto("/workbench");
+  await expect(page.getByText("Deleting", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Deleting runtime", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Session menu for Deleting runtime" }).click();
+  await expect(page.getByRole("menuitem", { name: "Delete session" })).toHaveAttribute("aria-disabled", "true");
+  expect(gateway.calls).toEqual([]);
+});

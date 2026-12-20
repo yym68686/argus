@@ -1,17 +1,18 @@
 "use client";
 
-import { useT, translateNow } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import * as React from "react";
 import { RefreshCw } from "lucide-react";
 import { toast } from "@/components/argus-ui/notifications";
 
+import { useSessionDeletion } from "@/components/argus-ui/use-session-deletion";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { useAuth } from "@/components/admin-gate";
 import { InlineError } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button } from "@/components/argus-ui/controls";
-import { type AdminSessionRow, type AdminUserSummary, deleteAdminSession, fetchAdminSessions, fetchAdminUsers } from "@/lib/admin";
-import { SessionDirectory, sessionDisplayName } from "@/components/argus-ui/session-directory";
+import { type AdminSessionRow, type AdminUserSummary, fetchAdminSessions, fetchAdminUsers } from "@/lib/admin";
+import { SessionDirectory } from "@/components/argus-ui/session-directory";
 import { useGatewayWsUrlState } from "@/lib/gateway";
 
 function ownerDisplayValue(session: AdminSessionRow, usersById: Map<number, AdminUserSummary>): string {
@@ -33,7 +34,7 @@ export default function SessionFleetPage() {
   const [sessions, setSessions] = React.useState<AdminSessionRow[] | null>(null);
   const [users, setUsers] = React.useState<AdminUserSummary[]>([]);
   const [loading, setLoading] = React.useState(true);
-  const [deletingId, setDeletingId] = React.useState<string | null>(null);
+  const { deletingId, handleDelete } = useSessionDeletion({ wsUrl, admin: true, sessions, setSessions, confirm, loading });
   const [error, setError] = React.useState<string | null>(null);
 
   const refresh = React.useCallback(
@@ -49,7 +50,8 @@ export default function SessionFleetPage() {
         if (sessionsResult.status === "rejected") {
           throw sessionsResult.reason;
         }
-        setSessions(Array.isArray(sessionsResult.value.sessions) ? sessionsResult.value.sessions : []);
+        if (!Array.isArray(sessionsResult.value.sessions)) throw new Error("The gateway returned an unexpected response.");
+        setSessions(sessionsResult.value.sessions);
         if (usersResult.status === "fulfilled") {
           setUsers(Array.isArray(usersResult.value.users) ? usersResult.value.users : []);
         } else {
@@ -80,35 +82,6 @@ export default function SessionFleetPage() {
     void run();
   }, [refresh, wsUrl]);
 
-  const handleDelete = React.useCallback(
-    async (session: AdminSessionRow, trigger: HTMLElement) => {
-      const sessionId = String(session.sessionId || "").trim();
-      if (!sessionId || !wsUrl.trim()) return;
-      const label = sessionDisplayName(session);
-      const confirmed = await confirm({
-        title: "Delete session?",
-        body: translateNow("Delete {0}? This removes the runtime session from the gateway.", label),
-        confirmLabel: "Delete session",
-        tone: "destructive",
-      }, trigger);
-      if (!confirmed) return;
-      setDeletingId(sessionId);
-      setError(null);
-      try {
-        await deleteAdminSession(wsUrl, sessionId);
-        toast.success("Session deleted");
-        await refresh({ notify: false });
-      } catch (nextError) {
-        const message = (nextError as Error)?.message || String(nextError);
-        setError(message);
-        toast.error(message);
-      } finally {
-        setDeletingId(null);
-      }
-    },
-    [confirm, refresh, wsUrl],
-  );
-
   const usersById = React.useMemo(() => {
     const next = new Map<number, AdminUserSummary>();
     for (const item of users) {
@@ -125,7 +98,7 @@ export default function SessionFleetPage() {
     <ConsoleShell
       title={t("All Sessions")}
       actions={
-        <Button type="button" variant="secondary" onClick={() => void refresh({ notify: true })} disabled={loading}>
+        <Button type="button" variant="secondary" onClick={() => void refresh({ notify: true })} disabled={loading || !!deletingId}>
           <RefreshCw className="h-4 w-4" />
           {t("Refresh")}
         </Button>

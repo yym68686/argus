@@ -774,7 +774,7 @@ class FugueApiHelperTests(unittest.TestCase):
             ],
         }
 
-        def fake_list_workspace_tree_sync(patched_cfg, session_id, relative_path, *, depth):
+        def fake_list_workspace_tree_sync(patched_cfg, session_id, relative_path, *, depth, app_data):
             self.assertIs(patched_cfg, cfg)
             self.assertEqual(session_id, "3416ab8781ab")
             calls.append((relative_path, depth))
@@ -821,7 +821,7 @@ class FugueApiHelperTests(unittest.TestCase):
             )
 
         self.assertEqual(entries, [{"kind": "directory", "path": "/tmp/not-workspace"}])
-        list_tree.assert_called_once_with(cfg, "3416ab8781ab", "skills", depth=1)
+        list_tree.assert_called_once_with(cfg, "3416ab8781ab", "skills", depth=1, app_data=None)
 
     def test_fugue_pull_workspace_snapshot_archives_root_tree(self) -> None:
         cfg = argus_app.FugueProvisionConfig(
@@ -843,15 +843,17 @@ class FugueApiHelperTests(unittest.TestCase):
             ],
         }
 
-        def fake_list_workspace_tree_sync(patched_cfg, session_id, relative_path, *, depth):
+        def fake_list_workspace_tree_sync(patched_cfg, session_id, relative_path, *, depth, app_data):
             self.assertIs(patched_cfg, cfg)
             self.assertEqual(session_id, "3416ab8781ab")
+            self.assertEqual(app_data, {"id": "app_archive"})
             self.assertEqual(depth, 1)
             return tree_entries.get(relative_path, [])
 
-        def fake_read_workspace_file_result_sync(patched_cfg, session_id, relative_path, *, max_bytes):
+        def fake_read_workspace_file_result_sync(patched_cfg, session_id, relative_path, *, max_bytes, app_data):
             self.assertIs(patched_cfg, cfg)
             self.assertEqual(session_id, "3416ab8781ab")
+            self.assertEqual(app_data, {"id": "app_archive"})
             self.assertGreaterEqual(max_bytes, 1)
             return f"{relative_path}\n".encode("utf-8"), False
 
@@ -861,7 +863,7 @@ class FugueApiHelperTests(unittest.TestCase):
                 mock.patch.object(argus_app, "_fugue_list_workspace_tree_sync", side_effect=fake_list_workspace_tree_sync),
                 mock.patch.object(argus_app, "_fugue_read_workspace_file_result_sync", side_effect=fake_read_workspace_file_result_sync),
             ):
-                pulled = argus_app._fugue_pull_workspace_snapshot_sync(cfg, "3416ab8781ab", root)
+                pulled = argus_app._fugue_pull_workspace_snapshot_sync(cfg, "3416ab8781ab", root, app_data={"id": "app_archive"})
 
             self.assertEqual(pulled, 2)
             self.assertEqual((root / "AGENTS.md").read_text(encoding="utf-8"), "AGENTS.md\n")
@@ -1123,7 +1125,7 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             },
         ]
         delete_calls: list[tuple[str, str, dict[str, str] | None]] = []
-        archive_calls: list[tuple[str, pathlib.Path]] = []
+        archive_calls: list[tuple[str, pathlib.Path, str]] = []
 
         def fake_request_json_sync(patched_cfg, method, path, **kwargs):
             self.assertIs(patched_cfg, cfg)
@@ -1138,7 +1140,9 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(
                 argus_app,
                 "_fugue_pull_workspace_snapshot_sync",
-                side_effect=lambda patched_cfg, patched_session_id, root: archive_calls.append((patched_session_id, pathlib.Path(root))) or 2,
+                side_effect=lambda patched_cfg, patched_session_id, root, *, app_data: archive_calls.append(
+                    (patched_session_id, pathlib.Path(root), app_data["id"])
+                ) or 2,
             ),
         ):
             listed = argus_app._fugue_list_argus_sessions_sync()
@@ -1151,8 +1155,96 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(found)
         self.assertEqual(found["id"], "app_123")
         self.assertTrue(deleted)
-        self.assertEqual(archive_calls, [("3416ab8781ab", pathlib.Path(self.tmpdir.name))])
+        self.assertEqual(archive_calls, [("3416ab8781ab", pathlib.Path(self.tmpdir.name), "app_123")])
         self.assertEqual(delete_calls, [("DELETE", "/v1/apps/app_123", {"force": "true"})])
+
+    async def test_archive_running_workspace_reads_only_regular_files_without_provisioning(self) -> None:
+        sid = "3416ab8781ab"
+        root = pathlib.Path(self.tmpdir.name)
+        cfg = argus_app.FugueProvisionConfig(
+            base_url="https://fugue.invalid", token="token", project_id="project", runtime_id="runtime",
+            gateway_internal_host="gateway.internal",
+        )
+        app = {"id": "app_123", "project_id": "project", "name": f"argus-session-{sid}", "status": {"phase": "deployed"}}
+        live = mock.Mock(workspace_runtime_path="/workspace")
+        paths = []
+        (root / "dir").mkdir()
+        (root / "dir" / "data.tmp").write_bytes(b"keep")
+
+        async def rpc(runtime, method, params):
+            self.assertIs(runtime, live)
+            path = params["path"]
+            paths.append((method, path))
+            if method == "fs/readDirectory":
+                names = ["dir", "link", "large", "../outside", "/tmp/other"] if path == "/workspace" else ["empty", "data"]
+                return {"entries": [{"fileName": name} for name in names]}
+            if method == "fs/getMetadata":
+                return {"isSymlink": path.endswith("link"), "isFile": not path.endswith("dir"),
+                        "isDirectory": path.endswith("dir"), "sizeBytes": 11000000 if path.endswith("large") else 0}
+            self.assertEqual(method, "fs/readFile")
+            return {"dataBase64": "" if path.endswith("empty") else "aGVsbG8="}
+
+        with (
+            mock.patch.object(argus_app, "_resolve_workspace_mirror_root_for_session", return_value=root),
+            mock.patch.object(argus_app, "_fugue_cfg", return_value=cfg),
+            mock.patch.object(argus_app, "_fugue_get_app_sync", return_value=app),
+            mock.patch.object(argus_app, "_connect_fugue_runtime", return_value=live) as connect,
+            mock.patch.object(argus_app, "_fugue_find_or_create_session_app_sync") as provision,
+            mock.patch.object(argus_app, "_live_session_rpc", side_effect=rpc),
+        ):
+            self.assertTrue(await argus_app._try_archive_running_fugue_workspace(sid, "app_123"))
+            provision.assert_not_called()
+            connect.assert_awaited_once_with(cfg, sid, app)
+        self.assertEqual((root / "dir" / "empty").read_bytes(), b"")
+        self.assertEqual((root / "dir" / "data").read_bytes(), b"hello")
+        self.assertEqual((root / "dir" / "data.tmp").read_bytes(), b"keep")
+        self.assertEqual([path for method, path in paths if method == "fs/readFile"],
+                         ["/workspace/dir/empty", "/workspace/dir/data"])
+        self.assertTrue(all(path.startswith("/workspace") and ".." not in path for _, path in paths))
+
+    def test_fugue_cleanup_rejects_replacements_and_resumes_inflight_deletion(self) -> None:
+        sid = "3416ab8781ab"
+        with (
+            mock.patch.object(argus_app, "_fugue_cfg") as cfg,
+            mock.patch.object(argus_app, "_fugue_find_session_apps_sync", side_effect=[
+                [{"id": "app_replacement"}],
+                [{"id": "app_original", "status": {"phase": "deleting", "last_operation_id": "op_current"}}],
+                [],
+            ]),
+            mock.patch.object(argus_app, "_fugue_wait_for_app_removal_sync") as wait,
+            mock.patch.object(argus_app, "_fugue_request_json_sync") as request,
+            mock.patch.object(argus_app, "_fugue_pull_workspace_snapshot_sync") as archive,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "runtime changed"):
+                argus_app._fugue_delete_session_sync(sid, True, wait_for_removal=True, expected_app_ids=("app_original",))
+            for _ in range(2):
+                argus_app._fugue_delete_session_sync(sid, True, wait_for_removal=True, expected_app_ids=("app_original",))
+            request.assert_not_called()
+            archive.assert_not_called()
+            self.assertEqual(wait.call_args_list, [
+                mock.call(cfg.return_value, "app_original", "op_current"),
+                mock.call(cfg.return_value, "app_original", ""),
+            ])
+
+    def test_fugue_archive_failure_prevents_destructive_request_and_success_is_not_repeated(self) -> None:
+        sid = "3416ab8781ab"
+        with (
+            mock.patch.object(argus_app, "_fugue_cfg"),
+            mock.patch.object(argus_app, "_fugue_find_session_apps_sync", return_value=[{"id": "app_original"}]),
+            mock.patch.object(argus_app, "_resolve_workspace_mirror_root_for_session", return_value=pathlib.Path(self.tmpdir.name)),
+            mock.patch.object(argus_app, "_fugue_pull_workspace_snapshot_sync", side_effect=OSError("storage full")) as archive,
+            mock.patch.object(argus_app, "_fugue_request_json_sync", return_value={"operation": {"id": "op_1"}}) as request,
+            mock.patch.object(argus_app, "_fugue_wait_for_app_removal_sync") as wait,
+        ):
+            with self.assertRaisesRegex(OSError, "storage full"):
+                argus_app._fugue_delete_session_sync(sid, True, wait_for_removal=True, expected_app_ids=("app_original",))
+            request.assert_not_called()
+            self.assertTrue(argus_app._fugue_delete_session_sync(
+                sid, True, wait_for_removal=True, expected_app_ids=("app_original",), archived_app_id="app_original",
+            ))
+            archive.assert_called_once()
+            request.assert_called_once()
+            wait.assert_called_once()
 
     def test_fugue_removal_waits_for_the_app_to_disappear(self) -> None:
         cfg = mock.Mock()

@@ -7,6 +7,7 @@ import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
 import { PopoverClose, Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useSessionDeletion } from "@/components/argus-ui/use-session-deletion";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { Badge, InlineError } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
@@ -15,7 +16,6 @@ import type { AdminAgentEntry, AdminSessionRow } from "@/lib/admin";
 import { SessionDirectory, sessionDisplayName } from "@/components/argus-ui/session-directory";
 import { useGatewayWsUrlState } from "@/lib/gateway";
 import {
-  deleteMySession,
   fetchMyAgents,
   fetchMySessions,
   shareMyAgent,
@@ -52,7 +52,7 @@ export default function SessionsPage() {
   const [agentsState, setAgentsState] = React.useState<SelfAgentsResponse | null>(null);
   const [shareDraftByAgentId, setShareDraftByAgentId] = React.useState<Record<string, string>>({});
   const [loading, setLoading] = React.useState(true);
-  const [deletingId, setDeletingId] = React.useState<string | null>(null);
+  const { deletingId, handleDelete } = useSessionDeletion({ wsUrl, sessions, setSessions, confirm, loading });
   const [sharingAgentId, setSharingAgentId] = React.useState<string | null>(null);
   const [unsharingKey, setUnsharingKey] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -70,7 +70,8 @@ export default function SessionsPage() {
         if (sessionsResult.status === "rejected") {
           throw sessionsResult.reason;
         }
-        setSessions(Array.isArray(sessionsResult.value.sessions) ? sessionsResult.value.sessions : []);
+        if (!Array.isArray(sessionsResult.value.sessions)) throw new Error("The gateway returned an unexpected response.");
+        setSessions(sessionsResult.value.sessions);
         let shareLoadFailed = false;
         if (agentsResult.status === "fulfilled") {
           setAgentsState(agentsResult.value);
@@ -107,36 +108,6 @@ export default function SessionsPage() {
     };
     void run();
   }, [refresh, wsUrl]);
-
-  const handleDelete = React.useCallback(
-    async (session: AdminSessionRow, trigger: HTMLElement) => {
-      const sessionId = String(session.sessionId || "").trim();
-      if (!sessionId || !wsUrl.trim()) return;
-      const label = sessionDisplayName(session);
-      const confirmed = await confirm({
-        title: "Delete session?",
-        body: translateNow("Delete {0}? This removes the runtime session from your account.", label),
-        confirmLabel: "Delete session",
-        tone: "destructive",
-      }, trigger);
-      if (!confirmed) return;
-      setDeletingId(sessionId);
-      setError(null);
-      try {
-        await deleteMySession(wsUrl, sessionId);
-        setSessions((current) => current?.filter((item) => String(item.sessionId || "").trim() !== sessionId) ?? null);
-        toast.success("Session deleted");
-        await refresh({ notify: false });
-      } catch (nextError) {
-        const message = (nextError as Error)?.message || String(nextError);
-        setError(message);
-        toast.error(message);
-      } finally {
-        setDeletingId(null);
-      }
-    },
-    [confirm, refresh, wsUrl],
-  );
 
   const handleShare = React.useCallback(
     async (agentId: string) => {
@@ -213,7 +184,7 @@ export default function SessionsPage() {
     <ConsoleShell
       title={t("Sessions")}
       actions={
-        <Button type="button" variant="secondary" onClick={() => void refresh({ notify: true })} disabled={loading}>
+        <Button type="button" variant="secondary" onClick={() => void refresh({ notify: true })} disabled={loading || !!deletingId}>
           <RefreshCw className="h-4 w-4" />
           {t("Refresh")}
         </Button>

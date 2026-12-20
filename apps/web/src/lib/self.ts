@@ -2,6 +2,8 @@ import {
   type AdminAgentEntry,
   type AdminChannelEntry,
   type AdminSessionRow,
+  type SessionDeletionResponse,
+  sessionDeletePath,
   type UsageEventEntry,
   type UsageSummary,
 } from "@/lib/admin";
@@ -236,12 +238,12 @@ export function fetchMyAgents(wsUrl: string, options?: SelfAgentsOptions): Promi
   return gatewayFetchJson<SelfAgentsResponse>(wsUrl, `/me/agents${suffix}`);
 }
 
-export function fetchMySessions(wsUrl: string): Promise<SelfSessionsResponse> {
-  return gatewayFetchJson<SelfSessionsResponse>(wsUrl, "/sessions");
+export function fetchMySessions(wsUrl: string, signal?: AbortSignal): Promise<SelfSessionsResponse> {
+  return gatewayFetchJson<SelfSessionsResponse>(wsUrl, "/sessions", { signal });
 }
 
-export function deleteMySession(wsUrl: string, sessionId: string): Promise<{ ok: true; sessionId: string }> {
-  return gatewayFetchJson<{ ok: true; sessionId: string }>(wsUrl, `/sessions/${encodeURIComponent(sessionId)}`, {
+export function deleteMySession(wsUrl: string, sessionId: string, expectedContainerId?: string): Promise<SessionDeletionResponse> {
+  return gatewayFetchJson<SessionDeletionResponse>(wsUrl, sessionDeletePath(sessionId, expectedContainerId), {
     method: "DELETE",
   });
 }

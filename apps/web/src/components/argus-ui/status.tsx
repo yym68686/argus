@@ -12,6 +12,7 @@ const states = {
   starting: ["Starting", "warning"], restarting: ["Restarting", "warning"],
   pending: ["Pending", "warning"], creating: ["Creating", "warning"],
   provisioning: ["Starting", "warning"], paused: ["Paused", "warning"],
+  delete_failed: ["Deletion failed", "danger"],
   deleting: ["Deleting", "warning"], stopping: ["Stopping", "warning"],
   disabled: ["Disabled", "default"], inactive: ["Inactive", "default"],
   enabled: ["Enabled", "success"], configured: ["Configured", "success"],

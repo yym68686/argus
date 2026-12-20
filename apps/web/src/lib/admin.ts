@@ -227,6 +227,12 @@ export interface AdminSessionRow {
   agentId?: string | null;
 }
 
+export interface SessionDeletionResponse {
+  ok: true;
+  sessionId: string;
+  status?: "deleting";
+}
+
 export interface AdminSessionsResponse {
   ok: true;
   sessions: AdminSessionRow[];
@@ -349,17 +355,23 @@ export async function fetchAdminUsage(wsUrl: string, query?: URLSearchParams): P
   return gatewayFetchJson<AdminUsageResponse>(wsUrl, `/admin/usage${suffix}`);
 }
 
-export async function fetchAdminSessions(wsUrl: string): Promise<AdminSessionsResponse> {
-  return gatewayFetchJson<AdminSessionsResponse>(wsUrl, "/admin/sessions");
+export async function fetchAdminSessions(wsUrl: string, signal?: AbortSignal): Promise<AdminSessionsResponse> {
+  return gatewayFetchJson<AdminSessionsResponse>(wsUrl, "/admin/sessions", { signal });
+}
+
+export function sessionDeletePath(sessionId: string, expectedContainerId?: string): string {
+  const path = `/sessions/${encodeURIComponent(sessionId)}`;
+  return expectedContainerId ? `${path}?expectedContainerId=${encodeURIComponent(expectedContainerId)}` : path;
 }
 
 export async function deleteAdminSession(
   wsUrl: string,
   sessionId: string,
-): Promise<{ ok: true; sessionId: string }> {
-  return gatewayFetchJson<{ ok: true; sessionId: string }>(
+  expectedContainerId?: string,
+): Promise<SessionDeletionResponse> {
+  return gatewayFetchJson<SessionDeletionResponse>(
     wsUrl,
-    `/admin/sessions/${encodeURIComponent(sessionId)}`,
+    `/admin${sessionDeletePath(sessionId, expectedContainerId)}`,
     {
       method: "DELETE",
     },

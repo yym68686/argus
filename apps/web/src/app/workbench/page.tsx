@@ -21,7 +21,8 @@ import { useT, translateNow } from "@/lib/i18n";
 import { Status, stateInfo } from "@/components/argus-ui/status";
 import { Fact, ContentSection, Skeleton } from "@/components/console-primitives";
 import { ChatComposer, WorkbenchHistory, type SessionRow, type ThreadRow } from "./workbench-view";
-import { gatewayFetchJson, buildGatewayHeaders, httpBaseFromWsUrl, stripSessionFromWsUrl, useGatewayWsUrlState, withGatewayAdminToken } from "@/lib/gateway";
+import { useSessionDeletion } from "@/components/argus-ui/use-session-deletion";
+import { gatewayFetchJson, stripSessionFromWsUrl, useGatewayWsUrlState, withGatewayAdminToken } from "@/lib/gateway";
 
 const ARGUS_WEB_VERSION = process.env.NEXT_PUBLIC_ARGUS_VERSION || "0.0.0";
 const USER_NO_TEXT_TOKEN = "NO_TEXT";
@@ -680,6 +681,7 @@ export default function Page() {
 
   const [sessions, setSessions] = React.useState<SessionRow[] | null>(null);
   const [sessionsBusy, setSessionsBusy] = React.useState<boolean>(false);
+  const { handleDelete, deletingId } = useSessionDeletion({ wsUrl, sessions, setSessions, confirm, loading: sessionsBusy });
   const [sessionsError, setSessionsError] = React.useState<string | null>(null);
   const [historyQuery, setHistoryQuery] = React.useState<string>("");
   const [queryExpanded, setQueryExpanded] = React.useState<Record<string, boolean>>({});
@@ -813,7 +815,7 @@ export default function Page() {
     try {
       const list = await refreshSessions({ silent: true, throwOnError: true });
       if (!mounted.current) return;
-      const existing = list.find((s) => isNonEmptyString(s.sessionId))?.sessionId ?? null;
+      const existing = list.find((s) => s.status !== "deleting" && isNonEmptyString(s.sessionId))?.sessionId ?? null;
       if (existing) {
         // Expanding this session loads history and owns the initial connection.
         // A separate connection here could retry a fast failure before rendering it.
@@ -821,7 +823,7 @@ export default function Page() {
         return;
       }
 
-      await startForUi();
+      if (!list.length) await startForUi();
     } catch (e) {
       const msg = (e as Error)?.message || String(e);
       if (!mounted.current) return;
@@ -2047,7 +2049,7 @@ export default function Page() {
 
   async function connectOrCreateForUi(): Promise<void> {
     const list = sessions ?? (await refreshSessions({ silent: true, throwOnError: true }));
-    const existing = activeSessionId ?? list.find((s) => isNonEmptyString(s.sessionId))?.sessionId;
+    const existing = activeSessionId ?? list.find((s) => s.status !== "deleting" && isNonEmptyString(s.sessionId))?.sessionId;
     if (!existing) return startForUi();
     setActiveSessionId(existing);
     await ensureSessionReady(existing);
@@ -2147,59 +2149,37 @@ export default function Page() {
   }
 
   async function deleteSession(id: string): Promise<void> {
-    const confirmed = await confirm({
-      title: "Delete session?",
-      body: translateNow("Delete session {0}? This removes it from the gateway session list.", id),
-      confirmLabel: "Delete session",
-      tone: "destructive",
-    });
-    if (!confirmed) return;
-
-    setSessionsBusy(true);
-    try {
-      const base = httpBaseFromWsUrl(wsUrl) ?? "";
-      const resp = await fetch(`${base}/sessions/${encodeURIComponent(id)}`, {
-        method: "DELETE",
-        headers: buildGatewayHeaders(wsUrl)
-      });
-      if (!resp.ok) throw new Error(translateNow("Failed to delete session: {0}", resp.status));
-      closeSessionSocket(id, "deleting session");
-      setCurrentThreadBySession((prev) => ({ ...prev, [id]: null }));
-      if (activeSessionId === id) {
-        setActiveSessionId(null);
-      }
-      setExpandedSessions((prev) => {
-        if (!prev[id]) return prev;
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      setThreadsBySession((prev) => {
-        if (prev[id] === undefined) return prev;
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      setThreadsBusyBySession((prev) => {
-        if (prev[id] === undefined) return prev;
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      setThreadsErrorBySession((prev) => {
-        if (prev[id] === undefined) return prev;
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-
-      toast.success("Session deleted");
-      await refreshSessions();
-    } catch (e) {
-      toast.error((e as Error)?.message || String(e));
-    } finally {
-      setSessionsBusy(false);
+    const session = sessions?.find((row) => row.sessionId === id);
+    if (!session || !(await handleDelete(session))) return;
+    closeSessionSocket(id, "deleting session");
+    setCurrentThreadBySession((prev) => ({ ...prev, [id]: null }));
+    if (activeSessionId === id) {
+      setActiveSessionId(null);
     }
+    setExpandedSessions((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setThreadsBySession((prev) => {
+      if (prev[id] === undefined) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setThreadsBusyBySession((prev) => {
+      if (prev[id] === undefined) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setThreadsErrorBySession((prev) => {
+      if (prev[id] === undefined) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
   }
 
   async function refreshThreadsForSession(sessionId: string, opts?: { silent?: boolean }): Promise<void> {
@@ -2420,7 +2400,7 @@ export default function Page() {
           sessions={sessionsFiltered}
           totalSessions={sessionsLoaded ? sessionsList.length : null}
           sessionError={sessionsError}
-          busy={sessionsBusy || sending || openingThread}
+          busy={sessionsBusy || !!deletingId || sending || openingThread}
           hasEndpoint={hasEndpoint}
           activeSessionId={activeSessionId}
           activeThreads={currentThreadBySession}

@@ -17,6 +17,7 @@ function Notice({ message }: { message: string }) {
 }
 
 export const toast = {
+  info: (message: string) => notify.info(<Notice message={message} />),
   success: (message: string) => notify.success(<Notice message={message} />),
   error: (message: string) => notify.error(<Notice message={message} />),
 };

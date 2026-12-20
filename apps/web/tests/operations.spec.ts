@@ -34,6 +34,109 @@ test("filters and deletion act on the same session, with explicit confirmation",
   expect(deleted).toEqual(["alpha"]);
 });
 
+test("admin deletion identifies the agent and shows progress until removal is confirmed", async ({ page }) => {
+  await mockGateway(page);
+  const target = { sessionId: "aabbccddee01", containerId: "app_original", name: "main", agentId: "u2-main", provider: "fugue" };
+  const other = { ...target, containerId: "app_other", sessionId: "aabbccddee02", agentId: "u3-main", status: "deployed" };
+  let deletes = 0;
+  let checks = 0;
+  await page.route("**/admin/sessions", (route) => {
+    if (deletes) checks++;
+    const sessions = checks > 1 ? [other] : [other, { ...target, status: deletes ? "deleting" : "deployed" }];
+    return route.fulfill({ json: { ok: true, sessions } });
+  });
+  await page.route("**/admin/sessions/*", (route) => {
+    const url = new URL(route.request().url());
+    expect(url.pathname).toBe("/admin/sessions/aabbccddee01");
+    expect(url.searchParams.get("expectedContainerId")).toBe(target.containerId);
+    expect(route.request().method()).toBe("DELETE");
+    deletes++;
+    return route.fulfill({ status: 202, json: { ok: true, sessionId: target.sessionId, status: "deleting" } });
+  });
+  await page.goto("/session-fleet");
+  const row = page.getByRole("row").filter({ hasText: target.agentId });
+  const remove = row.getByRole("button", { name: "Delete main" });
+  await remove.click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toContainText(target.agentId);
+  await expect(dialog).toContainText(target.sessionId);
+  await dialog.getByRole("button", { name: "Delete session" }).click();
+  await expect(row.getByText("Deleting", { exact: true })).toBeVisible();
+  await expect(remove).toBeDisabled();
+  await expect(page.getByText("Session deleted", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(other.agentId, { exact: true })).toBeVisible();
+  await expect(row).toHaveCount(0, { timeout: 12000 });
+  await expect(page.getByText("Session deleted", { exact: true })).toBeVisible();
+  expect(deletes).toBe(1);
+});
+
+test("a failed asynchronous deletion keeps the session available for explicit retry", async ({ page }) => {
+  await mockGateway(page);
+  const sessionId = "ab1234567890";
+  let failed = false;
+  let deletes = 0;
+  await page.route("**/sessions", (route) => route.fulfill({ json: { ok: true, sessions: [
+    { sessionId, name: "Remote", status: failed ? "delete_failed" : "deleting" },
+  ] } }));
+  await page.route("**/sessions/*", (route) => {
+    deletes++;
+    return route.fulfill({ status: 202, json: { ok: true, sessionId, status: "deleting" } });
+  });
+  await page.goto("/my-sessions");
+  await expect(page.getByRole("button", { name: "Delete Remote" })).toBeDisabled();
+  failed = true;
+  await expect(page.getByText("Deletion failed", { exact: true })).toBeVisible({ timeout: 8000 });
+  await expect(page.getByText("Session deleted", { exact: true })).toHaveCount(0);
+  const retry = page.getByRole("button", { name: "Retry deletion of Remote" });
+  expect(deletes).toBe(0);
+  await retry.click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete session" }).click();
+  await expect(page.getByRole("button", { name: "Delete Remote" })).toBeDisabled();
+  expect(deletes).toBe(1);
+});
+
+test("Chinese session details follow deletion progress through a failed refresh", async ({ page }) => {
+  await mockGateway(page);
+  let reads = 0;
+  await page.route("**/sessions", (route) => {
+    reads++;
+    if (reads === 2) return route.fulfill({ status: 503, json: { detail: "Unavailable" } });
+    return route.fulfill({ json: { ok: true, sessions: [
+      { sessionId: "test-session", name: "Alpha", status: reads === 1 ? "deleting" : "delete_failed" },
+    ] } });
+  });
+  await page.goto("/my-sessions");
+  await page.getByRole("button", { name: "切换到中文" }).click();
+  await page.getByRole("button", { name: "Alpha", exact: true }).click();
+  const details = page.getByRole("dialog");
+  await expect(details.getByText("删除中", { exact: true })).toBeVisible();
+  await expect(page.getByText("暂时无法获取删除进度，正在重试…")).toBeVisible({ timeout: 6000 });
+  await expect(details.getByText("删除中", { exact: true })).toBeVisible();
+  await expect(details.getByText("删除失败", { exact: true })).toBeVisible({ timeout: 9000 });
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "重新删除 Alpha" })).toBeEnabled();
+});
+
+test("a gateway timeout reconciles the list and never replays deletion", async ({ page }) => {
+  await mockGateway(page);
+  let deletes = 0;
+  await page.route("**/sessions", (route) => route.fulfill({ json: { ok: true,
+    sessions: [{ sessionId: "temporary", name: "Remote", status: deletes ? "deleting" : "running" }],
+  } }));
+  await page.route("**/sessions/*", (route) => {
+    deletes++;
+    return route.fulfill({ status: 504, contentType: "text/html", body: "<html><title>504 Gateway Time-out</title></html>" });
+  });
+  await page.goto("/my-sessions");
+  await page.getByRole("button", { name: "Delete Remote" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete session" }).click();
+  await expect(page.getByText(/Deletion could not be confirmed/)).toBeVisible();
+  await expect(page.getByText("504 Gateway Time-out")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Delete Remote" })).toBeDisabled();
+  await expect(page.getByText("Deleting", { exact: true })).toBeVisible();
+  expect(deletes).toBe(1);
+});
+
 test("usage applies account, all-time and row limits together", async ({ page }) => {
   await mockGateway(page);
   const queries: Record<string, string>[] = [];

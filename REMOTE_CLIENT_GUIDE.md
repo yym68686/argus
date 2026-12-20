@@ -165,7 +165,7 @@ ws://$HOST:8080/ws?token=<ARGUS_TOKEN>&session=<SESSION_ID>
 
 ### 4.1.1 Session（容器会话）管理接口（可选）
 
-如果网关运行在 `docker` provisioning 模式，提供两条 HTTP API 便于客户端管理容器：
+网关托管运行时（如 Docker 或 Fugue）时，客户端可以列出和删除会话。个人接口只允许操作自己的会话，管理员可使用对应的 `/admin/sessions` 接口。
 
 - 列出当前 sessions：
 ```bash
@@ -176,6 +176,13 @@ curl -sS -H "Authorization: Bearer $ARGUS_TOKEN" "http://$HOST:8080/sessions"
 ```bash
 curl -sS -X DELETE -H "Authorization: Bearer $ARGUS_TOKEN" "http://$HOST:8080/sessions/<SESSION_ID>"
 ```
+
+删除会话还会移除关联的智能体和聊天绑定。确认操作时请展示具体会话 ID 和智能体 ID。
+
+- `200` 表示删除已完成。
+- Fugue 返回 `202` 和 `{"ok":true,"sessionId":"…","status":"deleting"}` 时，网关正在后台归档工作区并等待容器移除。每隔几秒查询同一范围的会话列表。状态 `deleting` 表示仍在进行，`delete_failed` 表示失败，可核对后重试。成功获取的列表中不再包含该会话时，才提示删除完成。
+- 对 Fugue 会话，建议在 DELETE 路径后追加 `?expectedContainerId=<CONTAINER_ID>`，使用列表中该行的 `containerId`。若容器已变化，网关返回 `409`，请刷新后重新确认。
+- 请求超时或断线时，先刷新状态，避免自动重发 DELETE。
 
 ### 4.2 初始化握手（必须）
 

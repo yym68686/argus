@@ -33,7 +33,8 @@ interface SessionDirectoryProps {
 export function SessionDirectory({ sessions, unavailable, loading, deletingId, onDelete, owner, agent, sharing }: SessionDirectoryProps) {
   const t = useT();
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const [selected, setSelected] = useState<AdminSessionRow | null>(null);
+  const [selection, setSelected] = useState<AdminSessionRow | null>(null);
+  const selected = selection && sessions.find((row) => row.sessionId === selection.sessionId && row.containerId === selection.containerId);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const term = query.trim().toLowerCase();
@@ -62,11 +63,11 @@ export function SessionDirectory({ sessions, unavailable, loading, deletingId, o
   if (owner) columns.push({ key: "owner", label: "Owner", secondary: true, value: owner, render: owner });
   columns.push({ key: "actions", label: "Actions", className: "text-right", render: (row) => (
     <div className="row-actions">
-      {sharing?.(row)}
-      <Button variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive" title={t("Delete")} size="sm"
-      aria-label={t("Delete {0}", sessionDisplayName(row))} disabled={!row.sessionId?.trim() || !!deletingId || loading}
+      {row.status !== "deleting" && sharing?.(row)}
+      <Button variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive" title={row.status === "delete_failed" ? t("Retry deletion") : t("Delete")} size="sm"
+      aria-label={row.status === "delete_failed" ? t("Retry deletion of {0}", sessionDisplayName(row)) : t("Delete {0}", sessionDisplayName(row))} disabled={!row.sessionId?.trim() || row.status === "deleting" || !!deletingId || loading}
       onClick={(event) => onDelete(row, event.currentTarget)}>
-      <Trash2 /><span className="hidden @xl:inline">{deletingId === row.sessionId ? t("Deleting…") : t("Delete")}</span>
+      <Trash2 /><span className="hidden @xl:inline">{row.status === "deleting" || deletingId === row.sessionId ? t("Deleting…") : row.status === "delete_failed" ? t("Retry") : t("Delete")}</span>
       </Button>
     </div>
   ) });
