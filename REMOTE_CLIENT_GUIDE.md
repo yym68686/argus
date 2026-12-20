@@ -180,7 +180,7 @@ curl -sS -X DELETE -H "Authorization: Bearer $ARGUS_TOKEN" "http://$HOST:8080/se
 删除会话还会移除关联的智能体和聊天绑定。确认操作时请展示具体会话 ID 和智能体 ID。
 
 - `200` 表示删除已完成。
-- Fugue 返回 `202` 和 `{"ok":true,"sessionId":"…","status":"deleting"}` 时，网关正在后台归档工作区并等待容器移除。每隔几秒查询同一范围的会话列表。状态 `deleting` 表示仍在进行，`delete_failed` 表示失败，可核对后重试。成功获取的列表中不再包含该会话时，才提示删除完成。
+- Fugue 返回 `202` 和 `{"ok":true,"sessionId":"…","status":"deleting"}` 时，网关正在后台归档工作区并等待容器移除。每隔几秒查询同一范围的会话列表。归档期间，可选字段 `archivedFileCount` 表示本次任务已归档的文件数。状态 `deleting` 表示仍在进行，`delete_failed` 表示失败，可核对后重试。成功获取的列表中不再包含该会话时，才提示删除完成。
 - 对 Fugue 会话，建议在 DELETE 路径后追加 `?expectedContainerId=<CONTAINER_ID>`，使用列表中该行的 `containerId`。若容器已变化，网关返回 `409`，请刷新后重新确认。
 - 请求超时或断线时，先刷新状态，避免自动重发 DELETE。
 

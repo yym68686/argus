@@ -8598,6 +8598,7 @@ class AutomationManager:
         self._model_catalog_cache: dict[tuple[int, str], dict[str, Any]] = {}
         self._agent_provision_tasks: dict[str, asyncio.Task[None]] = {}
         self._agent_cleanup_tasks: dict[str, asyncio.Task[None]] = {}
+        self._archive_file_counts: dict[str, int] = {}
         self._telegram_bot_username_cache: dict[str, Any] = {}
 
     async def start(self) -> None:
@@ -12102,10 +12103,13 @@ class AutomationManager:
         self._schedule_user_agent_cleanup(session_id)
 
     async def _finish_session_deletion(self, session_id: str, app_ids: tuple[str, ...]) -> None:
+        def _progress(files: int) -> None:
+            self._archive_file_counts[session_id] = files
+
         try:
             with _latency_span("session_delete", session_id=session_id):
                 try:
-                    archived = await _try_archive_running_fugue_workspace(session_id, app_ids[0])
+                    archived = await _try_archive_running_fugue_workspace(session_id, app_ids[0], on_progress=_progress)
                 finally:
                     await self._force_close_live_session(session_id)
                 await asyncio.to_thread(
@@ -12122,6 +12126,8 @@ class AutomationManager:
 
             await self._store.update(_failed)
             log.exception("Failed to delete managed session %s", session_id)
+        finally:
+            self._archive_file_counts.pop(session_id, None)
 
     async def _retry_agent_runtime_cleanup(self) -> None:
         while True:
@@ -18499,6 +18505,8 @@ async def _list_managed_sessions() -> list[dict[str, Any]]:
                     session = automation._store.state.sessions.get(sid)
                     if automation.session_deletion_pending(sid):
                         enriched["status"] = "deleting"
+                        if sid in automation._archive_file_counts:
+                            enriched["archivedFileCount"] = automation._archive_file_counts[sid]
                     elif session and session.deletion_failed:
                         enriched["status"] = "delete_failed"
                 runtime_status = automation.runtime_status_for_session(sid)
@@ -24492,7 +24500,9 @@ async def _live_fs_read_directory(live: LiveRuntimeSession, path: str) -> list[d
     return []
 
 
-async def _try_archive_running_fugue_workspace(session_id: str, app_id: str) -> bool:
+async def _try_archive_running_fugue_workspace(
+    session_id: str, app_id: str, *, on_progress: Optional[Callable[[int], None]] = None,
+) -> bool:
     """Use the existing app-server filesystem protocol instead of an isolated pod per read."""
     root = _resolve_workspace_mirror_root_for_session(session_id)
     if root is None:
@@ -24514,7 +24524,7 @@ async def _try_archive_running_fugue_workspace(session_id: str, app_id: str) -> 
         else:
             await live.close_attached_websockets(code=1000, reason="Session is being deleted")
         with _latency_span("runtime_workspace_archive", session_id=session_id):
-            count = await _archive_runtime_workspace(live, root)
+            count = await _archive_runtime_workspace(live, root, on_progress=on_progress)
         latency_log.info(json.dumps({"ev": "gw.archive.complete", "session_id": session_id, "files": count}))
         return True
     except Exception as exc:
@@ -24525,14 +24535,14 @@ async def _try_archive_running_fugue_workspace(session_id: str, app_id: str) -> 
 
 async def _archive_runtime_workspace(
     live: LiveRuntimeSession, root: Path, *, max_depth: int = 12, max_file_bytes: int = 10 * 1024 * 1024,
+    on_progress: Optional[Callable[[int], None]] = None,
 ) -> int:
     """Mirror regular files within the same limits as the provider filesystem archive."""
     await asyncio.to_thread(root.mkdir, parents=True, exist_ok=True)
-    pending = deque([(Path(live.workspace_runtime_path), root, 1)])
-    pulled = 0
-    next_report = time.monotonic() + 30
-    while pending:
-        directory, dest, depth = pending.popleft()
+    pending: deque[tuple[Path, Path, int]] = deque()
+    large_read = asyncio.Lock()
+
+    async def _list(directory: Path, dest: Path, depth: int) -> None:
         result = await _live_session_rpc(live, "fs/readDirectory", {"path": str(directory)})
         entries = result.get("entries") if isinstance(result, dict) else None
         if not isinstance(entries, list):
@@ -24541,33 +24551,54 @@ async def _archive_runtime_workspace(
             name = entry.get("fileName") if isinstance(entry, dict) else None
             if not isinstance(name, str) or name in ("", ".", "..") or "/" in name or "\\" in name:
                 continue
-            path, target = directory / name, dest / name
-            meta = await _live_fs_get_metadata(live, str(path))
-            if meta is None:
-                # An entry disappeared between enumeration and the metadata read.
-                continue
-            if "isSymlink" not in meta:
-                raise RuntimeError("Missing archive entry metadata")
-            if meta["isSymlink"] or target.is_symlink():
-                continue
-            if meta.get("isDirectory"):
-                await asyncio.to_thread(target.mkdir, parents=True, exist_ok=True)
-                if depth < max_depth:
-                    pending.append((path, target, depth + 1))
-            elif meta.get("isFile"):
-                size = meta.get("sizeBytes")
-                if isinstance(size, int) and size > max_file_bytes:
-                    continue
-                result = await _live_session_rpc(live, "fs/readFile", {"path": str(path)})
-                if not isinstance(result, dict) or not isinstance(result.get("dataBase64"), str):
-                    raise RuntimeError("Invalid fs/readFile response")
-                data = base64.b64decode(result["dataBase64"], validate=True)
-                if len(data) <= max_file_bytes:
-                    await asyncio.to_thread(_atomic_write_bytes, target, data)
-                    pulled += 1
-            if time.monotonic() >= next_report:
-                latency_log.info(json.dumps({"ev": "gw.archive.progress", "session_id": live.session_id, "files": pulled}))
-                next_report = time.monotonic() + 30
+            pending.append((directory / name, dest / name, depth))
+
+    async def _copy(path: Path, target: Path, depth: int) -> int:
+        meta = await _live_fs_get_metadata(live, str(path))
+        if meta is None:
+            return 0  # Removed between enumeration and metadata lookup.
+        if "isSymlink" not in meta:
+            raise RuntimeError("Missing archive entry metadata")
+        if meta["isSymlink"] or target.is_symlink():
+            return 0
+        if meta.get("isDirectory"):
+            await asyncio.to_thread(target.mkdir, parents=True, exist_ok=True)
+            if depth < max_depth:
+                await _list(path, target, depth + 1)
+            return 0
+        if not meta.get("isFile"):
+            return 0
+        size = meta.get("sizeBytes")
+        if isinstance(size, int) and size > max_file_bytes:
+            return 0
+        # Older runtimes omit sizeBytes. Allow only one unknown or large payload in memory.
+        small = isinstance(size, int) and 0 <= size <= 512 * 1024
+        async with (nullcontext() if small else large_read):
+            result = await _live_session_rpc(live, "fs/readFile", {"path": str(path)})
+            if not isinstance(result, dict) or not isinstance(result.get("dataBase64"), str):
+                raise RuntimeError("Invalid fs/readFile response")
+            data = base64.b64decode(result["dataBase64"], validate=True)
+            if len(data) > max_file_bytes:
+                return 0
+            await asyncio.to_thread(_atomic_write_bytes, target, data)
+            return 1
+
+    await _list(Path(live.workspace_runtime_path), root, 1)
+    pulled = 0
+    next_report = time.monotonic() + 30
+    while pending:
+        # A remote RPC can take hundreds of milliseconds. Bound in-flight reads and
+        # wait for all writers to finish before falling back after any failed batch.
+        batch = [_copy(*pending.popleft()) for _ in range(min(8, len(pending)))]
+        for result in await asyncio.gather(*batch, return_exceptions=True):
+            if isinstance(result, BaseException):
+                raise result
+            pulled += result
+        if on_progress is not None:
+            on_progress(pulled)
+        if time.monotonic() >= next_report:
+            latency_log.info(json.dumps({"ev": "gw.archive.progress", "session_id": live.session_id, "files": pulled}))
+            next_report = time.monotonic() + 30
     return pulled
 
 

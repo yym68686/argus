@@ -55,7 +55,7 @@ test("admin deletion identifies the agent and shows progress until removal is co
   });
   await page.goto("/session-fleet");
   const row = page.getByRole("row").filter({ hasText: target.agentId });
-  const remove = row.getByRole("button", { name: "Delete main" });
+  const remove = row.getByRole("button", { name: "Delete u2-main" });
   await remove.click();
   const dialog = page.getByRole("alertdialog");
   await expect(dialog).toContainText(target.agentId);
@@ -64,10 +64,26 @@ test("admin deletion identifies the agent and shows progress until removal is co
   await expect(row.getByText("Deleting", { exact: true })).toBeVisible();
   await expect(remove).toBeDisabled();
   await expect(page.getByText("Session deleted", { exact: true })).toHaveCount(0);
-  await expect(page.getByText(other.agentId, { exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: other.agentId, exact: true })).toBeVisible();
   await expect(row).toHaveCount(0, { timeout: 12000 });
   await expect(page.getByText("Session deleted", { exact: true })).toBeVisible();
   expect(deletes).toBe(1);
+});
+
+test("mobile fleet shows the exact agent for duplicate session names", async ({ page }) => {
+  await mockGateway(page);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.route("**/admin/sessions", (route) => route.fulfill({ json: { ok: true, sessions: [
+    { name: "main", sessionId: "ab1234567890", agentId: "u8071919614-main", status: "deployed" },
+    { name: "main", sessionId: "ab1234567891", agentId: "u8-main", status: "delete_failed" },
+  ] } }));
+  await page.goto("/session-fleet");
+  await expect(page.getByRole("button", { name: /main.*u8-main/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete u8071919614-main" })).toBeVisible();
+  await page.getByRole("button", { name: "Retry deletion of u8-main" }).click();
+  await expect(page.getByRole("alertdialog")).toContainText("ab1234567891");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  expect(await page.locator(".table-scroll").evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });
 
 test("a failed asynchronous deletion keeps the session available for explicit retry", async ({ page }) => {
@@ -102,7 +118,7 @@ test("Chinese session details follow deletion progress through a failed refresh"
     reads++;
     if (reads === 2) return route.fulfill({ status: 503, json: { detail: "Unavailable" } });
     return route.fulfill({ json: { ok: true, sessions: [
-      { sessionId: "test-session", name: "Alpha", status: reads === 1 ? "deleting" : "delete_failed" },
+      { sessionId: "test-session", name: "Alpha", archivedFileCount: 278, status: reads === 1 ? "deleting" : "delete_failed" },
     ] } });
   });
   await page.goto("/my-sessions");
@@ -110,6 +126,8 @@ test("Chinese session details follow deletion progress through a failed refresh"
   await page.getByRole("button", { name: "Alpha", exact: true }).click();
   const details = page.getByRole("dialog");
   await expect(details.getByText("删除中", { exact: true })).toBeVisible();
+  await expect(details.getByText("已归档文件", { exact: true })).toBeVisible();
+  await expect(details.getByText("278", { exact: true })).toBeVisible();
   await expect(page.getByText("暂时无法获取删除进度，正在重试…")).toBeVisible({ timeout: 6000 });
   await expect(details.getByText("删除中", { exact: true })).toBeVisible();
   await expect(details.getByText("删除失败", { exact: true })).toBeVisible({ timeout: 9000 });

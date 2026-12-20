@@ -674,6 +674,10 @@ class UserAgentProvisioningTests(unittest.IsolatedAsyncioTestCase):
         release = threading.Event()
         started = threading.Event()
 
+        async def archive(session_id, app_id, *, on_progress):
+            on_progress(128)
+            return True
+
         def slow_delete(session_id, force, *, wait_for_removal, expected_app_ids, archived_app_id):
             self.assertEqual(archived_app_id, "app_original")
             self.assertEqual(session_id, sid)
@@ -691,7 +695,7 @@ class UserAgentProvisioningTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(argus_app, "_fugue_cfg"),
             mock.patch.object(argus_app, "_fugue_find_session_apps_sync", return_value=[{"id": "app_original"}]) as discovery,
             mock.patch.object(argus_app, "_fugue_list_argus_sessions_sync", return_value=[]),
-            mock.patch.object(argus_app, "_try_archive_running_fugue_workspace", return_value=True),
+            mock.patch.object(argus_app, "_try_archive_running_fugue_workspace", side_effect=archive),
             mock.patch.object(argus_app, "_fugue_delete_session_sync", side_effect=slow_delete) as remove,
         ):
             try:
@@ -709,6 +713,7 @@ class UserAgentProvisioningTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(st.chat_bindings["1"], aid)
                 rows = await argus_app._list_managed_sessions_for_user(1)
                 self.assertEqual([(row["agentId"], row["status"]) for row in rows], [(aid, "deleting")])
+                self.assertEqual(rows[0]["archivedFileCount"], 128)
                 self.assertEqual(await argus_app._list_managed_sessions_for_user(2), [])
                 with self.assertRaisesRegex(KeyError, "being deleted"):
                     await asyncio.wait_for(argus_app._with_session_provision_lock(sid, mock.AsyncMock()), timeout=0.5)
@@ -718,6 +723,7 @@ class UserAgentProvisioningTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(sid, st.sessions)
             self.assertNotIn(aid, st.agents)
             self.assertNotIn("1", st.chat_bindings)
+            self.assertNotIn(sid, self.manager._archive_file_counts)
             self.assertEqual(await argus_app._list_managed_sessions(), [])
 
     async def test_session_delete_resumes_after_restart_and_preserves_ownership_on_failure(self) -> None:

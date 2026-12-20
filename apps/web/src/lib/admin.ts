@@ -219,6 +219,7 @@ export interface AdminUsageResponse {
 
 export interface AdminSessionRow {
   sessionId?: string;
+  archivedFileCount?: number;
   containerId?: string;
   name?: string;
   status?: string;

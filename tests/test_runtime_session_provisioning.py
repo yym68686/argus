@@ -1202,6 +1202,57 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
                          ["/workspace/dir/empty", "/workspace/dir/data"])
         self.assertTrue(all(path.startswith("/workspace") and ".." not in path for _, path in paths))
 
+    async def test_archive_limits_parallel_reads_and_waits_for_writers_before_fallback(self) -> None:
+        root = pathlib.Path(self.tmpdir.name)
+        live = mock.Mock(workspace_runtime_path="/workspace")
+        peak, active, big, max_big = 0, 0, 0, 0
+        progress = []
+
+        async def rpc(runtime, method, params):
+            nonlocal peak, active, big, max_big
+            if method == "fs/readDirectory":
+                return {"entries": [{"fileName": str(i)} for i in range(17)]}
+            index = int(pathlib.Path(params["path"]).name)
+            if method == "fs/getMetadata":
+                meta = {"isSymlink": False, "isFile": True}
+                if index % 2:
+                    meta["sizeBytes"] = 1
+                return meta
+            self.assertEqual(method, "fs/readFile")
+            active += 1
+            if index % 2 == 0:
+                big += 1
+                max_big = max(max_big, big)
+            peak = max(peak, active)
+            try:
+                await asyncio.sleep(0.002)
+                return {"dataBase64": "YQ=="}
+            finally:
+                active -= 1
+                if index % 2 == 0:
+                    big -= 1
+
+        with mock.patch.object(argus_app, "_live_session_rpc", side_effect=rpc):
+            pulled = await argus_app._archive_runtime_workspace(live, root, on_progress=progress.append)
+            self.assertEqual(pulled, 17)
+            self.assertEqual(progress, [8, 16, 17])
+            self.assertGreater(peak, 1)
+            self.assertLessEqual(peak, 8)
+            self.assertEqual(max_big, 1)
+            self.assertEqual(active, 0)
+            self.assertEqual(len(list(root.iterdir())), 17)
+            write = argus_app._atomic_write_bytes
+
+            def fail_one(path, data):
+                if path.name == "1":
+                    raise OSError("write failed")
+                return write(path, data)
+
+            with mock.patch.object(argus_app, "_atomic_write_bytes", side_effect=fail_one):
+                with self.assertRaisesRegex(OSError, "write failed"):
+                    await argus_app._archive_runtime_workspace(live, root)
+            self.assertEqual(active, 0)
+
     def test_fugue_cleanup_rejects_replacements_and_resumes_inflight_deletion(self) -> None:
         sid = "3416ab8781ab"
         with (

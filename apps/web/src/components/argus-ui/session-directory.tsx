@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
-import { Activity, Bot, CircleAlert, Server, Trash2, Users } from "lucide-react";
+import { Activity, Bot, CircleAlert, LoaderCircle, RotateCcw, Server, Trash2, Users } from "lucide-react";
 import type { AdminSessionRow } from "@/lib/admin";
 import { formatInt } from "@/lib/format";
 import { EmptyState, Fact } from "@/components/console-primitives";
@@ -49,28 +49,50 @@ export function SessionDirectory({ sessions, unavailable, loading, deletingId, o
   const count = (key: "agentId" | "containerId" | "provider" | "ownerUserId") =>
     formatInt(new Set(sessions.map((row) => row[key]).filter(Boolean)).size);
 
+  const nameCounts = new Map<string, number>();
+  for (const row of sessions) {
+    const name = sessionDisplayName(row);
+    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+  }
+  const identifier = (row: AdminSessionRow) =>
+    (nameCounts.get(sessionDisplayName(row)) ?? 0) > 1 ? row.agentId || row.sessionId : undefined;
+
   const columns: Column<AdminSessionRow>[] = [
     { key: "name", label: "Session", value: sessionDisplayName, render: (row) => (
       <button type="button" className="row-title" aria-haspopup="dialog" onClick={(e) => {
         trigger.current = e.currentTarget;
         setSelected(row);
-      }}>{sessionDisplayName(row)}</button>
+      }}>
+        <span>{sessionDisplayName(row)}
+          {identifier(row) && <span className="block text-xs font-normal text-muted-foreground @2xl:hidden">{identifier(row)}</span>}
+        </span>
+      </button>
     ) },
     { key: "status", label: "Status", value: (row) => t(stateInfo(row.status).label), render: (row) => <Status value={row.status} /> },
     { key: "agent", label: "Agent", secondary: true, value: (row) => agent?.(row) || row.agentId, render: (row) => agent?.(row) || row.agentId || "—" },
     { key: "provider", label: "Provider", secondary: true, value: (row) => row.provider, render: (row) => row.provider || "—" },
   ];
   if (owner) columns.push({ key: "owner", label: "Owner", secondary: true, value: owner, render: owner });
-  columns.push({ key: "actions", label: "Actions", className: "text-right", render: (row) => (
-    <div className="row-actions">
-      {row.status !== "deleting" && sharing?.(row)}
-      <Button variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive" title={row.status === "delete_failed" ? t("Retry deletion") : t("Delete")} size="sm"
-      aria-label={row.status === "delete_failed" ? t("Retry deletion of {0}", sessionDisplayName(row)) : t("Delete {0}", sessionDisplayName(row))} disabled={!row.sessionId?.trim() || row.status === "deleting" || !!deletingId || loading}
-      onClick={(event) => onDelete(row, event.currentTarget)}>
-      <Trash2 /><span className="hidden @xl:inline">{row.status === "deleting" || deletingId === row.sessionId ? t("Deleting…") : row.status === "delete_failed" ? t("Retry") : t("Delete")}</span>
+  columns.push({ key: "actions", label: "Actions", className: "text-right", render: (row) => {
+    const deleting = row.status === "deleting" || deletingId === row.sessionId;
+    const failed = row.status === "delete_failed";
+    const label = identifier(row) || sessionDisplayName(row);
+    const progress = typeof row.archivedFileCount === "number"
+      ? t(row.archivedFileCount === 1 ? "{0} file archived" : "{0} files archived", formatInt(row.archivedFileCount))
+      : t("Deleting…");
+    return <div className="row-actions">
+      {!deleting && sharing?.(row)}
+      <Button variant="ghost" className={deleting ? "text-muted-foreground disabled:opacity-100" : "text-destructive hover:bg-destructive/10 hover:text-destructive"}
+        title={deleting ? progress : failed ? t("Retry deletion") : t("Delete")} size="sm"
+        aria-label={failed ? t("Retry deletion of {0}", label) : t("Delete {0}", label)}
+        aria-busy={deleting || undefined}
+        disabled={!row.sessionId?.trim() || deleting || !!deletingId || loading}
+        onClick={(event) => onDelete(row, event.currentTarget)}>
+        {deleting ? <LoaderCircle className="motion-safe:animate-spin" /> : failed ? <RotateCcw /> : <Trash2 />}
+        <span className="hidden tabular-nums @xl:inline">{deleting ? progress : failed ? t("Retry") : t("Delete")}</span>
       </Button>
-    </div>
-  ) });
+    </div>;
+  } });
   return <>
     <Summary unavailable={unavailable} loading={loading && !sessions.length} items={[
       { label: "Sessions", icon: <Server />, value: formatInt(sessions.length) },
@@ -94,6 +116,8 @@ export function SessionDirectory({ sessions, unavailable, loading, deletingId, o
       {selected && <div className="section-stack">
         <Status value={selected.status} />
         <div className="info-grid">
+          {selected.status === "deleting" && typeof selected.archivedFileCount === "number" &&
+            <Fact label="Files archived" value={formatInt(selected.archivedFileCount)} />}
           <Fact label="Agent" value={agent?.(selected) || selected.agentId || "—"} />
           {owner && <Fact label="Owner" value={owner(selected)} />}
           <Fact label="Provider" value={selected.provider || "—"} />
