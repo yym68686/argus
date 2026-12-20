@@ -22,9 +22,12 @@ import { BlurFade } from "@/components/magicui/blur-fade";
 import { useReducedMotion } from "motion/react";
 import { OrbitArt } from "@/components/argus-ui/orbit-art";
 import { Brand } from "@/components/argus-ui/brand";
+import { LanguageButton } from "@/components/argus-ui/language";
+import { cn } from "@/lib/utils";
+import { useT } from "@/lib/i18n";
 import { ThemeButton } from "@/components/argus-ui/theme-button";
 import { administration, pages } from "@/lib/pages";
-import { InlineError } from "@/components/console-primitives";
+import { InlineError, Skeleton } from "@/components/console-primitives";
 
 interface AdminGateProps {
   children: React.ReactNode;
@@ -52,6 +55,7 @@ export function useAuth(): AuthContextValue {
 }
 
 export function AdminGate({ children }: AdminGateProps) {
+  const t = useT();
   const wsUrl = useStoredGatewayWsUrl();
   const storedToken = useStoredGatewayAuthToken();
   const pathname = usePathname()?.replace(/\/$/, "") || "/";
@@ -93,7 +97,7 @@ export function AdminGate({ children }: AdminGateProps) {
         setCheckedToken("");
         setUser(null);
         setMode(statusResult.hasUsers || !statusResult.allowRegistration ? "login" : "register");
-        setError(null);
+        setError((previous) => previous === "Your session has expired. Sign in again." ? previous : null);
         return;
       }
 
@@ -110,6 +114,7 @@ export function AdminGate({ children }: AdminGateProps) {
       setCheckedToken("");
       if (nextError instanceof SessionExpiredError) {
         storeJustIssuedDeveloperKey(null);
+        setError(nextError.message);
         clearGatewayAuthToken();
         setMode("login");
       } else {
@@ -209,24 +214,13 @@ export function AdminGate({ children }: AdminGateProps) {
 
   const redirecting = adminRouteRequested && user && !user.isAdmin;
   if (!hydrated || loading || redirecting || (!unavailable && storedToken !== checkedToken)) {
-    return (
-      <main id="argus-main" tabIndex={-1} className="grid min-h-dvh place-content-center gap-4" aria-busy="true">
-        <title>Argus · Agent gateway</title>
-        <div className="grid justify-items-center gap-4" role="status">
-          <Brand />
-          <p className="flex items-center gap-2 text-sm text-muted-foreground">
-            <LoaderCircle aria-hidden className="size-4 motion-safe:animate-spin" />
-            {redirecting ? "Redirecting…" : "Loading workspace…"}
-          </p>
-        </div>
-      </main>
-    );
+    return <AccessPending account={hydrated ? Boolean(storedToken) : undefined} page={pathname} />;
   }
 
   if (user) {
     const page = pages.find(({ href }) => href === pathname);
     return <AuthContext.Provider value={contextValue}>
-      <title>{`${page?.label || "Page not found"} · Argus`}</title>
+      <title>{`${t(page?.label || "Page not found")} · Argus`}</title>
       {children}
     </AuthContext.Provider>;
   }
@@ -234,75 +228,72 @@ export function AdminGate({ children }: AdminGateProps) {
   const host = URL.canParse(wsUrl) ? new URL(wsUrl).host : "";
   return (
     <main id="argus-main" tabIndex={-1} className="access">
-      <title>{`${unavailable ? "Gateway unavailable" : register ? "Create account" : "Sign in"} · Argus`}</title>
+      <title>{`${t(unavailable ? "Gateway unavailable" : register ? "Create account" : "Sign in")} · Argus`}</title>
       <div className="access-art">
         <OrbitArt />
         <Brand className="access-brand" />
-        <div className="access-caption">
-          <span className={unavailable ? "text-amber-300" : "text-emerald-300"} aria-hidden="true" />
-          <span>{unavailable ? "Gateway unavailable" : "Gateway online"}</span>
-          {host && <span className="truncate font-mono text-xs text-white/60">{host}</span>}
-        </div>
       </div>
       <div className="access-panel">
-        <div className="access-tools"><ThemeButton /></div>
+        <div className="access-tools flex items-center gap-2"><LanguageButton /><ThemeButton /></div>
         <BlurFade className="w-full max-w-[380px]" duration={reducedMotion ? 0 : .3} initial={reducedMotion ? false : "hidden"} direction="up">
           <section aria-labelledby="sign-in-title">
             <h1 id="sign-in-title" className="text-[clamp(1.875rem,3vw,2.25rem)] leading-tight font-semibold tracking-[-.048em]">
-              {unavailable ? "Can’t reach the gateway" : register ? "Create your account" : "Sign in to Argus"}
+              {unavailable ? t("Can’t reach the gateway") : register ? t("Create your account") : t("Sign in to Argus")}
             </h1>
             {unavailable ? (
               <div className="mt-6 grid gap-5">
-                <InlineError message={error || "The gateway did not respond."} />
-                <Button onClick={() => void refresh()}>Try again</Button>
+                {host && <p className="font-mono text-xs text-muted-foreground">{host}</p>}
+                <InlineError message={error || t("The gateway did not respond.")} />
+                <Button onClick={() => void refresh()}>{t("Try again")}</Button>
                 {wsUrl !== sanitizeGatewayWsUrl(defaultWsUrl()) && (
                   <Button variant="secondary" onClick={() => {
                     storeJustIssuedDeveloperKey(null);
                     clearGatewayAuthToken();
                     storeGatewayWsUrl(defaultWsUrl());
                     window.location.reload();
-                  }}>Reset gateway and sign out</Button>
+                  }}>{t("Reset gateway and sign out")}</Button>
                 )}
               </div>
             ) : <>
-              <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
-                {register ? "Set up a new workspace on this gateway." : "Access your agents, sessions and devices."}
-              </p>
+              <div className="mt-3 flex min-w-0 items-center gap-2 text-[13px] text-muted-foreground">
+                <span aria-hidden className="size-1.5 rounded-full bg-positive" />
+                <span>{t("Gateway online")}</span>{host && <span className="min-w-0 truncate">· {host}</span>}
+              </div>
               <form className="mt-8 grid gap-5" onSubmit={handleSubmit} aria-busy={submitting}>
                 <div className="field">
-                  <label htmlFor="argus-email">{register ? "Email" : "Email or Telegram ID"}</label>
+                  <label htmlFor="argus-email">{register ? t("Email") : t("Email or Telegram ID")}</label>
                   <Input id="argus-email" name="email" size="lg" required start={<Mail aria-hidden />}
                     type={register ? "email" : "text"} autoComplete={register ? "email" : "username"}
-                    value={email} onValueChange={setEmail} placeholder={register ? "name@example.com" : "Email address or Telegram ID"}
+                    value={email} onValueChange={setEmail} placeholder={register ? "name@example.com" : t("Email address or Telegram ID")}
                     autoCapitalize="none" spellCheck={false} />
                 </div>
                 <div className="field">
-                  <label htmlFor="argus-password">Password</label>
-                  <Input id="argus-password" name="password" size="lg" required start={<LockKeyhole aria-hidden />}
+                  <label htmlFor="argus-password">{t("Password")}</label>
+                  <Input id="argus-password" name="password" size="lg" required minLength={register ? 8 : undefined} start={<LockKeyhole aria-hidden />}
                     type={showPassword ? "text" : "password"} autoComplete={register ? "new-password" : "current-password"}
-                    value={password} onValueChange={setPassword} placeholder={register ? "Create a password" : "Enter your password"}
-                    end={<button type="button" className="action-icon" aria-label={showPassword ? "Hide password" : "Show password"}
+                    value={password} onValueChange={setPassword} placeholder={register ? t("At least 8 characters") : t("Enter your password")}
+                    end={<button type="button" className="action-icon" aria-label={showPassword ? t("Hide password") : t("Show password")}
                       onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff /> : <Eye />}</button>} />
                 </div>
                 {register && requireInvite && <div className="field">
-                  <label htmlFor="argus-invite">Invite code</label>
+                  <label htmlFor="argus-invite">{t("Invite code")}</label>
                   <Input id="argus-invite" name="invite" size="lg" required start={<Ticket aria-hidden />}
-                    value={inviteCode} onValueChange={setInviteCode} placeholder="Enter your invite code" autoComplete="off" spellCheck={false} />
+                    value={inviteCode} onValueChange={setInviteCode} placeholder={t("Enter your invite code")} autoComplete="off" spellCheck={false} />
                 </div>}
                 {error && <InlineError message={error} />}
                 <ShimmerButton type="submit" disabled={submitting} background="var(--primary)" borderRadius="10px" shimmerSize="1.5px"
                   className="mt-2 h-12 w-full gap-2 text-[15px] font-semibold text-primary-foreground hover:brightness-105 disabled:opacity-60">
-                  {submitting ? <LoaderCircle className="size-4 motion-safe:animate-spin" /> : <>{register ? "Create account" : "Sign in"}<ArrowRight className="size-4" /></>}
+                  {submitting ? <><LoaderCircle aria-hidden className="size-4 motion-safe:animate-spin" />{t(register ? "Creating…" : "Signing in…")}</> : <>{t(register ? "Create account" : "Sign in")}<ArrowRight className="size-4" /></>}
                 </ShimmerButton>
               </form>
               {allowRegistration && <p className="mt-7 text-center text-muted-foreground">
-                {register ? "Already have an account?" : "New to Argus?"}{" "}
+                {register ? t("Already have an account?") : t("New to Argus?")}{" "}
                 <button className="text-action" disabled={submitting} onClick={() => {
                   setMode(register ? "login" : "register");
                   setShowPassword(false);
                   setPassword("");
                   setError(null);
-                }}>{register ? "Sign in" : "Create account"}</button>
+                }}>{register ? t("Sign in") : t("Create account")}</button>
               </p>}
             </>}
           </section>
@@ -310,4 +301,55 @@ export function AdminGate({ children }: AdminGateProps) {
       </div>
     </main>
   );
+}
+
+function AccessPending({ account, page }: { account?: boolean; page: string }) {
+  const t = useT();
+  const chat = page === "/workbench";
+  const overview = ["/", "/dashboard", "/usage"].includes(page);
+  const directory = ["/agents", "/my-sessions", "/session-fleet"].includes(page);
+  const cards = overview || chat || page === "/settings" || page === "/devices";
+  const fitted = chat || page === "/users";
+  const pending = t("Loading workspace…");
+  return <main id="argus-main" tabIndex={-1} aria-busy="true" aria-label={pending}>
+    <title>{pending + " · Argus"}</title>
+    {account !== false && <div data-initial-shell={account === undefined ? "account" : undefined}>
+      <div className="mx-auto flex h-[4.25rem] max-w-[100rem] items-center gap-8 border-b bg-background px-5 md:px-8 xl:px-10 [@media(max-height:560px)]:h-12">
+        <Brand /><Skeleton className="hidden h-5 w-[36%] md:block" /><Skeleton className="ml-auto size-8 rounded-full" />
+      </div>
+      <div className={cn("@container mx-auto grid w-full min-w-0 gap-6 px-5 py-7 md:px-8 md:py-9 xl:px-12", fitted ? "max-w-[100rem] gap-4 py-4 md:py-6" : "max-w-[86rem]")}>
+        <div className="flex h-10 items-center justify-between gap-6"><Skeleton className="h-8 w-36" /><Skeleton className="h-9 w-24" /></div>
+        {page === "/usage" && <div className="panel grid grid-cols-2 gap-3 p-5 @3xl:grid-cols-4">{[0,1,2,3].map((key) =>
+          <div className="grid gap-2" key={key}><Skeleton className="h-4 w-24" /><Skeleton className="h-11" /></div>)}</div>}
+        {directory && <div className="summary-strip panel">{[0,1,2,3].map((key) =>
+          <div key={key}><Skeleton className="h-5 w-24" /><Skeleton className="h-7 w-14" /></div>)}</div>}
+        {overview && <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-4 @3xl:gap-5">{[0, 1, 2, 3].map((index) =>
+          <div className="panel grid gap-4 p-5" key={index}><Skeleton className="h-4 w-24" /><Skeleton className="h-8 w-20" /></div>)}</div>}
+        <div className={cn("grid min-w-0 gap-5", fitted && "min-h-[max(15rem,calc(100dvh-11rem))]", chat ? "lg:grid-cols-[18rem_1fr] xl:grid-cols-[20rem_1fr]" : cards && "@4xl:grid-cols-[1.4fr_1fr]")}>
+          <div className="panel grid content-start gap-4 p-5">
+            <Skeleton className="h-9 w-56" />
+            {directory && <Skeleton className="h-11" />}
+            {Array.from({ length: page === "/users" ? 8 : 4 }, (_, key) => <div key={key} className="flex h-10 items-center justify-between gap-5">
+              <Skeleton className="h-4 w-2/5" /><Skeleton className="h-5 w-1/4" />
+              {!chat && <Skeleton className="h-5 w-1/6" />}</div>)}
+          </div>
+          {cards && <div className="panel grid min-h-48 content-between gap-10 p-5">
+            <Skeleton className="h-6 w-36" /><Skeleton className="h-14" />
+          </div>}
+        </div>
+      </div>
+    </div>}
+    {account !== true && <div className="access" data-initial-shell={account === undefined ? "guest" : undefined}>
+      <div className="access-art"><OrbitArt /><Brand className="access-brand" /></div>
+      <div className="access-panel">
+        <div className="grid w-full max-w-[380px] gap-6">
+          <Skeleton className="h-10 w-56" />
+          <Skeleton className="h-4 w-32" />
+          {[0,1].map((key) => <div key={key} className="grid gap-2"><Skeleton className="h-4 w-24" /><Skeleton className="h-12" /></div>)}
+          <Skeleton className="h-12" />
+        </div>
+      </div>
+    </div>}
+    <span className="sr-only" role="status">{pending}</span>
+  </main>;
 }

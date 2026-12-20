@@ -1,5 +1,6 @@
 "use client";
 
+import { useT, translateNow } from "@/lib/i18n";
 import * as React from "react";
 import { RefreshCw } from "lucide-react";
 import { toast } from "@/components/argus-ui/notifications";
@@ -25,10 +26,11 @@ function ownerDisplayValue(session: AdminSessionRow, usersById: Map<number, Admi
 }
 
 export default function SessionFleetPage() {
+  const t = useT();
   const { user } = useAuth();
   const { confirm, confirmDialog } = useConfirmDialog();
   const [wsUrl] = useGatewayWsUrlState();
-  const [sessions, setSessions] = React.useState<AdminSessionRow[]>([]);
+  const [sessions, setSessions] = React.useState<AdminSessionRow[] | null>(null);
   const [users, setUsers] = React.useState<AdminUserSummary[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
@@ -58,7 +60,6 @@ export default function SessionFleetPage() {
         }
       } catch (nextError) {
         const message = (nextError as Error)?.message || String(nextError);
-        setSessions([]);
         setError(message);
         if (opts?.notify) {
           toast.error(message);
@@ -86,7 +87,7 @@ export default function SessionFleetPage() {
       const label = sessionDisplayName(session);
       const confirmed = await confirm({
         title: "Delete session?",
-        body: `Delete ${label}? This removes the runtime session from the gateway.`,
+        body: translateNow("Delete {0}? This removes the runtime session from the gateway.", label),
         confirmLabel: "Delete session",
         tone: "destructive",
       }, trigger);
@@ -122,17 +123,17 @@ export default function SessionFleetPage() {
 
   return (
     <ConsoleShell
-      title="All Sessions"
+      title={t("All Sessions")}
       actions={
         <Button type="button" variant="secondary" onClick={() => void refresh({ notify: true })} disabled={loading}>
           <RefreshCw className="h-4 w-4" />
-          Refresh
+          {t("Refresh")}
         </Button>
       }
     >
       {confirmDialog}
       {error && <InlineError message={error} />}
-      <SessionDirectory sessions={sessions} loading={loading} deletingId={deletingId} onDelete={handleDelete}
+      <SessionDirectory sessions={sessions ?? []} unavailable={!sessions && !loading} loading={loading} deletingId={deletingId} onDelete={handleDelete}
         owner={(session) => ownerDisplayValue(session, usersById)}
       />
     </ConsoleShell>

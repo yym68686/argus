@@ -6,7 +6,13 @@ import { Badge, EmptyState, Fact, InlineError, ContentSection, Skeleton } from "
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Checkbox, Input, Select } from "@/components/argus-ui/controls";
 import { FormDialog } from "@/components/argus-ui/form-dialog";
-import { RecordRow } from "@/components/argus-ui/record-menu";
+import { useT, translateNow } from "@/lib/i18n";
+import { formatWhen } from "@/lib/format";
+import { DataTable, DirectoryTools } from "@/components/argus-ui/directory";
+import { Disclosure } from "@/components/argus-ui/disclosure";
+import { Status } from "@/components/argus-ui/status";
+import { toast } from "@/components/argus-ui/notifications";
+import { RecordMenu } from "@/components/argus-ui/record-menu";
 import { Boxes, Clipboard, Cpu, ListChecks, Play, RefreshCw, TerminalSquare } from "lucide-react";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { Terminal } from "@/components/magicui/terminal";
@@ -70,6 +76,9 @@ function formatStamp(value?: number | null): string {
 }
 
 export default function NodesPage() {
+  const t = useT();
+  const [query, setQuery] = React.useState("");
+  const target = React.useRef<HTMLDivElement | null>(null);
   const [wsUrl] = useGatewayWsUrlState();
 
   const [loading, setLoading] = React.useState(true);
@@ -80,7 +89,7 @@ export default function NodesPage() {
   const [invoking, setInvoking] = React.useState(false);
 
   const [nodePick, setNodePick] = React.useState<string>("");
-  const refreshNodes = React.useCallback(async (): Promise<void> => {
+  const refreshNodes = React.useCallback(async (notify = false): Promise<void> => {
     if (!wsUrl.trim()) return;
     setLoading(true);
     setInventoryError(null);
@@ -88,6 +97,7 @@ export default function NodesPage() {
       const data = await gatewayFetchJson<{ nodes?: NodeInfo[] }>(wsUrl, "/api/nodes");
       const nextNodes = Array.isArray(data.nodes) ? data.nodes : [];
       setNodes(nextNodes);
+      if (notify) toast.success("Refreshed");
       setNodePick((current) => nextNodes.some((node) => node.nodeId === current) ? current : nextNodes[0]?.nodeId ?? "");
       setNodeDetailId((current) => nextNodes.some((node) => node.nodeId === current) ? current : "");
     } catch (event) {
@@ -110,34 +120,58 @@ export default function NodesPage() {
   const nodeDetail = nodes.find((node) => node.nodeId === nodeDetailId);
   const busy = loading || invoking;
 
+  function viewNode(node: NodeInfo, button: HTMLButtonElement | null) {
+    detailTrigger.current = button;
+    setNodeDetailId(node.nodeId);
+  }
+
+  const term = query.trim().toLowerCase();
+  const matches = nodes.filter((row) => !term || [row.nodeId, row.displayName, row.platform, ...(row.commands || [])]
+    .some((value) => value?.toLowerCase().includes(term)));
+
   return (
-    <ConsoleShell title="Nodes" subtitle="Inspect connected machines and manage their jobs."
-      actions={<Button variant="secondary" disabled={busy} onClick={() => void refreshNodes()}>
-        <RefreshCw className={cn(loading && "motion-safe:animate-spin")} />Refresh
+    <ConsoleShell title={t("Nodes")}
+      actions={<Button variant="secondary" disabled={busy} onClick={() => void refreshNodes(true)}>
+        <RefreshCw className={cn(loading && "motion-safe:animate-spin")} />{t("Refresh")}
       </Button>}>
       {inventoryError && <InlineError message={inventoryError} />}
-      <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)]">
-        <ContentSection title="Connected nodes" icon={<Boxes />} action={<Badge tone="default">{nodes.length}</Badge>}>
-          {nodes.length ? <ul className="divide-y">
-            {nodes.map((node) => (
-              <RecordRow key={node.nodeId} label={node.displayName || node.nodeId} id={node.nodeId} icon={<Cpu />}
-                onView={(trigger) => { detailTrigger.current = trigger; setNodeDetailId(node.nodeId); }}>
-                <Badge tone={selected?.nodeId === node.nodeId ? "primary" : "default"}>{node.platform || "Unknown platform"}</Badge>
-                <Badge tone="default">{node.commands?.length ?? 0} {node.commands?.length === 1 ? "command" : "commands"}</Badge>
-              </RecordRow>
-            ))}
-          </ul> : loading ? <Skeleton className="h-28 rounded-xl" /> :
-            <EmptyState title="No nodes" body="Start node-host on a machine to connect it to this gateway." icon={<Cpu />} />}
-        </ContentSection>
-        {selected && <ContentSection title="Node console" icon={<TerminalSquare />} contentClassName="@container grid min-w-0 gap-5">
+      {loading && !nodes.length && <div aria-busy className="panel grid gap-5 p-5 @3xl:grid-cols-2">
+        <div className="grid gap-4"><Skeleton className="h-10 w-1/2" /><Skeleton className="h-11" /><Skeleton className="h-36" /><Skeleton className="h-10 w-24" /></div>
+        <Skeleton className="h-full min-h-48" />
+      </div>}
+      {selected && <div ref={target} className="min-w-0">
+        <ContentSection title="Node console" icon={<TerminalSquare />} contentClassName="@container grid min-w-0 gap-5"
+          action={<Status value="online" />}>
           <NodeConsole key={selected.nodeId} wsUrl={wsUrl} selected={selected} busy={busy} invoking={invoking} setInvoking={setInvoking}>
-            <Select label="Node" value={nodePick} onValueChange={setNodePick} disabled={busy}
-            options={nodes.map((node) => ({ value: node.nodeId, label: node.displayName || node.nodeId }))} />
+            <Select label={t("Node")} value={nodePick} onValueChange={setNodePick} disabled={busy}
+              options={nodes.map((node) => ({ value: node.nodeId, label: node.displayName || node.nodeId }))} />
           </NodeConsole>
-        </ContentSection>}
-      </div>
+        </ContentSection>
+      </div>}
+      <ContentSection title="Connected nodes" icon={<Boxes />} action={<Badge tone="default">{!nodes.length && (loading || inventoryError) ? "—" : nodes.length}</Badge>}>
+        <DirectoryTools label="Search nodes or commands" query={query} onQuery={setQuery} matched={matches.length} total={!nodes.length && inventoryError ? undefined : nodes.length} loading={loading && !nodes.length} />
+        <DataTable label="Nodes" rows={matches} rowKey={(row) => row.nodeId} loading={loading}
+          empty={!nodes.length && inventoryError ? <EmptyState title="Node list unavailable" body="Refresh to retry." /> : <EmptyState title={nodes.length ? "No matching nodes" : "No nodes"} body={nodes.length ? undefined : "Connect a device to make it available here."} icon={<Cpu />} />}
+          columns={[
+            { key: "name", label: "Node", value: (row) => row.displayName || row.nodeId,
+              render: (row) => <button type="button" className="row-title" aria-haspopup="dialog"
+                onClick={(e) => viewNode(row, e.currentTarget)}>{row.displayName || row.nodeId}</button> },
+            { key: "platform", label: "Platform", value: (row) => row.platform, render: (row) => row.platform || "—" },
+            { key: "version", label: "Version", secondary: true, value: (row) => row.version, render: (row) => row.version || "—" },
+            { key: "commands", label: "Commands", numeric: true, secondary: true, value: (row) => row.commands?.length, render: (row) => row.commands?.length ?? "—" },
+            { key: "seen", label: "Last seen", secondary: true, value: (row) => row.lastSeenMs, render: (row) => formatWhen(row.lastSeenMs) },
+            { key: "actions", label: "Actions", className: "text-right", render: (row) => <div className="row-actions">
+              {row.nodeId === nodePick ? <Badge tone="primary">{t("Selected")}</Badge> :
+                <Button size="sm" disabled={busy} variant="secondary" onClick={() => {
+                  setNodePick(row.nodeId);
+                  requestAnimationFrame(() => target.current?.querySelector("select")?.focus());
+                }}>{t("Select")}</Button>}
+              <RecordMenu label={row.displayName || row.nodeId} onView={(button) => viewNode(row, button)} />
+            </div> },
+          ]} />
+      </ContentSection>
       <FormDialog
-        title={nodeDetail?.displayName || nodeDetail?.nodeId || "Node details"}
+        title={nodeDetail?.displayName || nodeDetail?.nodeId || t("Node details")}
         open={Boolean(nodeDetail)}
         onOpenChange={(open) => { if (!open) setNodeDetailId(""); }}
         finalFocus={() => detailTrigger.current}
@@ -167,6 +201,7 @@ function NodeConsole({ wsUrl, selected, busy, invoking, setInvoking, children }:
   invoking: boolean;
   setInvoking: (invoking: boolean) => void;
 }) {
+  const t = useT();
   const nodePick = selected.nodeId;
   const { confirm, confirmDialog } = useConfirmDialog();
   const [invokeError, setInvokeError] = React.useState<string | null>(null);
@@ -247,7 +282,7 @@ function NodeConsole({ wsUrl, selected, busy, invoking, setInvoking, children }:
       return;
     }
     if (nextCommand === "process.kill" && !await confirm({
-      title: "Terminate job?", body: `Stop ${trimmedJobId} on ${selected.displayName || selected.nodeId}?`,
+      title: "Terminate job?", body: translateNow("Stop {0} on {1}?", trimmedJobId, selected.displayName || selected.nodeId),
       confirmLabel: "Terminate job", tone: "destructive",
     })) return;
     await invokeRequest(nextCommand, { jobId: trimmedJobId, ...(extraParams ?? {}) });
@@ -258,23 +293,25 @@ function NodeConsole({ wsUrl, selected, busy, invoking, setInvoking, children }:
 
   return <>
     {confirmDialog}
+    <div className="grid min-w-0 items-start gap-5 @4xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+    <div className="@container grid min-w-0 gap-4">
     <div className="grid min-w-0 gap-4 @md:grid-cols-[minmax(0,1fr)_minmax(8rem,0.5fr)]">
       {children}
-      <label className="field">Timeout (ms)
+      <label className="field">{t("Timeout (ms)")}
       <Input id="node-timeout" type="number" min="1" step="1" size="lg" value={timeoutMs} onValueChange={setTimeoutMs} />
       </label>
     </div>
     <Tabs defaultValue="invoke" className="min-w-0 gap-4">
-      <TabsList aria-label="Node actions">
-        <TabsTrigger value="invoke"><TerminalSquare />Command</TabsTrigger>
-        <TabsTrigger value="jobs"><ListChecks />Jobs</TabsTrigger>
+      <TabsList aria-label={t("Node actions")}>
+        <TabsTrigger value="invoke"><TerminalSquare />{t("Command")}</TabsTrigger>
+        <TabsTrigger value="jobs"><ListChecks />{t("Jobs")}</TabsTrigger>
       </TabsList>
       <TabsContent value="invoke" className="grid min-w-0 gap-4">
         <div className="grid min-w-0 gap-2">
-          <label className="field">Command
+          <label className="field">{t("Command")}
             <Input id="node-command" spellCheck={false} value={command} onValueChange={setCommand} className="font-mono" />
           </label>
-          {!!selected.commands?.length && <div className="flex min-w-0 flex-wrap gap-1.5">
+          {!!selected.commands?.length && <div className="flex max-h-28 min-w-0 flex-wrap gap-1.5 overflow-auto p-1">
             {selected.commands.map((item) => (
               <Button key={item} variant="secondary" size="sm" onClick={() => setCommand(item)} className="h-7 font-mono text-xs">
                 <span className="truncate">{item}</span>
@@ -282,51 +319,52 @@ function NodeConsole({ wsUrl, selected, busy, invoking, setInvoking, children }:
             ))}
           </div>}
         </div>
-        <label className="field">Params (JSON)
+        <label className="field">{t("Params (JSON)")}
           <Textarea id="node-params" rows={6} value={paramsText} spellCheck={false} onChange={(event) => setParamsText(event.target.value)} />
         </label>
         <div className="flex min-w-0 flex-wrap gap-2">
-          <Button onClick={() => void invoke()} disabled={busy || !command.trim()}><Play />{invoking ? "Invoking…" : "Invoke"}</Button>
+          <Button onClick={() => void invoke()} disabled={busy || !command.trim()}><Play />{invoking ? t("Invoking…") : t("Invoke")}</Button>
           <Button variant="ghost" disabled={busy} onClick={() => {
             setCommand("system.run");
             setParamsText(JSON.stringify({
               argv: ["bash", "-lc", "read -p 'type agree: ' answer; echo answer=$answer"], pty: true, yieldMs: 0,
             }, null, 2));
-          }}>Load interactive example</Button>
+          }}>{t("Load interactive example")}</Button>
         </div>
       </TabsContent>
       <TabsContent value="jobs" className="grid min-w-0 gap-4">
         <div className="grid min-w-0 gap-3 @lg:grid-cols-2">
-          <label className="field">Job ID<Input id="node-job" value={jobId} onValueChange={setJobId} placeholder="Returned job ID" /></label>
-          <label className="field">Logs tail bytes<Input id="node-logs" type="number" min="1" value={tailBytes} onValueChange={setTailBytes} /></label>
+          <label className="field">{t("Job ID")}<Input id="node-job" value={jobId} onValueChange={setJobId} placeholder={t("Returned job ID")} /></label>
+          <label className="field">{t("Logs tail bytes")}<Input id="node-logs" type="number" min="1" value={tailBytes} onValueChange={setTailBytes} /></label>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" disabled={jobDisabled} onClick={() => void invokeForJob("process.get")}>Get</Button>
+          <Button variant="secondary" disabled={jobDisabled} onClick={() => void invokeForJob("process.get")}>{t("Get")}</Button>
           <Button variant="secondary" disabled={jobDisabled || !Number.isSafeInteger(+tailBytes) || +tailBytes < 1}
-            onClick={() => void invokeForJob("process.logs", { tailBytes: Number(tailBytes) })}>Logs</Button>
-          <Button variant="secondary" disabled={jobDisabled} onClick={() => void invokeForJob("process.submit")}>Submit</Button>
-          <Button variant="destructive" disabled={jobDisabled} onClick={() => void invokeForJob("process.kill")}>Kill</Button>
+            onClick={() => void invokeForJob("process.logs", { tailBytes: Number(tailBytes) })}>{t("Logs")}</Button>
+          <Button variant="secondary" disabled={jobDisabled} onClick={() => void invokeForJob("process.submit")}>{t("Submit")}</Button>
+          <Button variant="destructive" disabled={jobDisabled} onClick={() => void invokeForJob("process.kill")}>{t("Kill")}</Button>
         </div>
-        <div className="grid min-w-0 gap-4 border-t pt-4 @lg:grid-cols-2">
+        <Disclosure label={t("Send data or keys")} className="border-t pt-3">
+        <div className="grid min-w-0 gap-4 @lg:grid-cols-2">
           <div className="grid min-w-0 content-start gap-3">
-            <label className="field">Write data
+            <label className="field">{t("Write data")}
               <Textarea id="node-write" rows={3} value={writeData} onChange={(event) => setWriteData(event.target.value)} />
             </label>
             <Button className="justify-self-start" variant="secondary" disabled={jobDisabled || !writeData}
-              onClick={() => void invokeForJob("process.write", { data: writeData })}>Write</Button>
+              onClick={() => void invokeForJob("process.write", { data: writeData })}>{t("Write")}</Button>
           </div>
           <div className="grid min-w-0 content-start gap-3">
-            <label className="field">Paste text
+            <label className="field">{t("Paste text")}
               <Textarea id="node-paste" rows={3} value={pasteText} onChange={(event) => setPasteText(event.target.value)} />
             </label>
-            <Checkbox label="Use bracketed paste markers" checked={pasteBracketed} onChange={setPasteBracketed} />
+            <Checkbox label={t("Use bracketed paste markers")} checked={pasteBracketed} onChange={setPasteBracketed} />
             <Button className="justify-self-start" variant="secondary" disabled={jobDisabled || !pasteText}
-              onClick={() => void invokeForJob("process.paste", { text: pasteText, bracketed: pasteBracketed })}>Paste</Button>
+              onClick={() => void invokeForJob("process.paste", { text: pasteText, bracketed: pasteBracketed })}>{t("Paste")}</Button>
           </div>
         </div>
         <div className="grid min-w-0 gap-3 border-t pt-4 @lg:grid-cols-2">
-          <label className="field">Keys (comma separated)<Input id="node-send" value={sendKeys} onValueChange={setSendKeys} /></label>
-          <label className="field">Literal text<Input id="node-literal" value={sendLiteral} onValueChange={setSendLiteral} /></label>
+          <label className="field">{t("Keys (comma separated)")}<Input id="node-send" value={sendKeys} onValueChange={setSendKeys} /></label>
+          <label className="field">{t("Literal text")}<Input id="node-literal" value={sendLiteral} onValueChange={setSendLiteral} /></label>
         </div>
         <Button className="justify-self-start" variant="secondary" disabled={jobDisabled || (!splitKeys(sendKeys).length && !sendLiteral)}
           onClick={() => {
@@ -334,13 +372,20 @@ function NodeConsole({ wsUrl, selected, busy, invoking, setInvoking, children }:
             void invokeForJob("process.send_keys", {
               ...(keys.length ? { keys } : {}), ...(sendLiteral ? { literal: sendLiteral } : {}),
             });
-          }}>Send keys</Button>
+          }}>{t("Send keys")}</Button>
+        </Disclosure>
       </TabsContent>
     </Tabs>
-    <div className="grid min-w-0 gap-3 border-t pt-4" aria-busy={invoking}>
+    </div>
+    <div className="grid min-w-0 gap-3" aria-busy={invoking}>
+      <div role="status" className="flex min-h-8 items-center justify-between gap-3">
+        <h3 className="font-semibold">{t("Result")}</h3>
+        {(invokeOut || invokeError || invoking) && <Status value={invoking ? "running" : invokeError ? "failed" : "success"} />}
+      </div>
       {invokeError && <InlineError message={invokeError} />}
-      <Terminal label="Latest response">{invoking ? "Waiting for a response…" : invokeOut || "No response yet."}</Terminal>
-      {invokeOut && <Button className="justify-self-start" variant="secondary" size="sm" onClick={() => void copyText(invokeOut, "Response")}><Clipboard />Copy response</Button>}
+      <Terminal className="min-h-56 [&>pre]:min-h-44" label={t("Latest response")}>{invoking ? t("Waiting for a response…") : invokeOut || t("No response yet.")}</Terminal>
+      {invokeOut && <Button className="justify-self-start" variant="secondary" size="sm" onClick={() => void copyText(invokeOut, "Response")}><Clipboard />{t("Copy response")}</Button>}
+    </div>
     </div>
   </>;
 }

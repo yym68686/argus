@@ -1,7 +1,8 @@
 "use client";
 
+import { translateNow, useT } from "@/lib/i18n";
 import React from "react";
-import { Activity, ArrowLeftRight, CircleDollarSign, Coins, ListFilter, RefreshCw, Users } from "lucide-react";
+import { Activity, CircleAlert, CircleDollarSign, Coins, ListFilter, RefreshCw, Users } from "lucide-react";
 import { RecentCalls, TokenUsage } from "@/components/argus-ui/activity";
 
 import { useAuth } from "@/components/admin-gate";
@@ -9,14 +10,12 @@ import { EmptyState, InlineError, ContentSection, Skeleton, Stat, MetricsSection
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input, Select } from "@/components/argus-ui/controls";
 import {
-  type AdminOverviewResponse,
   type AdminUsageResponse,
   type AdminUserSummary,
-  fetchAdminOverview,
   fetchAdminUsage,
   fetchAdminUsers,
 } from "@/lib/admin";
-import { formatCompact, formatInt, formatRelative, formatUsd, formatWhen } from "@/lib/format";
+import { formatCompact, formatInt, formatUsd } from "@/lib/format";
 import { useGatewayWsUrlState } from "@/lib/gateway";
 import { cn } from "@/lib/utils";
 
@@ -40,7 +39,7 @@ function usageUserLabel(user: Pick<AdminUserSummary, "userId" | "email" | "teleg
   const telegramIdentity = formatTelegramIdentity(user.telegramProfile);
   if (telegramIdentity) return telegramIdentity;
   const privateChatKey = String(user.privateChatKey || "").trim();
-  if (privateChatKey) return `Private chat ${privateChatKey}`;
+  if (privateChatKey) return translateNow("Private chat {0}", privateChatKey);
   return `ID ${user.userId}`;
 }
 
@@ -53,11 +52,10 @@ export default function UsagePage() {
 
 function AdminUsagePage() {
   const [wsUrl] = useGatewayWsUrlState();
-  const [overview, setOverview] = React.useState<AdminOverviewResponse | null>(null);
+  const t = useT();
   const [users, setUsers] = React.useState<AdminUserSummary[]>([]);
   const [usage, setUsage] = React.useState<AdminUsageResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
-  const [overviewError, setOverviewError] = React.useState<string | null>(null);
   const [usersError, setUsersError] = React.useState<string | null>(null);
   const [usageError, setUsageError] = React.useState<string | null>(null);
   const [selectedUserId, setSelectedUserId] = React.useState<string>("");
@@ -69,26 +67,17 @@ function AdminUsagePage() {
     if (!wsUrl.trim()) return;
     setLoading(true);
     setUsage(null);
-    setOverviewError(null);
     setUsersError(null);
     setUsageError(null);
     const params = new URLSearchParams({ hours: filters.hours, limit: filters.limit });
     if (filters.selectedUserId) params.set("user_id", filters.selectedUserId);
 
-    const [overviewResult, usersResult, usageResult] = await Promise.allSettled([
-      fetchAdminOverview(wsUrl),
+    const [usersResult, usageResult] = await Promise.allSettled([
       fetchAdminUsers(wsUrl),
       fetchAdminUsage(wsUrl, params),
     ]);
 
     if (!current()) return;
-    if (overviewResult.status === "fulfilled") {
-      setOverview(overviewResult.value);
-    } else {
-      setOverview(null);
-      setOverviewError((overviewResult.reason as Error)?.message || String(overviewResult.reason));
-    }
-
     if (usersResult.status === "fulfilled") {
       setUsers(usersResult.value.users ?? []);
     } else {
@@ -139,63 +128,61 @@ function AdminUsagePage() {
     setSelectedUserId(id);
     setFilters((previous) => ({ ...previous, selectedUserId: id }));
   };
-  const windowLabel = Number(filters.hours) ? `Last ${filters.hours}h` : "All time";
+  const windowLabel = Number(filters.hours) ? t("Last {0}h", Number(filters.hours)) : t("All time");
+  const appliedLabel = selectedUserLabel || (filters.selectedUserId ? "ID " + filters.selectedUserId : t("All users"));
   return (
-    <ConsoleShell title="Usage" actions={
+    <ConsoleShell title={t("Usage")} subtitle={appliedLabel + " · " + windowLabel} actions={
       <Button variant="secondary" disabled={loading} onClick={() => setFilters({ ...filters })}>
-        <RefreshCw className={cn(loading && "motion-safe:animate-spin")} /> Refresh
+        <RefreshCw className={cn(loading && "motion-safe:animate-spin")} /> {t("Refresh")}
       </Button>
     }>
-      <form className="panel grid min-w-0 grid-cols-2 items-end gap-3 p-4 @2xl:grid-cols-[minmax(0,1fr)_7rem_7rem_auto] @3xl:gap-5 @3xl:p-5"
+      <form className="panel grid min-w-0 grid-cols-2 items-end gap-3 p-4 @3xl:grid-cols-[minmax(0,1fr)_7.5rem_7rem_auto] @3xl:gap-5 @3xl:p-5"
         onSubmit={(event) => {
           event.preventDefault();
           setFilters({ selectedUserId, hours, limit });
         }}>
-        <Select className="col-span-2 @2xl:col-span-1" label="Account" value={selectedUserId} onValueChange={setSelectedUserId}
-          options={[{ value: "", label: "All users" }, ...users.map((item) => ({
+        <Select className="col-span-2 @3xl:col-span-1" label={t("Account")} value={selectedUserId} onValueChange={setSelectedUserId}
+          options={[{ value: "", label: t("All users") }, ...users.map((item) => ({
             value: String(item.userId), label: usageUserLabel(item),
           }))]} />
-        <label className="field">Hours (0 for all)
+        <label className="field">{t("Hours (0 for all)")}
           <Input type="number" size="lg" min={0} required value={hours} onValueChange={setHours} inputMode="numeric" />
         </label>
-        <label className="field">Row limit
+        <label className="field">{t("Row limit")}
           <Input type="number" size="lg" min={1} max={500} required value={limit} onValueChange={setLimit} inputMode="numeric" />
         </label>
-        <Button type="submit" className="col-span-2 @2xl:col-span-1" size="lg" disabled={loading}><ListFilter />Apply filters</Button>
+        <div className="action-bar col-span-2 @3xl:col-span-1">
+          <Button type="submit" size="lg" disabled={loading}><ListFilter />{t("Apply filters")}</Button>
+          <Button variant="ghost" size="lg" disabled={loading} onClick={() => {
+            setHours("24"); setLimit("100"); setSelectedUserId("");
+            setFilters({ selectedUserId: "", limit: "100", hours: "24" });
+          }}>{t("Reset")}</Button>
+        </div>
       </form>
-      {overviewError && <InlineError message={overviewError} />}
       {usageError && <InlineError message={usageError} />}
       <MetricsSection title="Usage totals">
-        {showUsageSkeleton ? [0,1,2,3].map((key) => <Skeleton key={key} className="h-28 rounded-xl" />) : <>
-          <Stat label="Tokens" icon={<Coins />} value={filteredSummary ? formatCompact(filteredSummary.totalTokens) : "—"} tone="primary" />
-          <Stat label="Requests" icon={<Activity />} value={filteredSummary ? formatInt(filteredSummary.requestCount) : "—"} />
-          <Stat label="Input / output" icon={<ArrowLeftRight />} value={filteredSummary ? `${formatCompact(filteredSummary.inputTokens)} / ${formatCompact(filteredSummary.outputTokens)}` : "—"} />
-          <Stat label="Est. cost" icon={<CircleDollarSign />} value={filteredSummary?.estimatedCostUsd != null ? formatUsd(filteredSummary.estimatedCostUsd) : "—"} />
-        </>}
+        <Stat loading={showUsageSkeleton} label="Tokens" icon={<Coins />} value={filteredSummary ? formatCompact(filteredSummary.totalTokens) : "—"} tone="primary" />
+        <Stat loading={showUsageSkeleton} label="Requests" icon={<Activity />} value={filteredSummary ? formatInt(filteredSummary.requestCount) : "—"} />
+        <Stat loading={showUsageSkeleton} label="Errors" icon={<CircleAlert />} value={filteredSummary ? formatInt(filteredSummary.errorCount) : "—"} />
+        <Stat loading={showUsageSkeleton} label="Est. cost" icon={<CircleDollarSign />} value={filteredSummary?.estimatedCostUsd != null ? formatUsd(filteredSummary.estimatedCostUsd) : "—"} />
       </MetricsSection>
       <div className="grid min-w-0 gap-5 @4xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
-        <ContentSection title="Token usage" subtitle={`${selectedUserLabel || (filters.selectedUserId ? "ID " + filters.selectedUserId : "All users")} · ${windowLabel}`}
-          contentClassName="grid gap-4">
-          {showUsageSkeleton ? <Skeleton className="h-56" /> : <TokenUsage summary={filteredSummary} />}
-          <p className="text-xs text-muted-foreground">Last call · {formatWhen(filteredSummary?.lastAtMs)}</p>
+        <ContentSection title="Token usage">
+          <TokenUsage summary={filteredSummary} loading={showUsageSkeleton} />
         </ContentSection>
         <ContentSection title="Top users" icon={<Users />} subtitle="Tokens in the last 24 hours" action={
-          filters.selectedUserId && <Button size="sm" variant="secondary" onClick={() => chooseAccount("")}>All users</Button>
+          filters.selectedUserId && <Button size="sm" variant="secondary" onClick={() => chooseAccount("")}>{t("All users")}</Button>
         }>
-          {usersError ? <InlineError message={usersError} /> : showUsersSkeleton ? <Skeleton className="h-56" /> : topUsers.length ? (
-            <ul className="grid max-h-60 gap-1 overflow-auto p-1">
+          {usersError ? <InlineError message={usersError} /> : showUsersSkeleton ? <div className="grid gap-2">{[0,1,2,3,4].map((index) => <div key={index} className="flex h-9 items-center justify-between">
+            <Skeleton className="h-4 w-52" /><Skeleton className="h-4 w-12" />
+          </div>)}</div> : topUsers.length ? (
+            <ul className="grid max-h-52 gap-1 overflow-auto p-1">
               {topUsers.map((item, index) => (
                 <li key={item.userId} className="min-w-0">
                   <button className="grid w-full min-w-0 grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-muted aria-pressed:bg-primary/10"
                     aria-pressed={String(item.userId) === filters.selectedUserId} onClick={() => chooseAccount(String(item.userId))}>
                     <span className="font-mono text-xs text-muted-foreground">{index + 1}</span>
-                    <span className="grid min-w-0 gap-1">
-                      <span className="text-[13px] font-medium wrap-anywhere">{usageUserLabel(item)}</span>
-                      <span className="truncate text-xs text-muted-foreground">
-                        {item.currentChannel?.name || item.currentChannelId || "Gateway"} · {item.currentModel || "Default model"} · {formatRelative(item.lastActiveMs)}
-                      </span>
-                      <span className="text-xs text-muted-foreground">{item.agentCount} agents · {item.channelCount} channels</span>
-                    </span>
+                    <span className="text-[13px] font-medium wrap-anywhere">{usageUserLabel(item)}</span>
                     <span className="font-mono text-xs">{formatCompact(item.usage24h.totalTokens)}</span>
                   </button>
                 </li>
@@ -204,7 +191,7 @@ function AdminUsagePage() {
           ) : <EmptyState title="No users" />}
         </ContentSection>
       </div>
-      <ContentSection title="Recent calls" subtitle={`${windowLabel} · ${formatInt(usage?.events.length)} rows${overview ? " · v" + overview.version : ""}`}>
+      <ContentSection title="Recent calls">
         {usageError ? <EmptyState title="Usage unavailable" /> : <RecentCalls ownerLabel={labelForUserId} events={usage?.events ?? []} loading={showUsageSkeleton} />}
       </ContentSection>
     </ConsoleShell>

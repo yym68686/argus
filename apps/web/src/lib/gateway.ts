@@ -265,7 +265,7 @@ export async function verifyGatewayAdminAccess(wsUrl: string, token: string): Pr
   const resp = await fetch(`${base}/admin/overview`, { headers, cache: "no-store" });
   const text = await resp.text();
   if (resp.ok) return;
-  throw new Error(summarizeHttpFailure(resp, text, "Authentication check"));
+  throw new Error(summarizeHttpFailure(resp, text));
 }
 
 export async function gatewayFetchJson<T>(wsUrl: string, path: string, init?: RequestInit): Promise<T> {
@@ -283,23 +283,16 @@ export async function gatewayFetchJson<T>(wsUrl: string, path: string, init?: Re
   const text = await resp.text();
   const payload = text ? safeParseJson(text) : null;
   if (!resp.ok) {
-    throw new Error(summarizeHttpFailure(resp, text, `Request to ${path}`));
+    throw new Error(summarizeHttpFailure(resp, text));
   }
   return (payload as T) ?? ({} as T);
 }
 
-export function summarizeHttpFailure(resp: Response, text: string, scope = "Request"): string {
-  const status = collapseWhitespace([String(resp.status || ""), resp.statusText || ""].filter(Boolean).join(" "));
+export function summarizeHttpFailure(resp: Response, text: string): string {
+  // Keep actionable server messages available for translation without exposing the request URL.
   const detail = extractResponseDetail(text);
-  const prefix = status ? `${scope} failed with ${status}.` : `${scope} failed.`;
-  if (!detail) {
-    return prefix;
-  }
-  const normalizedDetail = detail.replace(/[.\s]+$/g, "");
-  if (status && normalizedDetail.toLowerCase() === status.toLowerCase()) {
-    return prefix;
-  }
-  return `${prefix} ${normalizedDetail}.`;
+  if (detail) return detail;
+  return resp.statusText || "A request failed. Please try again.";
 }
 
 function safeParseJson(text: string): unknown {
@@ -320,6 +313,7 @@ function extractResponseDetail(text: string): string {
     return payloadDetail;
   }
 
+  if (payload && typeof payload === "object") return "";
   if (looksLikeHtml(trimmed)) {
     return extractHtmlErrorDetail(trimmed);
   }

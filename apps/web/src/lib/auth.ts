@@ -84,7 +84,7 @@ async function fetchJson<T>(
     throw new SessionExpiredError("Your session has expired. Sign in again.");
   }
   if (!resp.ok) {
-    throw new Error(summarizeHttpFailure(resp, text, `Request to ${path}`));
+    throw new Error(summarizeHttpFailure(resp, text));
   }
   if (!payload || typeof payload !== "object" || !("ok" in payload) || payload.ok !== true) {
     throw new Error("The gateway returned an unexpected response.");

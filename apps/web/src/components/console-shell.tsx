@@ -1,5 +1,6 @@
 "use client";
 
+import { useT } from "@/lib/i18n";
 import { useState, type ReactNode } from "react";
 import { History, X } from "lucide-react";
 import { ConsoleNavigation } from "@/components/console-nav";
@@ -23,20 +24,21 @@ interface ConsoleShellProps extends Omit<ConsoleFrameProps, "history" | "header"
 }
 
 function HistoryPane({ children }: { children: ReactNode }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   return (
     <>
-      <aside aria-label="History" className="panel hidden min-h-0 flex-col p-4 lg:flex">
-        <h2 className="mb-4 flex items-center gap-2 font-semibold"><History className="size-4 text-highlight" /> History</h2>
+      <aside aria-label={t("History")} className="panel hidden min-h-0 flex-col p-4 lg:flex">
+        <h2 className="mb-4 flex items-center gap-2 font-semibold"><History className="size-4 text-highlight" /> {t("History")}</h2>
         {children}
       </aside>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogTrigger asChild><Button variant="secondary" size="sm" className="w-fit lg:hidden"><History />History</Button></DialogTrigger>
+        <DialogTrigger asChild><Button variant="secondary" size="sm" className="w-fit lg:hidden"><History />{t("History")}</Button></DialogTrigger>
         <DialogContent aria-describedby={undefined} showCloseButton={false}
           className="flex h-[min(38rem,calc(100dvh-2rem))] flex-col p-5">
           <div className="flex items-center justify-between">
-            <DialogTitle>History</DialogTitle>
-            <DialogClose aria-label="Close" className="action-icon"><X /></DialogClose>
+            <DialogTitle>{t("History")}</DialogTitle>
+            <DialogClose aria-label={t("Close")} className="action-icon"><X /></DialogClose>
           </div>
           <div className="flex min-h-0 flex-1 flex-col" onClick={(event) => {
             if (event.target instanceof Element && event.target.closest("[data-open-chat]")) setOpen(false);
@@ -70,12 +72,13 @@ export function ConsoleFrame({ header, history, wide, fitViewport, children }: C
 }
 
 export function ConsoleShell({ title, subtitle, actions, compactHeader, fitViewport, wide, children }: ConsoleShellProps) {
+  const t = useT();
   return (
     <ConsoleFrame wide={wide} fitViewport={fitViewport} header={
       <div className={cn("flex min-w-0 flex-wrap items-center justify-between gap-4", compactHeader && "gap-y-2")}>
         <div className="min-w-0">
-          <h1 className={cn("page-title", compactHeader && "[@media(max-height:560px)]:text-xl")}>{title}</h1>
-          {subtitle && <p className="mt-1.5 max-w-prose text-sm text-muted-foreground">{subtitle}</p>}
+          <h1 className={cn("page-title", compactHeader && "[@media(max-height:560px)]:text-xl")}>{t(title)}</h1>
+          {subtitle && <p className="mt-1.5 max-w-prose text-sm text-muted-foreground">{t(subtitle)}</p>}
         </div>
         {actions && <div className="min-w-0 max-w-full">{actions}</div>}
       </div>

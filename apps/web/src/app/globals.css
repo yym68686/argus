@@ -119,12 +119,39 @@
   .dialog-body .panel { @apply rounded-none border-0 border-b bg-transparent p-0 pb-5 shadow-none last:border-0 last:pb-0; }
   .dialog-body .panel .panel { @apply rounded-xl border bg-canvas/50 p-4; }
   .app-table { @apply w-full border-separate border-spacing-0 text-left text-sm; }
-  .app-table th { @apply whitespace-nowrap border-b bg-muted/65 px-4 py-3 text-xs font-medium text-muted-foreground; }
-  .app-table td { @apply border-b px-4 py-3; }
+  .app-table th { @apply whitespace-nowrap border-b bg-muted/75 px-3 py-3 first:pl-4 last:pr-4 text-xs font-medium text-muted-foreground; }
+  .app-table td { @apply h-14 border-b px-3 py-2.5 align-middle first:pl-4 last:pr-4; }
+  .table-scroll:focus-visible { outline-offset: 1px; }
+  .table-scroll td { @apply max-w-80 text-[13px] wrap-anywhere; }
+  .table-scroll .status-badge { @apply whitespace-nowrap; }
+  .table-scroll tbody tr:focus-within { @apply bg-muted/45; }
+  .row-title { @apply inline-flex min-h-8 min-w-0 items-center gap-2 text-left text-sm font-semibold wrap-anywhere underline-offset-4 hover:text-highlight hover:underline; }
+  .row-actions { @apply flex items-center justify-end gap-2 whitespace-nowrap; }
+  .summary-strip { @apply grid grid-cols-2 gap-y-4 px-1 py-4 @2xl:flex @2xl:items-stretch; }
+  .summary-strip > div { @apply grid min-w-0 flex-1 content-center gap-1.5 px-4 even:border-l @2xl:border-l @2xl:px-6 @2xl:first:border-0; }
+  .summary-strip dt { @apply flex items-center gap-2 text-[13px] font-medium text-muted-foreground [&_svg]:size-4; }
+  .summary-strip dd { @apply flex min-h-7 items-center gap-2 text-xl font-semibold tracking-tight tabular-nums; }
+  .info-grid { @apply grid min-w-0 gap-4 @sm:grid-cols-2; }
+  .info-grid > div { @apply min-w-0; }
+  .action-bar { @apply flex flex-wrap items-center gap-2; }
   .app-table tr:last-child td { @apply border-0; }
   .app-table tbody tr:hover { @apply bg-muted/45; }
   .app-table tr:first-child th:first-child { @apply rounded-tl-lg; }
   .app-table tr:first-child th:last-child { @apply rounded-tr-lg; }
+}
+@container (max-width: 32rem) {
+  .table-scroll :is(th, td) { padding-inline: .4rem; }
+  .table-scroll .row-actions { gap: .25rem; }
+  .table-scroll .row-title { text-decoration: underline; text-decoration-color: var(--border); }
+  .table-scroll .status-badge { padding-inline: .35rem; }
+  .table-scroll .row-actions > button { padding-inline: .5rem; }
+  .table-scroll td .skeleton { max-width: 14cqw; }
+}
+@container (max-width: 20rem) {
+  .table-scroll :is(th, td) { padding-inline: .25rem; }
+  .table-scroll .sort-hint, .row-actions > .view-only-menu { display: none; }
+  .table-scroll .row-actions > button { min-width: 2.25rem; }
+  .table-scroll .row-actions > button:has(> svg) { padding-inline: .3rem; }
 }
 [data-slot="dropdown-menu-item"], [data-slot="command-item"] { cursor: pointer; padding: .58rem .7rem; border-radius: .5rem; }
 [data-slot="dropdown-menu-item"][data-disabled] { cursor: not-allowed; }
@@ -141,4 +168,13 @@ html[data-magicui-theme-vt="active"]::view-transition-new(root) { clip-path: var
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
+}
+
+html[data-account-shell] [data-initial-shell="guest"],
+html:not([data-account-shell]) [data-initial-shell="account"] { display: none; }
+
+:lang(zh-CN) :is(.page-title,h1,h2,h3,.kicker) { letter-spacing: normal; }
+@media (pointer: coarse) {
+  .action-icon, .row-title, .table-scroll button { min-height: 40px; }
+  .action-icon { min-width: 40px; }
 }

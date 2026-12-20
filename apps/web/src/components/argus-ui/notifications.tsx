@@ -1,6 +1,7 @@
 "use client";
 
 import { Toaster, toast as notify } from "sonner";
+import { useT } from "@/lib/i18n";
 import { useDarkTheme } from "./theme-button";
 
 function safeMessage(message: string) {
@@ -10,12 +11,18 @@ function safeMessage(message: string) {
     .replace(/\bsk-[\w-]{8,}/g, "[redacted]");
 }
 
+function Notice({ message }: { message: string }) {
+  const t = useT();
+  return <>{t(safeMessage(message))}</>;
+}
+
 export const toast = {
-  success: (message: string) => notify.success(safeMessage(message)),
-  error: (message: string) => notify.error(safeMessage(message)),
+  success: (message: string) => notify.success(<Notice message={message} />),
+  error: (message: string) => notify.error(<Notice message={message} />),
 };
 
 export function Notifications() {
+  const t = useT();
   const dark = useDarkTheme();
-  return <Toaster theme={dark ? "dark" : "light"} position="bottom-right" closeButton richColors />;
+  return <Toaster containerAriaLabel={t("Notifications")} toastOptions={{ closeButtonAriaLabel: t("Close notification") }} theme={dark ? "dark" : "light"} position="bottom-right" closeButton richColors />;
 }

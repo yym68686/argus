@@ -7,7 +7,13 @@ import { GridPattern } from "@/components/magicui/grid-pattern";
 import { ArgusMark } from "@/components/argus-ui/brand";
 import { toast } from "@/components/argus-ui/notifications";
 
-import { Badge, EmptyState, Fact, InlineError, ContentSection, Skeleton } from "@/components/console-primitives";
+import { cn } from "@/lib/utils";
+import { useT, translateNow } from "@/lib/i18n";
+import { DataTable, DirectoryTools, FilterMenu } from "@/components/argus-ui/directory";
+import { FormDialog } from "@/components/argus-ui/form-dialog";
+import { Status } from "@/components/argus-ui/status";
+import { formatWhen } from "@/lib/format";
+import { Badge, EmptyState, Fact, InlineError, ContentSection } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button } from "@/components/argus-ui/controls";
 import {
@@ -50,7 +56,7 @@ function hostLabel(host: HostAgentSummary): string {
 }
 
 function hostIsOnline(host: HostAgentSummary): boolean {
-  return Boolean(host.connected ?? host.online ?? host.runtimeConnected ?? host.controlConnected ?? host.nodeConnected);
+  return Boolean(host.connected ?? host.online ?? (host.runtimeConnected || host.controlConnected || host.nodeConnected));
 }
 
 function platformLabel(platform: ClientPlatform): string {
@@ -58,6 +64,11 @@ function platformLabel(platform: ClientPlatform): string {
 }
 
 export default function DevicesPage() {
+  const t = useT();
+  const [query, setQuery] = React.useState("");
+  const [status, setStatus] = React.useState("");
+  const [detail, setDetail] = React.useState<HostAgentSummary | null>(null);
+  const opener = React.useRef<HTMLButtonElement | null>(null);
   const [wsUrl] = useGatewayWsUrlState();
   const [detectedPlatform] = React.useState<ClientPlatform>(detectClientPlatform);
   const [hosts, setHosts] = React.useState<HostAgentSummary[]>([]);
@@ -69,13 +80,14 @@ export default function DevicesPage() {
   const httpBase = React.useMemo(() => httpBaseFromWsUrl(wsUrl), [wsUrl]);
 
   const refresh = React.useCallback(
-    async () => {
+    async (notify = false) => {
       if (!wsUrl.trim()) return;
       setLoading(true);
       setError(null);
       try {
         const result = await fetchHostAgents(wsUrl);
         setHosts(Array.isArray(result.hosts) ? result.hosts : []);
+        if (notify) toast.success("Refreshed");
       } catch (err) {
         const message = (err as Error)?.message || String(err);
         setError(message);
@@ -119,7 +131,7 @@ export default function DevicesPage() {
         } else {
           await navigator.clipboard.writeText(await command);
         }
-        toast.success(`${platformLabel(copyPlatform)} command copied`);
+        toast.success(translateNow("{0} command copied", platformLabel(copyPlatform)));
       } catch (err) {
         const message = (err as Error)?.message || String(err);
         setError(message);
@@ -132,44 +144,60 @@ export default function DevicesPage() {
   );
 
   const online = hosts.filter(hostIsOnline).length;
+  const term = query.trim().toLowerCase();
+  const matches = hosts.filter((row) => {
+    if (status && hostIsOnline(row) !== (status === "online")) return false;
+    return !term || [row.displayName, row.hostId, row.platform, row.version].some((field) => field?.toLowerCase().includes(term));
+  });
   return (
-    <ConsoleShell title="Devices" actions={
-      <Button variant="secondary" disabled={loading} onClick={() => void refresh()}><RefreshCw className={loading ? "motion-safe:animate-spin" : ""} />Refresh</Button>
+    <ConsoleShell title={t("Devices")} actions={
+      <Button variant="secondary" disabled={loading} onClick={() => void refresh(true)}><RefreshCw className={loading ? "motion-safe:animate-spin" : ""} />{t("Refresh")}</Button>
     }>
       {error && <InlineError message={error} />}
-      <div className="grid min-w-0 items-start gap-5 @4xl:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
-        <ContentSection title="Connect a device" subtitle="Run the install command in a terminal on the device you want to connect.">
+      <div className="grid min-w-0 items-start gap-5 @4xl:grid-cols-[minmax(0,1fr)_minmax(17rem,22rem)]">
+        <ContentSection title="Connected devices" icon={<Router />} action={
+          <Badge tone={online ? "success" : "default"}>{!hosts.length && (loading || error) ? "—" : t("{0} online", online)}</Badge>
+        }>
+          <DirectoryTools label="Search devices" query={query} onQuery={setQuery} matched={matches.length} total={!hosts.length && error ? undefined : hosts.length} loading={loading && !hosts.length}>
+            <FilterMenu label="Filter by status" value={status} onChange={setStatus} options={[
+              { value: "", label: "All statuses" }, { value: "online", label: "Online" }, { value: "offline", label: "Offline" },
+            ]} />
+          </DirectoryTools>
+          <DataTable label="Devices" rows={matches} rowKey={(row) => row.hostId} loading={loading}
+            columns={[
+              { key: "name", label: "Device", value: hostLabel, render: (row) => <button
+                type="button" className="row-title" aria-haspopup="dialog"
+                onClick={(event) => { opener.current = event.currentTarget; setDetail(row); }}>
+                <Laptop className="hidden size-4 shrink-0 text-muted-foreground @md:block" />{hostLabel(row)}
+              </button> },
+              { key: "status", label: "Status", value: (row) => Number(hostIsOnline(row)), render: (row) => <Status value={hostIsOnline(row) ? "online" : "offline"} /> },
+              { key: "platform", label: "Platform", secondary: true, value: (row) => row.platform, render: (row) => row.platform || "—" },
+              { key: "seen", label: "Last seen", value: (row) => row.lastSeenAtMs, render: (row) => formatWhen(row.lastSeenAtMs) },
+            ]}
+            empty={<EmptyState title={hosts.length ? "No matching devices" : error ? "Device list unavailable" : "No devices connected yet"}
+              icon={<Laptop />} body={!hosts.length && error ? "Refresh to retry." : undefined} />} />
+        </ContentSection>
+        <ContentSection title="Connect a device" className={cn(!hosts.length && !loading && "max-lg:order-first")}>
           <DeviceLink />
+          <p className="mb-4 text-sm">{t("Copy the command for your device and run it in its terminal.")}</p>
           <ConnectCommandActions detectedPlatform={detectedPlatform}
             disabled={copyingPlatform !== null || !wsUrl.trim() || !httpBase}
             copyingPlatform={copyingPlatform} onCopy={copyInstallCommand} />
-          <p className="mt-4 text-xs leading-relaxed text-muted-foreground">Each command works once and expires in six hours. Keep it private. Refresh the list after installation.</p>
-        </ContentSection>
-        <ContentSection title="Connected devices" icon={<Router />} action={<Badge tone={online ? "success" : "default"}>{online} online</Badge>}>
-          {loading && !hosts.length ? <Skeleton className="h-36" /> : hosts.length ? (
-            <ul className="record-stack">
-              {hosts.map((host) => {
-                const connected = hostIsOnline(host);
-                return <li key={host.hostId} className="grid min-w-0 gap-4 py-4 first:pt-0">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-medium">{hostLabel(host)}</p>
-                      <p className="mt-1 font-mono text-xs text-muted-foreground">{host.hostId}</p>
-                    </div>
-                    <Badge tone={connected ? "success" : "default"}>{connected ? "Connected" : "Offline"}</Badge>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3 @2xl:grid-cols-3">
-                    <Fact label="Platform" value={host.platform || "Unknown"} />
-                    <Fact label="Last seen" value={formatStamp(host.lastSeenAtMs)} />
-                    {host.version && <Fact label="Version" value={host.version} mono />}
-                  </div>
-                </li>;
-              })}
-            </ul>
-          ) : <EmptyState title={error ? "Device list unavailable" : "No devices connected yet"} icon={<Laptop />}
-            body={error ? "Refresh to retry." : "Connected computers and their last activity will appear here."} />}
+          <p className="mt-4 text-xs leading-relaxed text-muted-foreground">{t("Keep the command private. It works once and expires in six hours.")}</p>
         </ContentSection>
       </div>
+      <FormDialog open={!!detail} title={detail ? hostLabel(detail) : t("Device details")} finalFocus={() => opener.current}
+        onOpenChange={(open) => { if (!open) setDetail(null); }}>
+        {detail && <div className="section-stack">
+          <Status value={hostIsOnline(detail) ? "online" : "offline"} />
+          <div className="info-grid">
+            <Fact label="Platform" value={detail.platform || "—"} />
+            <Fact label="Version" value={detail.version || "—"} />
+            <Fact label="Last seen" value={formatStamp(detail.lastSeenAtMs)} />
+            <Fact label="Device ID" value={detail.hostId} mono />
+          </div>
+        </div>}
+      </FormDialog>
     </ConsoleShell>
   );
 }
@@ -178,7 +206,7 @@ function DeviceLink() {
   const container = React.useRef<HTMLDivElement>(null);
   const from = React.useRef<HTMLSpanElement>(null);
   const to = React.useRef<HTMLSpanElement>(null);
-  return <div ref={container} aria-hidden className="relative mb-4 flex h-36 items-center justify-between overflow-hidden rounded-xl bg-canvas px-[15%]">
+  return <div ref={container} aria-hidden className="relative mb-4 flex h-28 items-center justify-between overflow-hidden rounded-xl bg-canvas px-[15%]">
     <GridPattern width={24} height={24} className="stroke-muted-foreground/15 mask-radial-from-40% mask-radial-to-90%" />
     <span ref={from} className="icon-box relative z-10 size-14 rounded-2xl bg-background shadow-sm [&_svg]:size-6"><Laptop /></span>
     <span ref={to} className="icon-box relative z-10 size-14 rounded-2xl bg-background shadow-sm [&_svg]:size-8"><ArgusMark /></span>
@@ -199,6 +227,7 @@ function ConnectCommandActions({
   copyingPlatform: ClientPlatform | null;
   onCopy: (platform: ClientPlatform) => void | Promise<void>;
 }) {
+  const t = useT();
   const platforms: ClientPlatform[] =
     detectedPlatform === "windows" ? ["windows", "unix"] : ["unix", "windows"];
 
@@ -211,7 +240,7 @@ function ConnectCommandActions({
           variant={platform === detectedPlatform ? "default" : "secondary"}
           className="h-11 justify-start"
           disabled={disabled}
-          aria-label={`Copy ${platformLabel(platform)} install command`}
+          aria-label={t("Copy {0} install command", platformLabel(platform))}
           onClick={() => void onCopy(platform)}
         >
           {platform === "windows" ? (
@@ -220,7 +249,7 @@ function ConnectCommandActions({
             <Laptop className="h-4 w-4 shrink-0" aria-hidden="true" />
           )}
           <span className="min-w-0 truncate">
-            {copyingPlatform === platform ? "Copying…" : `Copy ${platformLabel(platform)}`}
+            {copyingPlatform === platform ? t("Copying…") : t("Copy {0}", platformLabel(platform))}
           </span>
           <Copy aria-hidden className="ml-auto" />
         </Button>

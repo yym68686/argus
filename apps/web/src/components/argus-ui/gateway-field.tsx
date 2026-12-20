@@ -1,5 +1,6 @@
 "use client";
 
+import { useT } from "@/lib/i18n";
 import { useState } from "react";
 import { Globe, RotateCcw } from "lucide-react";
 import { Button, Input } from "./controls";
@@ -8,6 +9,7 @@ import { clearGatewayAuthToken, defaultWsUrl, httpBaseFromWsUrl, sanitizeGateway
 
 // Keep edits local. An incomplete endpoint must never receive a request.
 export function GatewayField({ value }: { value: string }) {
+  const t = useT();
   const [draft, setDraft] = useState(value);
   const [error, setError] = useState("");
   const { confirm, confirmDialog } = useConfirmDialog();
@@ -27,7 +29,7 @@ export function GatewayField({ value }: { value: string }) {
     const accepted = await confirm({
       title: switching ? "Switch gateways?" : "Apply WebSocket URL?",
       body: switching
-        ? `You’ll need to sign in at ${url.host}. Unsaved changes will be lost.`
+        ? t("You’ll need to sign in at {0}. Unsaved changes will be lost.", url.host)
         : "The console will reload and any unsaved changes will be lost.",
       confirmLabel: switching ? "Switch gateway" : "Apply and reload",
       tone: "default",
@@ -42,15 +44,15 @@ export function GatewayField({ value }: { value: string }) {
   }
 
   return <form className="grid min-w-0 gap-2" onSubmit={(event) => { event.preventDefault(); void apply(); }}>
-    <label htmlFor="gateway-address" className="text-[13px] font-medium">WebSocket URL</label>
+    <label htmlFor="gateway-address" className="text-[13px] font-medium">{t("WebSocket URL")}</label>
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <Input id="gateway-address" type="url" required start={<Globe />} value={draft} className="min-w-28 flex-1"
         onValueChange={(next) => { setError(""); setDraft(next); }} autoCapitalize="none" autoComplete="off" spellCheck={false} />
-      <Button size="icon" variant="ghost" aria-label="Reset to default URL" title="Reset to default URL"
+      <Button size="icon" variant="ghost" aria-label={t("Reset to default URL")} title={t("Reset to default URL")}
         onClick={() => { setError(""); setDraft(sanitizeGatewayWsUrl(defaultWsUrl())); }}><RotateCcw /></Button>
-      <Button variant="secondary" type="submit" disabled={!draft.trim() || draft.trim() === value}>Apply</Button>
+      <Button variant="secondary" type="submit" disabled={!draft.trim() || draft.trim() === value}>{t("Apply")}</Button>
     </div>
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {error && <p role="alert" className="text-sm text-destructive">{t(error)}</p>}
     {confirmDialog}
   </form>;
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { useT } from "@/lib/i18n";
 import * as React from "react";
 import { AlertTriangle } from "lucide-react";
 
@@ -15,6 +16,7 @@ export interface ConfirmOptions {
 }
 
 export function useConfirmDialog() {
+  const t = useT();
   const [state, setState] = React.useState<{ open: boolean; options: ConfirmOptions | null }>({
     open: false,
     options: null,
@@ -64,12 +66,12 @@ export function useConfirmDialog() {
               if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
             }}>
             {alert && <span className="icon-box border-destructive/15 bg-destructive/10 text-destructive"><AlertTriangle aria-hidden="true" /></span>}
-            <AlertDialog.Title className="text-lg font-semibold tracking-tight">{options.title}</AlertDialog.Title>
-            <AlertDialog.Description className="leading-relaxed text-muted-foreground">{options.body || "Confirm this action to continue."}</AlertDialog.Description>
+            <AlertDialog.Title className="text-lg font-semibold tracking-tight">{t(options.title)}</AlertDialog.Title>
+            <AlertDialog.Description className="leading-relaxed text-muted-foreground">{t(options.body || "Confirm this action to continue.")}</AlertDialog.Description>
             <div className="mt-3 flex flex-wrap justify-end gap-2">
-              <AlertDialog.Cancel asChild><Button variant="secondary" ref={cancel}>{options.cancelLabel ?? "Cancel"}</Button></AlertDialog.Cancel>
+              <AlertDialog.Cancel asChild><Button variant="secondary" ref={cancel}>{t(options.cancelLabel ?? "Cancel")}</Button></AlertDialog.Cancel>
               <Button variant={alert ? "destructive" : "default"} onClick={() => close(true)}>
-                {options.confirmLabel ?? "Confirm"}
+                {t(options.confirmLabel ?? "Confirm")}
               </Button>
             </div>
           </AlertDialog.Content>

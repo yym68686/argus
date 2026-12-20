@@ -1,3 +1,4 @@
+import { translateNow } from "@/lib/i18n";
 import { toast } from "./notifications";
 
 export async function copyText(text: string, label?: string): Promise<void> {
@@ -8,7 +9,7 @@ export async function copyText(text: string, label?: string): Promise<void> {
   }
   try {
     await navigator.clipboard.writeText(text);
-    toast.success(label ? `${label} copied` : "Copied");
+    toast.success(label ? translateNow("{0} copied", translateNow(label)) : "Copied");
   } catch {
     toast.error("Copy failed. Check your browser’s clipboard permissions.");
   }

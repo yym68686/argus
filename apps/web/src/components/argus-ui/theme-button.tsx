@@ -1,5 +1,6 @@
 "use client";
 
+import { useT } from "@/lib/i18n";
 import { useSyncExternalStore } from "react";
 import { AnimatedThemeToggler } from "@/components/magicui/animated-theme-toggler";
 
@@ -14,9 +15,10 @@ export function useDarkTheme() {
 }
 
 export function ThemeButton() {
+  const t = useT();
   const dark = useDarkTheme();
-  return <AnimatedThemeToggler className="action-icon" aria-label="Toggle color theme"
-    title={dark ? "Use light theme" : "Use dark theme"}
+  return <AnimatedThemeToggler className="action-icon" aria-label={t("Toggle color theme")}
+    title={dark ? t("Use light theme") : t("Use dark theme")}
     theme={dark ? "dark" : "light"} duration={330}
     onThemeChange={(theme) => {
       try { localStorage.setItem("argus-theme", theme); } catch {}

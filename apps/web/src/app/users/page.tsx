@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Activity, Bot, ChevronLeft, ChevronRight, KeyRound, Pencil, Plus, RadioTower, RefreshCw, RotateCcw, Search, SlidersHorizontal, Trash2, UserRoundCheck } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Activity, Bot, ChevronLeft, ChevronRight, KeyRound, Pencil, Plus, RadioTower, RefreshCw, RotateCcw, Search, SlidersHorizontal, Trash2, UserRoundCheck } from "lucide-react";
 import { toast } from "@/components/argus-ui/notifications";
 
 import { useConfirmDialog } from "@/components/confirm-dialog";
@@ -10,8 +10,12 @@ import { Badge, EmptyState, Fact, InlineError, ContentSection, Skeleton } from "
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input, Select } from "@/components/argus-ui/controls";
 import { FormDialog } from "@/components/argus-ui/form-dialog";
+import { useT, useLocale, translateNow } from "@/lib/i18n";
+import { compareValues, FilterMenu } from "@/components/argus-ui/directory";
+import { Status } from "@/components/argus-ui/status";
+import { Disclosure } from "@/components/argus-ui/disclosure";
 import { RecentCalls } from "@/components/argus-ui/activity";
-import { agentMutationToast, agentProvisioningLabel, agentProvisioningState, agentProvisioningTone } from "@/lib/agents";
+import { agentMutationToast, agentProvisioningState } from "@/lib/agents";
 import { RecordMenu } from "@/components/argus-ui/record-menu";
 import {
   type AdminAgentEntry,
@@ -54,21 +58,28 @@ function userPrimaryLabel(user: Pick<AdminUserSummary, "userId" | "email" | "use
   const telegramIdentity = formatTelegramIdentity(user.telegramProfile);
   if (telegramIdentity) return telegramIdentity;
   const privateChatKey = String(user.privateChatKey || "").trim();
-  if (privateChatKey) return `Private chat ${privateChatKey}`;
+  if (privateChatKey) return translateNow("Private chat {0}", privateChatKey);
   return `ID ${user.userId}`;
 }
 
-function userIdentitySubtitle(user: Pick<AdminUserSummary, "userId" | "email" | "username" | "telegramProfile" | "privateChatKey" | "currentChannel" | "currentChannelId">): string {
-  const primaryLabel = userPrimaryLabel(user);
-  const parts: string[] = [];
-  if (user.email && user.email !== primaryLabel) parts.push(user.email);
-  if (user.username && user.username !== primaryLabel) parts.push(user.username);
-  const telegramIdentity = formatTelegramIdentity(user.telegramProfile);
-  if (telegramIdentity && telegramIdentity !== primaryLabel) parts.push(telegramIdentity);
-  const privateChatLabel = `Private chat ${user.privateChatKey}`;
-  if (privateChatLabel !== primaryLabel) parts.push(privateChatLabel);
-  parts.push(`current channel ${user.currentChannel?.name || user.currentChannelId || "gateway"}`);
-  return parts.join(" · ");
+const userColumns = [
+  { label: "User", value: userPrimaryLabel, className: "" },
+  { label: "Status", value: (row) => userState(row), className: "w-16 @sm:w-24" },
+  { label: "Current agent", value: (row) => row.currentAgentId || row.defaultAgentId, className: "hidden @lg:table-cell @lg:w-[12%]" },
+  { label: "Model", value: (row) => row.currentModel, className: "hidden @lg:table-cell @lg:w-[10%]" },
+  { label: "Agents", value: (row) => row.agentCount, className: "hidden text-right @3xl:table-cell @3xl:w-[6%]" },
+  { label: "Sessions", value: (row) => row.sessionCount, className: "hidden text-right @4xl:table-cell @4xl:w-[7%]" },
+  { label: "24h tokens", value: (row) => row.usage24h.totalTokens, className: "hidden text-right @3xl:table-cell @3xl:w-[8%]" },
+  { label: "Last active", value: (row) => row.lastActiveMs, className: "hidden text-right @lg:table-cell @lg:w-[9%]" },
+  { label: "Source", value: (row) => userSources(row), className: "hidden @5xl:table-cell @5xl:w-[7%]" },
+] satisfies { label: string; value: (user: AdminUserSummary) => string | number | null | undefined; className: string }[];
+
+type UserSort = { column: number; direction: "asc" | "desc" };
+function userState(row: AdminUserSummary) {
+  return row.banned ? "Banned" : row.initialized ? "Initialized" : "Pending";
+}
+function userSources(row: AdminUserSummary) {
+  return [row.email && "Web", row.telegramProfile && "TG"].filter(Boolean).join(" · ");
 }
 
 function userAgentLimitLabel(user: Pick<AdminUserSummary, "agentCount" | "limits">): string {
@@ -82,7 +93,7 @@ function userAgentLimitLabel(user: Pick<AdminUserSummary, "agentCount" | "limits
 function userAgentLimitDetail(user: Pick<AdminUserSummary, "limits">): string {
   const maxAgents = user.limits?.maxAgents;
   if (!(typeof maxAgents === "number" && Number.isFinite(maxAgents) && maxAgents > 0)) return "—";
-  return user.limits?.maxAgentsOverride ? `${formatInt(maxAgents)} custom` : `${formatInt(maxAgents)} default`;
+  return user.limits?.maxAgentsOverride ? translateNow("{0} custom", formatInt(maxAgents)) : translateNow("{0} default", formatInt(maxAgents));
 }
 
 function userAgentLimitDraft(user: Pick<AdminUserSummary, "limits"> | null | undefined): string {
@@ -91,11 +102,15 @@ function userAgentLimitDraft(user: Pick<AdminUserSummary, "limits"> | null | und
 }
 
 export default function UsersPage() {
+  const t = useT();
+  const locale = useLocale();
+  const [filter, setFilter] = React.useState("");
+  const [sort, setSort] = React.useState<UserSort>();
   const { confirm, confirmDialog } = useConfirmDialog();
   const { user: signedInUser } = useAuth();
   const [wsUrl] = useGatewayWsUrlState();
   const [users, setUsers] = React.useState<AdminUserSummary[]>([]);
-  const [usersBusy, setUsersBusy] = React.useState(false);
+  const [usersBusy, setUsersBusy] = React.useState(true);
   const [usersError, setUsersError] = React.useState<string | null>(null);
   const [selectedUserId, setSelectedUserId] = React.useState<number | null>(null);
   const [detail, setDetail] = React.useState<AdminUserDetailResponse | null>(null);
@@ -296,7 +311,7 @@ export default function UsersPage() {
       await gatewayFetchJson(wsUrl, `/admin/users/${encodeURIComponent(String(userId))}/bootstrap`, {
         method: "POST",
       });
-      toast.success(`Telegram user ${userId} initialized`);
+      toast.success(translateNow("Telegram user {0} initialized", userId));
       setBootstrapUserId("");
       setBootstrapOpen(false);
       await refreshUsers();
@@ -348,7 +363,7 @@ export default function UsersPage() {
     const label = userPrimaryLabel(user);
     const confirmed = await confirm({
       title: "Delete user?",
-      body: `Delete ${label}? This will remove the user's agents, channel settings, Telegram profile, and console sessions.`,
+      body: translateNow("Delete {0}? This will remove the user's agents, channel settings, Telegram profile, and console sessions.", label),
       confirmLabel: "Delete user",
       tone: "destructive",
     }, trigger);
@@ -368,7 +383,7 @@ export default function UsersPage() {
       setUsers((current) => current.filter((entry) => entry.userId !== userId));
       await refreshUsers();
       toast.success(
-        `Deleted ${label} (${response.deletedAgentIds?.length ?? 0} agents, ${response.deletedCustomChannelIds?.length ?? 0} custom channels)`,
+        translateNow("Deleted {0} ({1} agents, {2} custom channels)", label, response.deletedAgentIds?.length ?? 0, response.deletedCustomChannelIds?.length ?? 0),
       );
     } catch (error) {
       toast.error((error as Error)?.message || String(error));
@@ -385,7 +400,7 @@ export default function UsersPage() {
     const label = userPrimaryLabel(user);
     if (banned && !await confirm({
       title: "Ban user?",
-      body: `Ban ${label}? This will sign them out and block access through the web console, API keys, and Telegram.`,
+      body: translateNow("Ban {0}? This will sign them out and block access through the web console, API keys, and Telegram.", label),
       confirmLabel: "Ban user",
       tone: "destructive",
     }, trigger)) return;
@@ -394,7 +409,7 @@ export default function UsersPage() {
     try {
       const result = await updateAdminUserBan(wsUrl, userId, banned);
       updateUserSummary(userId, (entry) => ({ ...entry, banned: result.banned }));
-      toast.success(result.banned ? `Banned ${label}` : `Unbanned ${label}`);
+      toast.success(result.banned ? translateNow("Banned {0}", label) : translateNow("Unbanned {0}", label));
       await refreshUsers();
     } catch (error) {
       toast.error((error as Error)?.message || String(error));
@@ -511,8 +526,8 @@ export default function UsersPage() {
     const confirmed = await confirm({
       title: "Delete agent?",
       body: agent.isDefault
-        ? `Delete ${label}? This removes the user's default agent and clears chat bindings to it.`
-        : `Delete ${label}? Its dedicated session binding and connection details will be removed.`,
+        ? t("Delete {0}? This removes the user's default agent and clears chat bindings to it.", label)
+        : t("Delete {0}? Its dedicated session binding and connection details will be removed.", label),
       confirmLabel: "Delete agent",
       tone: "destructive",
     }, trigger);
@@ -690,7 +705,7 @@ export default function UsersPage() {
     if (!selectedUserId) return;
     const confirmed = await confirm({
       title: "Delete channel?",
-      body: `Delete channel ${channel.name || channel.channelId}?`,
+      body: translateNow("Delete channel {0}?", channel.name || channel.channelId),
       confirmLabel: "Delete channel",
       tone: "destructive",
     }, trigger);
@@ -744,7 +759,7 @@ export default function UsersPage() {
     if (!selectedUserId) return;
     const confirmed = await confirm({
       title: "Clear API key?",
-      body: `Clear API key for ${channel.name || channel.channelId}?`,
+      body: translateNow("Clear API key for {0}?", channel.name || channel.channelId),
       confirmLabel: "Clear key",
       tone: "destructive",
     }, trigger);
@@ -809,10 +824,20 @@ export default function UsersPage() {
   const showUsersSkeleton = usersBusy && !users.length && !usersError;
   const showDetailSkeleton = Boolean(selectedUserId && detailBusy && !detail);
   const search = query.trim().toLowerCase().replace(/^@/, "");
-  const matches = React.useMemo(() => search ? users.filter((user) => [
-    user.userId, user.email, user.username, user.telegramProfile?.userId,
-    user.telegramProfile?.username, user.telegramProfile?.displayName, user.privateChatKey,
-  ].some((value) => String(value ?? "").toLowerCase().includes(search))) : users, [search, users]);
+  const matches = React.useMemo(() => {
+    const filtered = users.filter((row) => (!filter || userState(row) === filter) && (!search || [
+      row.userId, row.email, row.username, row.telegramProfile?.userId, row.currentAgentId, row.currentModel,
+      row.telegramProfile?.username, row.telegramProfile?.displayName, row.privateChatKey,
+    ].some((value) => String(value ?? "").toLowerCase().includes(search))));
+    if (!sort) return filtered;
+    const collator = new Intl.Collator(locale, { numeric: true, sensitivity: "base" });
+    const { value } = userColumns[sort.column];
+    return filtered.sort((a, b) => compareValues(value(a), value(b), sort.direction, collator));
+  }, [filter, locale, search, sort, users]);
+  const pageSort = (column: number) => {
+    setPageOffset(0);
+    setSort({ column, direction: sort?.column === column ? (sort.direction === "asc" ? "desc" : "asc") : (column >= 4 && column <= 7 ? "desc" : "asc") });
+  };
   const pageStarts = rosterLayout?.pageStarts;
   const pageCount = pageStarts?.length ?? 1;
   const lastUserIndex = Math.max(0, matches.length - 1);
@@ -875,57 +900,62 @@ export default function UsersPage() {
 
   return (
     <ConsoleShell
-      title="Users"
+      title={t("Users")}
       compactHeader
       fitViewport
       wide
       actions={
-        <div className="grid w-[min(100cqw,24rem)] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 @lg:w-[29rem] [@media(max-height:560px)]:@min-[20rem]:max-w-[min(calc(100cqw_-_6.25rem),24rem)]">
+        <div className="grid w-[min(100cqw,24rem)] grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-1 @lg:w-[37rem] @lg:gap-2 [@media(max-height:560px)]:@min-[20rem]:max-w-[min(calc(100cqw_-_6.25rem),24rem)]">
           <Button
             type="button"
             variant="secondary"
-            aria-label="Refresh"
+            aria-label={t("Refresh")}
             className="px-2 @min-[20rem]:px-3 @sm:px-4"
             disabled={usersBusy}
             onClick={() => void refreshUsers({ notify: true })}
           >
             <RefreshCw className={cn("h-4 w-4", usersBusy && "motion-safe:animate-spin")} aria-hidden />
-            <span className="hidden @sm:inline">Refresh</span>
+            <span className="hidden @sm:inline">{t("Refresh")}</span>
           </Button>
           <Input
             ref={searchInput}
             type="search"
             start={<Search aria-hidden className="hidden @min-[20rem]:block" />}
-            clearLabel="Clear user search"
-            aria-label="Search users"
+            clearLabel={t("Clear user search")}
+            aria-label={t("Search users")}
             value={query}
             onValueChange={(value) => { setQuery(value); setPageOffset(0); }}
-            placeholder="Search"
+            placeholder={t("Search")}
             spellCheck={false}
           />
-          <Button ref={bootstrapTrigger} type="button" aria-label="New user" className="px-2 @min-[20rem]:px-3 @sm:px-4" onClick={() => setBootstrapOpen(true)}>
+          <FilterMenu label="Filter by status" value={filter} onChange={(value) => { setFilter(value); setPageOffset(0); }}
+            options={[{ value: "", label: "All statuses" }, ...["Initialized", "Pending", "Banned"].map((label) => ({ value: label, label }))]} compact />
+          <Button ref={bootstrapTrigger} type="button" aria-label={t("New user")} className="px-2 @min-[20rem]:px-3 @sm:px-4" onClick={() => setBootstrapOpen(true)}>
             <Plus className="h-4 w-4" aria-hidden />
-            <span className="hidden @sm:inline">New user</span>
+            <span className="hidden @sm:inline">{t("New user")}</span>
           </Button>
         </div>
       }
     >
       <div className="panel flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl sm:rounded-2xl">
         {usersError && showTable ? (
-          <p role="alert" title={usersError} className="shrink-0 truncate px-3 pt-2 text-sm text-destructive">
-            {usersError}
+          <p role="alert" title={t(usersError)} className="shrink-0 truncate px-3 pt-2 text-sm text-destructive">
+            {t(usersError)}
           </p>
         ) : null}
-        <div ref={rosterRegion} tabIndex={-1} role="region" aria-label="User directory" aria-busy={usersBusy} className="relative min-h-0 flex-1 [container-type:size]">
+        <div ref={rosterRegion} tabIndex={-1} role="region" aria-label={t("User directory")} aria-busy={usersBusy} className="relative min-h-0 flex-1 [container-type:size]">
           {showTable ? (
             <table className={rosterTableClass}>
-              <caption className="sr-only">User directory</caption>
-              <UserRosterHeader />
+              <caption className="sr-only">{t("User directory")}</caption>
+              <UserRosterHeader sort={sort} onSort={pageSort} />
               <tbody className={rosterBodyClass}>
                 {showUsersSkeleton ? (
-                  <tr aria-hidden="true">
-                    <td colSpan={15}><div className="flex h-8 items-center"><Skeleton className="h-3 w-40 max-w-full" /></div></td>
-                  </tr>
+                  Array.from({ length: 6 }, (_, i) => <tr key={i} aria-hidden="true">
+                    {userColumns.map((col) => <td key={col.label} className={col.className}>
+                      <div className="flex h-8 items-center"><Skeleton className={col.label === "User" ? "h-4 w-44" : "h-4 w-14"} /></div>
+                    </td>)}
+                    <td><Skeleton className="ml-auto h-7 w-20" /></td>
+                  </tr>)
                 ) : visibleUsers.map((user) => (
                   <UserRosterRow
                     key={user.userId}
@@ -944,13 +974,13 @@ export default function UsersPage() {
           ) : usersError ? (
             <InlineError message={usersError} />
           ) : (
-            <EmptyState title={search ? "No matching users" : "No users"} />
+            <EmptyState title={search || filter ? "No matching users" : "No users"} />
           )}
           {matches.length > 0 ? (
             <div aria-hidden="true" className="pointer-events-none invisible absolute inset-0 overflow-clip">
               {/* Share column widths with the visible table without mounting a menu per record. */}
               <table ref={rosterMeasurements} className={rosterTableClass}>
-                <UserRosterHeader />
+                <UserRosterHeader sort={sort} />
                 <tbody className={rosterBodyClass}>
                   {matches.map((user) => (
                     <tr key={user.userId} className="whitespace-nowrap">
@@ -963,16 +993,16 @@ export default function UsersPage() {
           ) : null}
         </div>
         {matches.length > 0 ? (
-          <nav aria-label="User pagination" className="flex flex-none flex-wrap items-center justify-between gap-1 border-t px-2 py-2 text-[13px] sm:px-5 sm:py-3 [@media(max-height:560px)]:py-1">
+          <nav aria-label={t("User pagination")} className="flex flex-none flex-wrap items-center justify-between gap-1 border-t px-2 py-2 text-[13px] sm:px-5 sm:py-3 [@media(max-height:560px)]:py-1">
             <p role="status" className="tabular-nums text-muted-foreground">
-              {pageStart + 1}–{pageStart + visibleUsers.length} of {matches.length}
+              {t("{0}–{1} of {2}", pageStart + 1, pageStart + visibleUsers.length, matches.length)}
             </p>
             <div className="flex items-center gap-2">
-              <Button type="button" size="sm" variant="secondary" className="size-8 px-0!" aria-label="Previous page" disabled={pageIndex === 0} onClick={() => setPageOffset(pageStarts?.[pageIndex - 1] ?? 0)}>
+              <Button type="button" size="sm" variant="secondary" className="size-8 px-0!" aria-label={t("Previous page")} disabled={pageIndex === 0} onClick={() => setPageOffset(pageStarts?.[pageIndex - 1] ?? 0)}>
                 <ChevronLeft aria-hidden />
               </Button>
-              <span className="tabular-nums">Page {pageIndex + 1} of {pageCount}</span>
-              <Button type="button" size="sm" variant="secondary" className="size-8 px-0!" aria-label="Next page" disabled={nextPageIndex < 0} onClick={() => setPageOffset(pageStarts?.[nextPageIndex] ?? pageStart)}>
+              <span className="tabular-nums">{t("Page {0} of {1}", pageIndex + 1, pageCount)}</span>
+              <Button type="button" size="sm" variant="secondary" className="size-8 px-0!" aria-label={t("Next page")} disabled={nextPageIndex < 0} onClick={() => setPageOffset(pageStarts?.[nextPageIndex] ?? pageStart)}>
                 <ChevronRight aria-hidden />
               </Button>
             </div>
@@ -981,16 +1011,16 @@ export default function UsersPage() {
       </div>
 
       <FormDialog
-        title="New user"
+        title={t("New user")}
         open={bootstrapOpen}
         busy={Boolean(pendingActions.bootstrap)}
         finalFocus={() => bootstrapTrigger.current}
         onOpenChange={(open) => { setBootstrapOpen(open); if (!open) setBootstrapUserId(""); }}
       >
         <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void bootstrapUser(); }}>
-          <label className="field">Telegram user ID
+          <label className="field">{t("Telegram user ID")}
           <Input
-            aria-label="Telegram user ID"
+            aria-label={t("Telegram user ID")}
             value={bootstrapUserId}
             onValueChange={setBootstrapUserId}
             placeholder="123456789"
@@ -999,13 +1029,13 @@ export default function UsersPage() {
           />
           </label>
           <Button type="submit" disabled={!bootstrapUserId.trim() || Boolean(pendingActions.bootstrap)}>
-            {pendingActions.bootstrap ? "Initializing…" : "Bootstrap"}
+            {pendingActions.bootstrap ? t("Initializing…") : t("Bootstrap")}
           </Button>
         </form>
       </FormDialog>
 
       <FormDialog
-        title={selectedUserLabel || "User details"}
+        title={selectedUserLabel || t("User details")}
         open={selectedUserId !== null}
         onOpenChange={(open) => { if (!open) closeUser(); }}
         finalFocus={() => detailTrigger.current?.isConnected ? detailTrigger.current : rosterRegion.current}
@@ -1017,7 +1047,7 @@ export default function UsersPage() {
               <InlineError message={detailError} />
               {selectedUserId !== null ? (
                 <Button type="button" variant="secondary" onClick={() => void refreshDetail(selectedUserId, { keepVisible: true })}>
-                  <RefreshCw aria-hidden="true" /> Retry
+                  <RefreshCw aria-hidden="true" /> {t("Retry")}
                 </Button>
               ) : null}
             </div>
@@ -1028,25 +1058,15 @@ export default function UsersPage() {
             <>
               <ContentSection
                 title="Overview" icon={<UserRoundCheck />}
-                subtitle={userIdentitySubtitle(detail.user)}
                 action={
                   <div className="flex flex-wrap items-center gap-2">
-                    {detail.user.email ? <Badge tone="default">web</Badge> : null}
-                    {detail.user.telegramProfile ? <Badge tone="default">tg</Badge> : null}
-                    {detail.user.banned ? (
-                      <Badge tone="warning">banned</Badge>
-                    ) : detail.user.initialized ? (
-                      <Badge tone="success">initialized</Badge>
-                    ) : (
-                      <Badge tone="warning">pending</Badge>
-                    )}
-                    <Badge tone="default">{detail.user.agentCount} agents</Badge>
-                    <Badge tone="default">{detail.user.channelCount} channels</Badge>
+                    <Status value={userState(detail.user)} />
+                    <Badge tone="default">{t("{0} agents", detail.user.agentCount)}</Badge>
+                    <Badge tone="default">{t("{0} channels", detail.user.channelCount)}</Badge>
                   </div>
                 }
               >
                 <div className="grid min-w-0 gap-x-4 gap-y-5 rounded-xl border bg-canvas/60 p-4 @xs:grid-cols-2 @2xl:grid-cols-3">
-                  <Fact label="Email" value={detail.user.email || "—"} />
                   <Fact label="Username" value={detail.user.username || "—"} />
                   <Fact
                     label="Telegram ID"
@@ -1061,18 +1081,23 @@ export default function UsersPage() {
                         : detail.user.telegramProfile?.displayName || "—"
                     }
                   />
-                  <Fact label="Private chat" value={detail.user.privateChatKey} mono />
                   <Fact label="24h tokens" value={formatCompact(detail.user.usage24h.totalTokens)} mono />
                   <Fact label="Total tokens" value={formatCompact(detail.user.usageTotal.totalTokens)} mono />
                   <Fact label="Agent limit" value={userAgentLimitDetail(detail.user)} />
                   <Fact label="Current agent" value={detail.user.currentAgentId || "—"} mono />
-                  <Fact label="Current session" value={detail.user.currentSessionId || "—"} mono />
-                  <Fact label="Current channel" value={detail.user.currentChannel?.name || detail.user.currentChannelId || "gateway"} />
+                  <Fact label="Current channel" value={detail.user.currentChannel?.name || detail.user.currentChannelId || t("gateway")} />
                   <Fact label="Current model" value={detail.user.currentModel || "—"} mono />
                   <Fact label="Ready channels" value={`${detail.user.readyChannelCount}/${detail.user.channelCount}`} />
                   <Fact label="Sessions" value={formatInt(detail.user.sessionCount)} />
                   <Fact label="Last active" value={formatRelative(detail.user.lastActiveMs)} />
                 </div>
+                <Disclosure label={t("Account identifiers")} className="mt-3">
+                  <div className="info-grid">
+                    <Fact label="User ID" value={String(detail.user.userId)} mono />
+                    <Fact label="Private chat" value={detail.user.privateChatKey || "—"} mono />
+                    <Fact label="Current session" value={detail.user.currentSessionId || "—"} mono />
+                  </div>
+                </Disclosure>
               </ContentSection>
 
               <ContentSection title="Agent creation limit" icon={<SlidersHorizontal />}>
@@ -1085,10 +1110,10 @@ export default function UsersPage() {
                 >
                   <div className="grid items-end gap-2 @3xl:grid-cols-[minmax(0,1fr)_auto_auto]">
                     <Input
-                      aria-label="Agent creation limit"
+                      aria-label={t("Agent creation limit")}
                       value={agentLimitDraft}
                       onValueChange={setAgentLimitDraft}
-                      placeholder={`Default ${detail.user.limits?.defaultMaxAgents ?? detail.user.limits?.maxAgents ?? 20}`}
+                      placeholder={t("Default {0}", detail.user.limits?.defaultMaxAgents ?? detail.user.limits?.maxAgents ?? 20)}
                       inputMode="numeric"
                       type="number"
                       min={1}
@@ -1096,7 +1121,7 @@ export default function UsersPage() {
                     />
                     <Button type="submit" variant="secondary" disabled={savingAgentLimit || !agentLimitDraft.trim()}>
                       <SlidersHorizontal className="h-4 w-4" />
-                      {savingAgentLimit ? "Saving…" : "Save limit"}
+                      {savingAgentLimit ? t("Saving…") : t("Save limit")}
                     </Button>
                     <Button
                       type="button"
@@ -1105,7 +1130,7 @@ export default function UsersPage() {
                       onClick={() => void saveUserAgentLimit(true)}
                     >
                       <RotateCcw className="h-4 w-4" />
-                      Reset
+                      {t("Reset")}
                     </Button>
                   </div>
                 </form>
@@ -1115,7 +1140,6 @@ export default function UsersPage() {
                 <ContentSection
                   icon={<Bot />}
                   title="Agents"
-                  subtitle="Manage the active agent and its default model."
                   action={
                     <Button
                       ref={newAgentTrigger}
@@ -1126,12 +1150,12 @@ export default function UsersPage() {
                       onClick={() => setAgentComposerOpen(true)}
                     >
                       <Plus className="h-4 w-4" />
-                      New agent
+                      {t("New agent")}
                     </Button>
                   }
                 >
                   <div className="grid gap-4">
-                    <FormDialog title="Create agent" open={agentComposerOpen}
+                    <FormDialog title={t("Create agent")} open={agentComposerOpen}
                       onOpenChange={setAgentComposerOpen} busy={pendingActions["create-agent"]}>
                       <form
                         className="grid gap-3 p-1"
@@ -1141,17 +1165,17 @@ export default function UsersPage() {
                         }}
                       >
                         <div className="grid gap-2">
-                          <label className="text-sm font-medium text-foreground" htmlFor="new-agent-name">Agent name</label>
+                          <label className="text-sm font-medium text-foreground" htmlFor="new-agent-name">{t("Agent name")}</label>
                           <div className="grid gap-2">
                             <Input
                               id="new-agent-name"
                               value={newAgentName}
                               onValueChange={setNewAgentName}
-                              placeholder="new-agent"
+                              placeholder={t("new-agent")}
                             />
                             <Button type="submit" disabled={pendingActions["create-agent"] || !newAgentName.trim()}>
                               <Plus className="h-4 w-4" />
-                              Create agent
+                              {t("Create agent")}
                             </Button>
                           </div>
                         </div>
@@ -1167,16 +1191,14 @@ export default function UsersPage() {
                             <div className="min-w-0">
                               <div className="flex min-w-0 flex-wrap items-center gap-2">
                                 <div className="min-w-0 truncate font-medium text-foreground">{agent.shortName || agent.agentId}</div>
-                                {isCurrent ? <Badge tone="primary">current</Badge> : agent.isDefault ? <Badge tone="default">main</Badge> : null}
-                                <Badge tone={agentProvisioningTone(agent)}>
-                                  {agentProvisioningLabel(agent)}
-                                </Badge>
+                                {isCurrent ? <Badge tone="primary">{t("Current")}</Badge> : agent.isDefault ? <Badge tone="default">{t("Main agent")}</Badge> : null}
+                                <Status value={state} />
                               </div>
                               <div className="mt-2 grid gap-1 text-xs leading-5 text-muted-foreground">
                                 <span>
-                                  session <code className="font-mono">{agent.sessionId || "—"}</code>
+                                  {t("session")} <code className="font-mono">{agent.sessionId || "—"}</code>
                                 </span>
-                                <span>created {formatWhen(agent.createdAtMs)}</span>
+                                <span>{t("created")} {formatWhen(agent.createdAtMs)}</span>
                               </div>
                               {agent.provisioningError ? (
                                 <div className="mt-2 text-xs leading-5 text-destructive">{agent.provisioningError}</div>
@@ -1192,13 +1214,13 @@ export default function UsersPage() {
                                   onClick={() => void activateAgent(agent)}
                                 >
                                   <UserRoundCheck className="h-4 w-4" />
-                                  {pendingActions[`agent-use:${agent.agentId}`] ? "Switching…" : "Use"}
+                                  {pendingActions[`agent-use:${agent.agentId}`] ? t("Switching…") : t("Use")}
                                 </Button>
                               ) : null}
                               {state === "failed" ? (
                                 <Button type="button" variant="secondary" onClick={() => void retryAgent(agent)}>
                                   <RefreshCw className="h-4 w-4" />
-                                  Retry
+                                  {t("Retry")}
                                 </Button>
                               ) : null}
                               <RelatedRecordDetails
@@ -1213,12 +1235,11 @@ export default function UsersPage() {
                                   <div className="grid gap-3 @md:grid-cols-2">
                                     <Fact label="Agent ID" value={agent.agentId} mono />
                                     <Fact label="Session" value={agent.sessionId || "—"} mono />
-                                    <Fact label="Provisioning" value={agentProvisioningLabel(agent)} />
                                     <Fact label="Updated" value={formatWhen(agent.provisioningUpdatedAtMs || agent.lastReadyAtMs)} />
                                   </div>
                                   {!agent.isDefault ? (
                                     <label className="grid gap-2">
-                                      <span className="text-sm font-medium text-foreground">Display name</span>
+                                      <span className="text-sm font-medium text-foreground">{t("Display name")}</span>
                                       <div className="grid items-center gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
                                         <Input
                                           value={agentNameDraftById[agent.agentId] ?? agent.shortName ?? agent.agentId}
@@ -1234,7 +1255,7 @@ export default function UsersPage() {
                                           onClick={() => void renameAgent(agent)}
                                         >
                                           <Pencil className="h-4 w-4" />
-                                          Rename
+                                          {t("Rename")}
                                         </Button>
                                       </div>
                                     </label>
@@ -1242,17 +1263,17 @@ export default function UsersPage() {
 
                                   <div className="grid gap-2">
                                     <Select
-                                      label="Default model"
+                                      label={t("Default model")}
                                       value={modelDraftByAgent[agent.agentId] ?? agent.model ?? ""}
                                       onValueChange={(model) => setModelDraftByAgent((prev) => ({ ...prev, [agent.agentId]: model }))}
                                       options={availableModels.length
                                         ? availableModels.map((model) => ({ value: model, label: model }))
                                         : [{ value: agent.model || "", label: agent.model || "gpt-5.5" }]}
-                                      placeholder="Select a model"
+                                      placeholder={t("Select a model")}
                                     />
                                     <Button type="button" variant="secondary" size="lg" onClick={() => void saveAgentModel(agent)}>
                                       <Bot className="h-4 w-4" />
-                                      Save model
+                                      {t("Save model")}
                                     </Button>
                                   </div>
 
@@ -1271,7 +1292,6 @@ export default function UsersPage() {
                 <ContentSection
                   icon={<RadioTower />}
                   title="Channels"
-                  subtitle="Choose a provider and manage gateway access."
                   action={
                     <Button
                       type="button"
@@ -1281,12 +1301,12 @@ export default function UsersPage() {
                       onClick={() => setChannelComposerOpen(true)}
                     >
                       <Plus className="h-4 w-4" />
-                      New channel
+                      {t("New channel")}
                     </Button>
                   }
                 >
                   <div className="grid gap-4">
-                    <FormDialog title="Create channel" open={channelComposerOpen}
+                    <FormDialog title={t("Create channel")} open={channelComposerOpen}
                       onOpenChange={setChannelComposerOpen} busy={pendingActions["create-channel"]}>
                       <form
                         className="grid gap-3 p-1"
@@ -1297,15 +1317,15 @@ export default function UsersPage() {
                       >
                         <div className="grid gap-4 min-w-0 @lg:grid-cols-2">
                           <label className="grid gap-2">
-                            <span className="text-sm font-medium text-foreground">Channel name</span>
+                            <span className="text-sm font-medium text-foreground">{t("Channel name")}</span>
                             <Input
                               value={newChannelName}
                               onValueChange={setNewChannelName}
-                              placeholder="provider"
+                              placeholder={t("provider")}
                             />
                           </label>
                           <label className="grid gap-2">
-                            <span className="text-sm font-medium text-foreground">Base URL</span>
+                            <span className="text-sm font-medium text-foreground">{t("Base URL")}</span>
                             <Input
                               value={newChannelBaseUrl}
                               onValueChange={setNewChannelBaseUrl}
@@ -1314,11 +1334,11 @@ export default function UsersPage() {
                             />
                           </label>
                           <label className="grid gap-2 @lg:col-span-2">
-                            <span className="text-sm font-medium text-foreground">API key</span>
+                            <span className="text-sm font-medium text-foreground">{t("API key")}</span>
                             <Input
                               value={newChannelApiKey}
                               onValueChange={setNewChannelApiKey}
-                              placeholder="api key"
+                              placeholder={t("api key")}
                               type="password"
                             />
                           </label>
@@ -1329,7 +1349,7 @@ export default function UsersPage() {
                             disabled={pendingActions["create-channel"] || !newChannelName.trim() || !newChannelBaseUrl.trim() || !newChannelApiKey.trim()}
                           >
                             <Plus className="h-4 w-4" />
-                            Create channel
+                            {t("Create channel")}
                           </Button>
                         </div>
                       </form>
@@ -1341,24 +1361,24 @@ export default function UsersPage() {
                             <div className="min-w-0">
                               <div className="flex min-w-0 flex-wrap items-center gap-2">
                                 <div className="min-w-0 truncate font-medium text-foreground">{channel.name}</div>
-                                {channel.selected ? <Badge tone="primary">selected</Badge> : null}
+                                {channel.selected ? <Badge tone="primary">{t("Selected")}</Badge> : null}
                                 {channel.disabledByAdmin ? (
-                                  <Badge tone="warning">blocked</Badge>
+                                  <Badge tone="warning">{t("Blocked")}</Badge>
                                 ) : channel.ready ? (
-                                  <Badge tone="success">ready</Badge>
+                                  <Badge tone="success">{t("Ready")}</Badge>
                                 ) : (
-                                  <Badge tone="warning">needs setup</Badge>
+                                  <Badge tone="warning">{t("Needs setup")}</Badge>
                                 )}
                               </div>
                               <div className="mt-2 text-xs leading-5 text-muted-foreground">
-                                {channel.baseUrl || "Gateway-managed channel"}
-                                {channel.apiKeyMasked ? ` · key ${channel.apiKeyMasked}` : ""}
+                                {channel.baseUrl || t("Gateway-managed channel")}
+                                {channel.apiKeyMasked ? t(" · key {0}", channel.apiKeyMasked) : ""}
                               </div>
                               <div className="mt-1 grid gap-1 text-xs leading-5 text-muted-foreground">
                                 {channel.channelId === "gateway" ? (
-                                  <span>gateway access {gatewayAccessBadge(channel).label}</span>
+                                  <span>{t("gateway access")} {t(gatewayAccessBadge(channel).label)}</span>
                                 ) : null}
-                                {channel.isBuiltin ? <span>{channel.builtinKind || "builtin"}</span> : null}
+                                {channel.isBuiltin ? <span>{channel.builtinKind || t("builtin")}</span> : null}
                               </div>
                               {!channel.ready && channel.reason ? (
                                 <div className="mt-2 text-xs leading-5 text-warning">{channel.reason}</div>
@@ -1374,7 +1394,7 @@ export default function UsersPage() {
                                   onClick={() => void selectChannel(channel)}
                                 >
                                   <RadioTower className="h-4 w-4" />
-                                  {pendingActions[`channel-select:${channel.channelId}`] ? "Switching…" : "Select"}
+                                  {pendingActions[`channel-select:${channel.channelId}`] ? t("Switching…") : t("Select")}
                                 </Button>
                               ) : null}
                               <RelatedRecordDetails title={channel.name || channel.channelId}
@@ -1382,13 +1402,13 @@ export default function UsersPage() {
                                 <div className="grid gap-4">
                                   <div className="grid gap-3 @md:grid-cols-2">
                                     <Fact label="Channel ID" value={channel.channelId} mono />
-                                    <Fact label="Base URL" value={channel.baseUrl || "Gateway-managed channel"} mono />
-                                    <Fact label="Status" value={channel.disabledByAdmin ? "Blocked" : channel.ready ? "Ready" : channel.reason || "Needs setup"} />
-                                    <Fact label="Stored API key" value={channel.apiKeyMasked || (channel.hasApiKey ? "Set" : "None")} mono />
+                                    <Fact label="Base URL" value={channel.baseUrl || t("Gateway-managed channel")} mono />
+                                    <Fact label="Status" value={channel.disabledByAdmin ? t("Blocked") : channel.ready ? t("Ready") : channel.reason || t("Needs setup")} />
+                                    <Fact label="Stored API key" value={channel.apiKeyMasked || (channel.hasApiKey ? t("Set") : t("None"))} mono />
                                   </div>
                                   {channel.canRename ? (
                                     <label className="grid gap-2">
-                                      <span className="text-sm font-medium text-foreground">Display name</span>
+                                      <span className="text-sm font-medium text-foreground">{t("Display name")}</span>
                                       <div className="grid items-center gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
                                         <Input
                                           value={channelNameDraftById[channel.channelId] ?? channel.name}
@@ -1403,7 +1423,7 @@ export default function UsersPage() {
                                           onClick={() => void renameChannel(channel)}
                                         >
                                           <Pencil className="h-4 w-4" />
-                                          Rename
+                                          {t("Rename")}
                                         </Button>
                                       </div>
                                     </label>
@@ -1411,14 +1431,14 @@ export default function UsersPage() {
 
                                   {channel.canSetKey ? (
                                     <label className="grid gap-2">
-                                      <span className="text-sm font-medium text-foreground">API key</span>
+                                      <span className="text-sm font-medium text-foreground">{t("API key")}</span>
                                       <div className="grid items-center gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
                                         <Input
                                           value={channelKeyDraftById[channel.channelId] ?? ""}
                                           onChange={(event) =>
                                             setChannelKeyDraftById((prev) => ({ ...prev, [channel.channelId]: event.target.value }))
                                           }
-                                          placeholder={channel.apiKeyMasked ? "Replace existing key" : "Set API key"}
+                                          placeholder={channel.apiKeyMasked ? t("Replace existing key") : t("Set API key")}
                                           type="password"
                                         />
                                         <Button
@@ -1428,7 +1448,7 @@ export default function UsersPage() {
                                           onClick={() => void setChannelKey(channel)}
                                         >
                                           <KeyRound className="h-4 w-4" />
-                                          Save key
+                                          {t("Save key")}
                                         </Button>
                                       </div>
                                     </label>
@@ -1444,19 +1464,19 @@ export default function UsersPage() {
                                             disabled={Boolean(pendingActions[`channel-access:${channel.channelId}`])}
                                             onClick={() => void setBuiltinChannelAccess(channel, action.mode)}
                                           >
-                                            {pendingActions[`channel-access:${channel.channelId}`] ? "Saving…" : action.label}
+                                            {pendingActions[`channel-access:${channel.channelId}`] ? t("Saving…") : t(action.label)}
                                           </Button>
                                         ))
                                       : null}
                                     {channel.canClearKey ? (
                                       <Button type="button" variant="secondary" onClick={(event) => void clearChannelKey(channel, event.currentTarget)}>
-                                        Clear key
+                                        {t("Clear key")}
                                       </Button>
                                     ) : null}
                                     {channel.canDelete ? (
                                       <Button type="button" variant="destructive" onClick={(event) => void deleteChannel(channel, event.currentTarget)}>
                                         <Trash2 className="h-4 w-4" />
-                                        Delete channel
+                                        {t("Delete channel")}
                                       </Button>
                                     ) : null}
                                   </div>
@@ -1544,46 +1564,43 @@ function gatewayAccessActions(
   return actions;
 }
 
-function UserRosterHeader() {
-  return (
-    <thead className="border-b bg-muted/60 text-left text-xs text-muted-foreground [&_th]:py-3 [&_th]:font-medium [&_th]:wrap-anywhere">
-      <tr>
-        <th scope="col">User</th>
-        <th scope="col" className="w-16 @sm:w-22">Status</th>
-        <th scope="col" className="hidden @lg:table-cell @lg:w-[9%]">Current agent</th>
-        <th scope="col" className="hidden @3xl:table-cell @3xl:w-[6%]">Channel</th>
-        <th scope="col" className="hidden @lg:table-cell @lg:w-[8%]">Model</th>
-        <th scope="col" className="hidden text-right @3xl:table-cell @3xl:w-[5%]">Agents</th>
-        <th scope="col" className="hidden text-right @4xl:table-cell @4xl:w-[6%]">Channels</th>
-        <th scope="col" className="hidden text-right @4xl:table-cell @4xl:w-[6%]">Sessions</th>
-        <th scope="col" className="hidden text-right @3xl:table-cell @3xl:w-[6%]">24h tokens</th>
-        <th scope="col" className="hidden text-right @lg:table-cell @lg:w-[7%]">Last active</th>
-        <th scope="col" className="hidden @5xl:table-cell @5xl:w-[5%]">Source</th>
-        <th scope="col" className="hidden @min-[90rem]:table-cell @min-[90rem]:w-[5%]">Username</th>
-        <th scope="col" className="hidden @min-[90rem]:table-cell @min-[90rem]:w-[6%]">Telegram</th>
-        <th scope="col" className="hidden @min-[90rem]:table-cell @min-[90rem]:w-[5%]">Private chat</th>
-        <th scope="col" className="w-28 @lg:w-32"><span className="sr-only">Actions</span></th>
-      </tr>
-    </thead>
-  );
+function UserRosterHeader({ sort, onSort }: { sort?: UserSort; onSort?: (column: number) => void }) {
+  const t = useT();
+  return <thead className="border-b bg-muted/60 text-left text-xs text-muted-foreground [&_th]:py-3 [&_th]:font-medium [&_th]:wrap-anywhere">
+    <tr>
+      {userColumns.map((column, i) => {
+        const direction = sort?.column === i ? sort.direction : null;
+        const Icon = direction === "asc" ? ArrowUp : direction === "desc" ? ArrowDown : ArrowUpDown;
+        return <th key={column.label} scope="col" className={column.className}
+          aria-sort={direction ? direction === "asc" ? "ascending" : "descending" : undefined}>
+          <button type="button" className={cn("inline-flex min-h-9 items-center gap-1 -my-2 rounded hover:text-foreground", direction && "text-highlight")}
+            tabIndex={onSort ? 0 : -1} aria-label={t("Sort by {0}", t(column.label))} onClick={() => onSort?.(i)}>
+            {t(column.label)}<Icon aria-hidden className="size-3 shrink-0" />
+          </button>
+        </th>;
+      })}
+      <th scope="col" className="w-28 text-center @lg:w-32">{t("Actions")}</th>
+    </tr>
+  </thead>;
 }
 
-function UserRosterIdentity({ label, wrap, scrollable }: { label: string; wrap: boolean; scrollable?: boolean }) {
+function UserRosterIdentity({ label, wrap, scrollable, onView }: { label: string; wrap: boolean; scrollable?: boolean; onView?: (button: HTMLButtonElement) => void }) {
   return (
     <th scope="row" className="py-2 text-left font-medium">
       <div className="flex min-h-8 items-center gap-2.5">
         <span aria-hidden="true" data-letter={label.slice(0, 1).toUpperCase()}
           className="hidden size-7 shrink-0 place-items-center rounded-full border border-primary/20 bg-primary/8 text-xs font-semibold text-highlight before:content-[attr(data-letter)] @xl:grid" />
-        <span
+        <button type="button" aria-haspopup="dialog" onClick={(event) => onView?.(event.currentTarget)}
           className={wrap
-            ? "block min-w-0 max-h-[max(2rem,calc(100cqh_-_var(--roster-header-height,3rem)_-_1.125rem))] overflow-y-auto overscroll-contain whitespace-normal wrap-anywhere text-xs @sm:text-[13px] @min-[75rem]:text-sm"
+            ? "block min-w-0 text-left hover:text-highlight hover:underline max-h-[max(2rem,calc(100cqh_-_var(--roster-header-height,3rem)_-_1.125rem))] overflow-y-auto overscroll-contain whitespace-normal wrap-anywhere text-xs @sm:text-[13px] @min-[75rem]:text-sm"
             : "block truncate"}
           data-user-email={wrap ? "" : undefined}
-          tabIndex={scrollable ? 0 : undefined}
+          tabIndex={onView ? 0 : -1}
+          data-scrollable={scrollable || undefined}
           title={scrollable || !wrap ? label : undefined}
         >
           {label}
-        </span>
+        </button>
       </div>
     </th>
   );
@@ -1603,40 +1620,28 @@ function UserRosterRow({
 }) {
   const label = userPrimaryLabel(user);
   const agent = user.currentAgentId || user.defaultAgentId || "—";
-  const channel = user.currentChannel?.name || user.currentChannelId || "gateway";
+  const t = useT();
   const model = user.currentModel || "—";
-  const username = user.username?.trim() || "—";
-  const telegram = formatTelegramIdentity(user.telegramProfile) || "—";
-  const privateChat = user.privateChatKey?.trim() || "—";
-  const banLabel = user.banned ? "Unban" : "Ban";
-  const sources = [user.email && "Web", user.telegramProfile && "TG"].filter(Boolean).join(" · ");
+  const banLabel = t(user.banned ? "Unban" : "Ban");
+  const sources = userSources(user);
   return (
     <tr className="whitespace-nowrap focus-within:bg-muted/70 hover:bg-muted/50">
-      <UserRosterIdentity label={label} wrap={Boolean(user.email?.trim())} scrollable={scrollableEmail} />
+      <UserRosterIdentity label={label} wrap={Boolean(user.email?.trim())} scrollable={scrollableEmail} onView={onView} />
       <td className={cn("text-xs font-medium", user.banned
         ? "text-destructive"
         : user.initialized ? "text-positive" : "text-warning")}>
         <span aria-hidden className="mr-1.5 hidden size-1.5 rounded-full bg-current align-middle @sm:inline-block" />
-        {user.banned ? "Banned" : user.initialized ? "Initialized" : "Pending"}
+        {t(userState(user))}
       </td>
       <td className="hidden font-mono text-xs @lg:table-cell"><span className="block truncate" title={agent}>{agent}</span></td>
-      <td className="hidden @3xl:table-cell"><span className="block truncate" title={channel}>{channel}</span></td>
       <td className="hidden font-mono text-xs @lg:table-cell"><span className="block truncate" title={model}>{model}</span></td>
       <td className="hidden text-right tabular-nums @3xl:table-cell">{userAgentLimitLabel(user)}</td>
-      <td className="hidden text-right tabular-nums @4xl:table-cell">
-        <span title={`${user.readyChannelCount} of ${user.channelCount} channels ready`}>
-          {formatInt(user.readyChannelCount)}/{formatInt(user.channelCount)}
-        </span>
-      </td>
       <td className="hidden text-right tabular-nums @4xl:table-cell">{formatInt(user.sessionCount)}</td>
       <td className="hidden text-right tabular-nums @3xl:table-cell" title={formatInt(user.usage24h.totalTokens)}>{formatCompact(user.usage24h.totalTokens)}</td>
       <td className="hidden text-right text-xs text-muted-foreground @lg:table-cell" title={formatWhen(user.lastActiveMs)}>
         <span className="block truncate">{formatRelative(user.lastActiveMs)}</span>
       </td>
-      <td className="hidden text-xs text-muted-foreground @5xl:table-cell">{sources || "—"}</td>
-      <td className="hidden @min-[90rem]:table-cell"><span className="block truncate" title={username}>{username}</span></td>
-      <td className="hidden @min-[90rem]:table-cell"><span className="block truncate" title={telegram}>{telegram}</span></td>
-      <td className="hidden font-mono text-xs @min-[90rem]:table-cell"><span className="block truncate" title={privateChat}>{privateChat}</span></td>
+      <td className="hidden text-xs text-muted-foreground @5xl:table-cell">{t(sources || "—")}</td>
       <td>
         <div className="flex items-center justify-end gap-1">
           <Button
@@ -1662,9 +1667,10 @@ function UserRosterRow({
 }
 
 function UserDetailSkeleton() {
+  const t = useT();
   return (
     <div role="status" className="grid gap-3 @md:grid-cols-2">
-      <span className="sr-only">Loading user details</span>
+      <span className="sr-only">{t("Loading user details")}</span>
       {Array.from({ length: 6 }, (_, index) => (
         <div key={index} aria-hidden="true" className="border-b py-2">
           <Skeleton className="h-3 w-24" />

@@ -17,9 +17,11 @@ import { ArgusMark } from "@/components/argus-ui/brand";
 import { GatewayField } from "@/components/argus-ui/gateway-field";
 import { GridPattern } from "@/components/magicui/grid-pattern";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Badge, Fact, ContentSection } from "@/components/console-primitives";
+import { useT, translateNow } from "@/lib/i18n";
+import { Status, stateInfo } from "@/components/argus-ui/status";
+import { Fact, ContentSection, Skeleton } from "@/components/console-primitives";
 import { ChatComposer, WorkbenchHistory, type SessionRow, type ThreadRow } from "./workbench-view";
-import { buildGatewayHeaders, httpBaseFromWsUrl, stripSessionFromWsUrl, useGatewayWsUrlState, withGatewayAdminToken } from "@/lib/gateway";
+import { gatewayFetchJson, buildGatewayHeaders, httpBaseFromWsUrl, stripSessionFromWsUrl, useGatewayWsUrlState, withGatewayAdminToken } from "@/lib/gateway";
 
 const ARGUS_WEB_VERSION = process.env.NEXT_PUBLIC_ARGUS_VERSION || "0.0.0";
 const USER_NO_TEXT_TOKEN = "NO_TEXT";
@@ -646,6 +648,7 @@ function turnsToChatMessages(turns: unknown): ChatMessage[] {
 }
 
 export default function Page() {
+  const t = useT();
   type ActivePane = "chat" | "connection";
   const { user, loading: authLoading } = useAuth();
   const { confirm, confirmDialog } = useConfirmDialog();
@@ -679,6 +682,7 @@ export default function Page() {
   const [sessionsBusy, setSessionsBusy] = React.useState<boolean>(false);
   const [sessionsError, setSessionsError] = React.useState<string | null>(null);
   const [historyQuery, setHistoryQuery] = React.useState<string>("");
+  const [queryExpanded, setQueryExpanded] = React.useState<Record<string, boolean>>({});
   const [expandedSessions, setExpandedSessions] = React.useState<Record<string, boolean>>({});
 
   const [threadsBySession, setThreadsBySession] = React.useState<Record<string, ThreadRow[] | null>>(
@@ -805,6 +809,27 @@ export default function Page() {
     };
   }, []);
 
+  async function loadInitialSession() {
+    try {
+      const list = await refreshSessions({ silent: true, throwOnError: true });
+      if (!mounted.current) return;
+      const existing = list.find((s) => isNonEmptyString(s.sessionId))?.sessionId ?? null;
+      if (existing) {
+        // Expanding this session loads history and owns the initial connection.
+        // A separate connection here could retry a fast failure before rendering it.
+        setActiveSessionId(existing);
+        return;
+      }
+
+      await startForUi();
+    } catch (e) {
+      const msg = (e as Error)?.message || String(e);
+      if (!mounted.current) return;
+      setSessionsError(msg);
+      toast.error(msg);
+    }
+  }
+
   // This bootstrap effect is intentionally one-shot per page load; the ref prevents reconnect churn.
   React.useEffect(() => {
     if (authLoading || !user) return;
@@ -813,26 +838,7 @@ export default function Page() {
     if (!base.trim()) return;
     autoConnectAttemptedRef.current = true;
 
-    void (async () => {
-      try {
-        const list = await refreshSessions({ silent: true, throwOnError: true });
-        if (!mounted.current) return;
-        const existing = list.find((s) => isNonEmptyString(s.sessionId))?.sessionId ?? null;
-        if (existing) {
-          // Expanding this session loads history and owns the initial connection.
-          // A separate connection here could retry a fast failure before rendering it.
-          setActiveSessionId(existing);
-          return;
-        }
-
-        await startForUi();
-      } catch (e) {
-        const msg = (e as Error)?.message || String(e);
-        if (!mounted.current) return;
-        setSessionsError(msg);
-        toast.error(msg);
-      }
-    })();
+    void Promise.resolve().then(() => { if (mounted.current) return loadInitialSession(); });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoading, user, wsUrl]);
 
@@ -916,7 +922,7 @@ export default function Page() {
         const pending = rt.pending.get(id);
         if (!pending) return;
         rt.pending.delete(id);
-        reject(new Error(`Timeout waiting for response to ${method} (${id})`));
+        reject(new Error(translateNow("Timeout waiting for response to {0} ({1})", method, id)));
       }, 120000);
       rt.pending.set(id, {
         resolve: (value) => { window.clearTimeout(timer); resolve(value); },
@@ -1865,7 +1871,7 @@ export default function Page() {
         window.clearTimeout(deadline);
         if (rt.ws !== ws) return;
         const key = rt.keyRef.current;
-        const error = failure ?? new Error(event.reason || `Disconnected (${event.code})`);
+        const error = failure ?? new Error(event.reason || translateNow("Disconnected ({0})", event.code));
         rt.initialized = false;
         rt.ready = false;
         rt.ws = null;
@@ -2124,11 +2130,9 @@ export default function Page() {
     setSessionsBusy(true);
     setSessionsError(null);
     try {
-      const base = httpBaseFromWsUrl(wsUrl) ?? "";
-      const resp = await fetch(`${base}/sessions`, { headers: buildGatewayHeaders(wsUrl) });
-      if (!resp.ok) throw new Error(`Failed to list sessions: ${resp.status}`);
-      const body = (await resp.json()) as { sessions?: SessionRow[] };
-      const list = body.sessions ?? [];
+      const body = await gatewayFetchJson<{ sessions?: SessionRow[] }>(wsUrl, "/sessions");
+      if (!Array.isArray(body.sessions)) throw new Error("The gateway returned an unexpected response.");
+      const list = body.sessions;
       setSessions(list);
       return list;
     } catch (e) {
@@ -2145,7 +2149,7 @@ export default function Page() {
   async function deleteSession(id: string): Promise<void> {
     const confirmed = await confirm({
       title: "Delete session?",
-      body: `Delete session ${id}? This removes it from the gateway session list.`,
+      body: translateNow("Delete session {0}? This removes it from the gateway session list.", id),
       confirmLabel: "Delete session",
       tone: "destructive",
     });
@@ -2158,7 +2162,7 @@ export default function Page() {
         method: "DELETE",
         headers: buildGatewayHeaders(wsUrl)
       });
-      if (!resp.ok) throw new Error(`Failed to delete session: ${resp.status}`);
+      if (!resp.ok) throw new Error(translateNow("Failed to delete session: {0}", resp.status));
       closeSessionSocket(id, "deleting session");
       setCurrentThreadBySession((prev) => ({ ...prev, [id]: null }));
       if (activeSessionId === id) {
@@ -2355,15 +2359,22 @@ export default function Page() {
   const sessionsLoaded = sessions !== null;
   const sessionsList = sessions ?? [];
   const sessionsQuery = historyQuery.trim().toLowerCase();
-  const sessionsFiltered = sessionsQuery
-    ? sessionsList.filter((s) => {
-        const sid = (s.sessionId ?? "").toLowerCase();
-        const name = (s.name ?? "").toLowerCase();
-        const status = (s.status ?? "").toLowerCase();
-        const cid = (s.containerId ?? "").toLowerCase();
-        return sid.includes(sessionsQuery) || name.includes(sessionsQuery) || status.includes(sessionsQuery) || cid.includes(sessionsQuery);
-      })
-    : sessionsList;
+  const activeSessionName = sessionsList.find((row) => row.sessionId === activeSessionId)?.name;
+  const matchesSession = (row: SessionRow) => [row.name, row.sessionId, row.status, row.containerId, t(stateInfo(row.status).label)]
+    .some((value) => value?.toLowerCase().includes(sessionsQuery));
+  const historyThreads = { ...threadsBySession };
+  const historyExpanded = { ...expandedSessions };
+  const sessionsFiltered = sessionsQuery ? sessionsList.filter((row) => {
+    if (matchesSession(row)) return true;
+    const sid = row.sessionId ?? "";
+    const matching = threadsBySession[sid]?.filter((thread) =>
+      [thread.preview, thread.id].some((value) => value.toLowerCase().includes(sessionsQuery)));
+    if (matching?.length) {
+      historyThreads[sid] = matching;
+      historyExpanded[sid] = queryExpanded[sid] ?? true;
+    }
+    return !!matching?.length;
+  }) : sessionsList;
 
   const activeThreadRow = React.useMemo(() => {
     if (!activeSessionId || !activeThreadId) return null;
@@ -2374,9 +2385,8 @@ export default function Page() {
   const activeThreadTitle = React.useMemo(() => {
     const preview = activeThreadRow?.preview?.trim();
     if (preview) return preview;
-    if (activeThreadId) return `Thread ${activeThreadId.slice(0, 12)}`;
-    return "Workbench";
-  }, [activeThreadId, activeThreadRow]);
+    return activeThreadId ? t("Untitled thread") : activeSessionName || t("Chat");
+  }, [activeThreadRow, activeThreadId, activeSessionName, t]);
 
   const loadedThreadCount = React.useMemo(
     () => Object.values(threadsBySession).reduce((sum, rows) => sum + (rows?.length ?? 0), 0),
@@ -2406,31 +2416,33 @@ export default function Page() {
       history={
         <WorkbenchHistory
           query={historyQuery}
-          onQueryChange={setHistoryQuery}
+          onQueryChange={(value) => { setHistoryQuery(value); setQueryExpanded({}); }}
           sessions={sessionsFiltered}
           totalSessions={sessionsLoaded ? sessionsList.length : null}
-          connectedSessions={connectedSessionCount}
-          totalThreads={loadedThreadCount}
           sessionError={sessionsError}
           busy={sessionsBusy || sending || openingThread}
           hasEndpoint={hasEndpoint}
           activeSessionId={activeSessionId}
           activeThreads={currentThreadBySession}
-          expanded={expandedSessions}
+          expanded={historyExpanded}
           connections={connBySession}
-          threadsBySession={threadsBySession}
+          threadsBySession={historyThreads}
           threadsBusy={threadsBusyBySession}
           threadsError={threadsErrorBySession}
           isThreadRunning={(sid, tid) => Boolean(chatByThreadKey[threadKey(sid, tid)]?.turnInProgress)}
-          onRefresh={() => void refreshSessions()}
+          onRefresh={() => void (sessionsLoaded ? refreshSessions() : loadInitialSession())}
           onRetry={(sid) => void refreshThreadsForSession(sid)}
           onNewSession={newSession}
           onToggleSession={(sid) => {
             selection.current += 1;
             setOpeningThread(false);
             setActivePane("chat");
-            const next = !expandedSessions[sid];
-            setExpandedSessions((prev) => ({ ...prev, [sid]: next }));
+            const next = !historyExpanded[sid];
+            if (historyThreads[sid] !== threadsBySession[sid]) {
+              setQueryExpanded((prev) => ({ ...prev, [sid]: next }));
+            } else {
+              setExpandedSessions((prev) => ({ ...prev, [sid]: next }));
+            }
             setActiveSessionId(sid);
             if (next && !threadsBusyBySession[sid] && threadsBySession[sid] == null) {
               void refreshThreadsForSession(sid, { silent: true });
@@ -2445,36 +2457,36 @@ export default function Page() {
       }
       header={
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <h1 className="page-title [@media(max-height:560px)]:text-xl">Workbench</h1>
+          <h1 className="page-title [@media(max-height:560px)]:text-xl">{t("Workbench")}</h1>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Tabs value={activePane} onValueChange={(value) => setActivePane(value === "connection" ? "connection" : "chat")}>
-              <TabsList aria-label="Workbench view">
-                <TabsTrigger value="chat" aria-label="Chat" aria-controls="chat-panel"><MessageSquare /><span className="hidden sm:inline">Chat</span></TabsTrigger>
-                <TabsTrigger value="connection" aria-label="Connection" aria-controls="connection-panel"><Cable /><span className="hidden sm:inline">Connection</span></TabsTrigger>
+              <TabsList aria-label={t("Workbench view")}>
+                <TabsTrigger value="chat" aria-label={t("Chat")} aria-controls="chat-panel"><MessageSquare /><span className="hidden sm:inline">{t("Chat")}</span></TabsTrigger>
+                <TabsTrigger value="connection" aria-label={t("Connection")} aria-controls="connection-panel"><Cable /><span className="hidden sm:inline">{t("Connection")}</span></TabsTrigger>
               </TabsList>
             </Tabs>
-            <Button aria-label="New thread" disabled={sessionsBusy || openingThread || sending || !hasEndpoint} onClick={() => {
+            <Button aria-label={t("New thread")} disabled={sessionsBusy || openingThread || sending || !hasEndpoint} onClick={() => {
               if (activeSessionId) newThread(activeSessionId);
               else newSession();
-            }}><SquarePen /><span className="hidden sm:inline">New thread</span></Button>
+            }}><SquarePen /><span className="hidden sm:inline">{t("New thread")}</span></Button>
           </div>
         </div>
       }
     >
       {activePane === "connection" ? (
-        <section id="connection-panel" className="dialog-body grid min-h-0 min-w-0 content-start gap-6 overflow-y-auto p-5 sm:p-7" aria-label="Connection settings">
+        <section id="connection-panel" className="dialog-body grid min-h-0 min-w-0 content-start gap-6 overflow-y-auto p-5 sm:p-7" aria-label={t("Connection settings")}>
           <ContentSection title="Gateway connection" icon={<Cable />}>
             <div className="grid min-w-0 gap-5">
               <GatewayField value={wsUrl} />
               <div className="grid min-w-0 gap-3 @lg:grid-cols-2">
-                <label className="grid gap-2 text-sm font-medium">CWD
+                <label className="grid gap-2 text-sm font-medium">{t("Working directory")}
                   <Input size="lg" value={cwd} onValueChange={setCwd} spellCheck={false} />
                 </label>
                 <Select
-                  label="Approval policy"
+                  label={t("Approval policy")}
                   value={approvalPolicy}
                   onValueChange={(value) => setApprovalPolicy(value as ApprovalPolicy)}
-                  options={(["never", "on-request", "on-failure", "untrusted"] as const).map((value) => ({ value, label: value }))}
+                  options={(["never", "on-request", "on-failure", "untrusted"] as const).map((value) => ({ value, label: t(value === "never" ? "Never ask" : value) }))}
                 />
               </div>
               <div>
@@ -2486,58 +2498,64 @@ export default function Page() {
                       : connectOrCreateForUi();
                     void request.catch(reportError);
                   }}>
-                  {activeConnStatus?.ok ? "Disconnect" : "Connect"}
+                  {activeConnStatus?.ok ? t("Disconnect") : t("Connect")}
                 </Button>
               </div>
             </div>
           </ContentSection>
           <ContentSection title="Connection status">
             <div className="grid gap-3 @lg:grid-cols-2 @3xl:grid-cols-3">
+              <Fact label="State" value={t(activeConnStatus?.text || "Disconnected")} />
               <Fact label="Connected" value={sessionsLoaded ? String(connectedSessionCount) : "—"} />
               <Fact label="Threads" value={String(loadedThreadCount)} />
-              <Fact label="Session" value={activeSessionId || "—"} mono />
-              <Fact label="CWD" value={cwd || "—"} mono />
-              <Fact label="Policy" value={approvalPolicy} mono />
-              <Fact label="State" value={activeConnStatus?.text ?? "disconnected"} />
+              <Fact label="Session ID" value={activeSessionId || "—"} mono />
+              <Fact label="Thread ID" value={activeThreadId || "—"} mono />
             </div>
           </ContentSection>
         </section>
       ) : null}
 
       <section id="chat-panel" className={cn("min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)_auto] gap-2",
-        activePane === "chat" ? "grid" : "hidden")} aria-label="Chat">
+        activePane === "chat" ? "grid" : "hidden")} aria-label={t("Chat")}>
         <div className="flex min-w-0 items-center justify-between gap-2 border-b px-4 py-3 sm:px-6 sm:py-4 [@media(max-height:480px)]:hidden">
           <div className="min-w-0">
-            <p className="truncate font-semibold" title={activeThreadTitle}>{activeThreadId ? activeThreadTitle : "New conversation"}</p>
-            <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground" title={[activeSessionId, activeThreadId].filter(Boolean).join(" · ")}>
-              {activeSessionId || "No session selected"}{activeThreadId ? ` · ${activeThreadId}` : ""}
-            </p>
+            <p className="truncate font-semibold" title={activeThreadTitle}>{activeThreadTitle}</p>
+            {activeThreadId && activeSessionName && <p className="mt-0.5 truncate text-xs text-muted-foreground">{activeSessionName}</p>}
           </div>
-          <span className="flex max-w-[42%] items-center gap-2 text-xs text-muted-foreground">
-            <span className={cn("size-1.5 shrink-0 rounded-full", activeConnStatus?.ok ? "bg-positive" : "bg-muted-foreground")} />
-            <span className="truncate">{activeChat?.turnInProgress ? "Working" : activeConnStatus?.text ?? (openingThread ? "Starting…" : "Disconnected")}</span>
-          </span>
+          <button type="button" title={t("Connection settings")} onClick={() => setActivePane("connection")} className="max-w-[45%] rounded-md">
+            <span className="sr-only">{t("Connection status")} · </span>
+            {activeChat?.turnInProgress ? <Status value="running" /> : activeConnStatus?.ok ? <Status value="connected" /> :
+              <Status value={openingThread ? "starting" : "disconnected"} />}
+          </button>
         </div>
         <div ref={chatScrollRef} onScroll={(event) => {
           const el = event.currentTarget;
           followOutput.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72;
-        }} className="row-start-2 min-h-0 min-w-0 overflow-auto overscroll-contain" role="region" aria-label="Conversation">
+        }} className="row-start-2 min-h-0 min-w-0 overflow-auto overscroll-contain" role="region" aria-label={t("Conversation")}>
           <div className="mx-auto grid min-h-full w-full max-w-4xl content-start gap-4 px-4 py-2 sm:px-6">
-            {openingThread && <p className="p-4 text-center text-sm text-muted-foreground" role="status">{!activeSessionId ? "Starting runtime…" : "Opening thread…"}</p>}
-            {!openingThread && showChatEmptyState && (
+            {openingThread && <div className="grid gap-3 p-4 text-sm text-muted-foreground" role="status">
+              <p>{t(!activeSessionId ? "Starting runtime…" : "Opening thread…")}</p>
+              <Skeleton className="h-10 w-2/5 justify-self-end rounded-2xl" />
+              <Skeleton className="h-14 w-3/5 rounded-2xl" />
+            </div>}
+            {!openingThread && showChatEmptyState && sessionsLoaded && (
               <div className="relative isolate my-5 grid min-w-0 justify-items-center gap-3 py-8 text-center sm:my-12 [@media(max-height:560px)]:my-0 [@media(max-height:560px)]:py-2">
                 <GridPattern width={30} height={30} className="-z-10 stroke-muted-foreground/15 mask-radial-from-10% mask-radial-to-70%" />
                 <ArgusMark className="mb-2 size-12" />
-                <h2 className="text-2xl font-semibold tracking-tight">{activeThreadId ? "Start a conversation" : "Ready when you are"}</h2>
+                <h2 className="text-2xl font-semibold tracking-tight">{activeThreadId ? t("Start a conversation") : t("New conversation")}</h2>
                 <p className="max-w-sm text-sm text-muted-foreground">
-                  {activeThreadId ? "Send a message to this thread." : "Choose a thread in History or send a message to start one."}
+                  {activeThreadId ? t("Type your first message below.") : t("Choose a thread in History or send a message to start one.")}
                 </p>
                 <div className="mt-2 flex flex-wrap justify-center gap-2">
-                  <Button variant="secondary" onClick={() => setActivePane("connection")}><Cable />Connection settings</Button>
-                  {!activeSessionId && <Button disabled={!hasEndpoint || sessionsBusy || sending || openingThread} onClick={newSession}>New session</Button>}
+                  <Button variant="secondary" onClick={() => setActivePane("connection")}><Cable />{t("Connection settings")}</Button>
+                  {!activeSessionId && <Button disabled={!hasEndpoint || sessionsBusy || sending || openingThread} onClick={newSession}>{t("New session")}</Button>}
                 </div>
               </div>
             )}
+            {!sessionsLoaded && sessionsError && <div role="alert" className="my-6 grid justify-items-center gap-4">
+              <p className="text-destructive">{t(sessionsError)}</p>
+              <Button variant="secondary" disabled={sessionsBusy} onClick={() => void loadInitialSession()}>{t("Retry")}</Button>
+            </div>}
             {displayMessages.map((message, index) => (
               <React.Fragment key={message.id}>
                 {activeChat?.turnInProgress && turnProgressInsertIndex === index ? (
@@ -2629,6 +2647,7 @@ function TurnProgress({
   summary: string;
   tools: Array<Extract<ChatMessage, { role: "tool" }>>;
 }) {
+  const t = useT();
   const hasSummary = summary.trim().length > 0;
   const hasTools = tools.length > 0;
   const { toolById, segments, remainingTools } = React.useMemo(() => {
@@ -2650,10 +2669,10 @@ function TurnProgress({
       <div className="max-w-[78ch]">
         <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-muted-foreground">
           <RefreshCw className="h-3.5 w-3.5 motion-safe:animate-spin text-highlight" />
-          <span>Working…</span>
+          <span>{t("Working…")}</span>
         </div>
         {hasSummary || hasTools ? (
-          <Disclosure label="Reasoning trace" className="mt-2" initiallyOpen>
+          <Disclosure label={t("Reasoning trace")} className="mt-2">
             <div className="mt-2 space-y-2">
               {segments.map((seg, idx) => {
                 if (seg.kind === "markdown") {
@@ -2691,14 +2710,7 @@ function TurnProgress({
 }
 
 function ToolStatusBadge({ status }: { status: ToolMessageStatus }) {
-  const label =
-    status === "inProgress" ? "running" : status === "completed" ? "done" : status === "failed" ? "failed" : status;
-  const tone = status === "inProgress" ? "primary" : status === "completed" ? "success"
-    : status === "failed" ? "danger" : "default";
-  return <Badge tone={tone}>
-    {status === "inProgress" && <RefreshCw className="size-3 motion-safe:animate-spin" />}
-    {label}
-  </Badge>;
+  return <Status value={status === "inProgress" ? "running" : status} />;
 }
 
 const ToolBubble = React.memo(function ToolBubble({
@@ -2706,6 +2718,7 @@ const ToolBubble = React.memo(function ToolBubble({
 }: {
   message: Extract<ChatMessage, { role: "tool" }>;
 }) {
+  const t = useT();
   const meta = message.meta;
   const label =
     meta.kind === "commandExecution"
@@ -2766,7 +2779,7 @@ const ToolBubble = React.memo(function ToolBubble({
           </div>
 
           {meta.kind === "fileChange" && meta.diffs.trim() ? (
-            <Disclosure label="View diffs" className="p-3">
+            <Disclosure label={t("View diffs")} className="p-3">
               <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-foreground">
                 {meta.diffs}
               </pre>
@@ -2785,6 +2798,7 @@ const Bubble = React.memo(function Bubble({
   message: ChatMessage;
   turnTools?: Array<Extract<ChatMessage, { role: "tool" }>>;
 }) {
+  const t = useT();
   const reasoningData = React.useMemo(() => {
     if (message.role !== "reasoning") return null;
     const toolById = new Map<string, Extract<ChatMessage, { role: "tool" }>>();
@@ -2805,7 +2819,7 @@ const Bubble = React.memo(function Bubble({
     return (
       <div className="ml-auto max-w-[88%] min-w-0 rounded-2xl rounded-br-sm bg-primary/10 px-4 py-3">
         <div data-message-surface="user" className="grid gap-1">
-          <p className="text-xs font-semibold text-highlight">You</p>
+          <p className="text-xs font-semibold text-highlight">{t("You")}</p>
           <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">{message.text}</div>
         </div>
       </div>
@@ -2830,7 +2844,7 @@ const Bubble = React.memo(function Bubble({
     const { toolById, segments, remainingTools } = reasoningData;
     return (
       <div className="w-full">
-        <Disclosure label="Reasoning trace" className="max-w-[78ch]">
+        <Disclosure label={t("Reasoning trace")} className="max-w-[78ch]">
           <div className="mt-2 space-y-2">
             {segments.length
               ? segments.map((seg, idx) => {

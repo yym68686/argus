@@ -1,5 +1,6 @@
 "use client";
 
+import { useT } from "@/lib/i18n";
 import { useId, type ComponentProps, type ReactNode } from "react";
 import { ChevronDown, X } from "lucide-react";
 
@@ -45,6 +46,7 @@ export function Input({
   type = "text", size = "md", value, start, end, className, onChange, onValueChange,
   disabled, clearable = false, clearLabel, ...props
 }: InputProps) {
+  const t = useT();
   const canClear = type !== "password" && (clearable || !!clearLabel) && !!onValueChange && !!value && !disabled;
   const input = (
     <BaseInput type={type} value={value} disabled={disabled}
@@ -63,7 +65,7 @@ export function Input({
       {start && <span className="pointer-events-none absolute left-3 text-muted-foreground [&_svg]:size-4">{start}</span>}
       {input}
       {end ? <span className="absolute right-1">{end}</span> : canClear && (
-        <Button type="button" variant="ghost" size="sm" aria-label={clearLabel || "Clear"}
+        <Button type="button" variant="ghost" size="sm" aria-label={clearLabel || t("Clear")}
           className="absolute right-1 size-7 px-0!" onClick={(event) => {
             event.currentTarget.parentElement?.querySelector("input")?.focus();
             onValueChange("");
@@ -84,6 +86,7 @@ interface SelectProps {
 }
 
 export function Select({ label, options, value, onValueChange, disabled, placeholder, className }: SelectProps) {
+  const t = useT();
   const id = useId();
   return (
     <label htmlFor={id} className={cn("field", className)}>
@@ -91,7 +94,7 @@ export function Select({ label, options, value, onValueChange, disabled, placeho
       <span className="relative flex min-w-0 items-center">
         <select id={id} disabled={disabled} className="control h-11 appearance-none truncate pr-9 font-normal"
           value={value} onChange={(event) => onValueChange(event.target.value)}>
-          {!options.some((item) => item.value === value) && <option disabled value={value}>{placeholder || "Select…"}</option>}
+          {!options.some((item) => item.value === value) && <option disabled value={value}>{placeholder || t("Select…")}</option>}
           {options.map((item) => <option className="bg-background" value={item.value} disabled={item.disabled} key={item.value}>{item.label}</option>)}
         </select>
         <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />

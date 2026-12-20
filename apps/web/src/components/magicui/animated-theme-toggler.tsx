@@ -362,7 +362,7 @@ export const AnimatedThemeToggler = ({
       className={cn(className)}
     >
       {isDark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
-      <span className="sr-only">Toggle dark mode</span>
+      {!props["aria-label"] && <span className="sr-only">Toggle dark mode</span>}
     </button>
   )
 }

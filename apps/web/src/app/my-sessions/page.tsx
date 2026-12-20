@@ -1,11 +1,12 @@
 "use client";
 
+import { useT, translateNow } from "@/lib/i18n";
 import * as React from "react";
 import { RefreshCw, UserPlus, Users, X } from "lucide-react";
 import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { PopoverClose, Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { Badge, InlineError } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
@@ -43,10 +44,11 @@ function agentShareUserIds(agent?: AdminAgentEntry | null): number[] {
 }
 
 export default function SessionsPage() {
+  const t = useT();
   const { user } = useAuth();
   const { confirm, confirmDialog } = useConfirmDialog();
   const [wsUrl] = useGatewayWsUrlState();
-  const [sessions, setSessions] = React.useState<AdminSessionRow[]>([]);
+  const [sessions, setSessions] = React.useState<AdminSessionRow[] | null>(null);
   const [agentsState, setAgentsState] = React.useState<SelfAgentsResponse | null>(null);
   const [shareDraftByAgentId, setShareDraftByAgentId] = React.useState<Record<string, string>>({});
   const [loading, setLoading] = React.useState(true);
@@ -76,7 +78,7 @@ export default function SessionsPage() {
           shareLoadFailed = true;
           const shareMessage = (agentsResult.reason as Error)?.message || String(agentsResult.reason);
           setAgentsState(null);
-          setError(`Sharing data unavailable: ${shareMessage}`);
+          setError(translateNow("Sharing data unavailable: {0}", shareMessage));
           if (opts?.notify) {
             toast.error(shareMessage);
           }
@@ -86,8 +88,6 @@ export default function SessionsPage() {
         }
       } catch (nextError) {
         const message = (nextError as Error)?.message || String(nextError);
-        setSessions([]);
-        setAgentsState(null);
         setError(message);
         if (opts?.notify) {
           toast.error(message);
@@ -115,7 +115,7 @@ export default function SessionsPage() {
       const label = sessionDisplayName(session);
       const confirmed = await confirm({
         title: "Delete session?",
-        body: `Delete ${label}? This removes the runtime session from your account.`,
+        body: translateNow("Delete {0}? This removes the runtime session from your account.", label),
         confirmLabel: "Delete session",
         tone: "destructive",
       }, trigger);
@@ -124,7 +124,7 @@ export default function SessionsPage() {
       setError(null);
       try {
         await deleteMySession(wsUrl, sessionId);
-        setSessions((current) => current.filter((item) => String(item.sessionId || "").trim() !== sessionId));
+        setSessions((current) => current?.filter((item) => String(item.sessionId || "").trim() !== sessionId) ?? null);
         toast.success("Session deleted");
         await refresh({ notify: false });
       } catch (nextError) {
@@ -156,7 +156,7 @@ export default function SessionsPage() {
           delete next[agentId];
           return next;
         });
-        toast.success(`Shared with ${sharedUserLabel(result.sharedUser)}`);
+        toast.success(translateNow("Shared with {0}", sharedUserLabel(result.sharedUser)));
       } catch (nextError) {
         const message = (nextError as Error)?.message || String(nextError);
         setError(message);
@@ -174,7 +174,7 @@ export default function SessionsPage() {
       const sharedUser = agentsState?.sharedUsersById?.[String(targetUserId)] ?? null;
       const confirmed = await confirm({
         title: "Remove share?",
-        body: `Stop sharing ${agent.shortName || agent.agentId} with ${sharedUserLabel(sharedUser, targetUserId)}?`,
+        body: translateNow("Stop sharing {0} with {1}?", agent.shortName || agent.agentId, sharedUserLabel(sharedUser, targetUserId)),
         confirmLabel: "Remove share",
         tone: "destructive",
       });
@@ -211,34 +211,37 @@ export default function SessionsPage() {
 
   return (
     <ConsoleShell
-      title="Sessions"
+      title={t("Sessions")}
       actions={
         <Button type="button" variant="secondary" onClick={() => void refresh({ notify: true })} disabled={loading}>
           <RefreshCw className="h-4 w-4" />
-          Refresh
+          {t("Refresh")}
         </Button>
       }
     >
       {confirmDialog}
       {error && <InlineError message={error} />}
-      <SessionDirectory sessions={sessions} loading={loading} deletingId={deletingId} onDelete={handleDelete}
+      <SessionDirectory sessions={sessions ?? []} unavailable={!sessions && !loading} loading={loading} deletingId={deletingId} onDelete={handleDelete}
         agent={(session) => agentsById.get(session.agentId || "")?.shortName}
         sharing={(session) => {
           const agent = agentsById.get(session.agentId || "");
           if (!agent) return null;
-          if (!agent.isOwner) return <Badge tone="default">Shared with you</Badge>;
+          if (!agent.isOwner) return <Badge tone="default"><span className="hidden @md:inline">{t("Shared with you")}</span><span className="@md:hidden">{t("Shared")}</span></Badge>;
           const label = sessionDisplayName(session);
           const shareUserIds = agentShareUserIds(agent);
           return (
             <Popover>
-              <div className="flex flex-wrap items-center gap-2">
-                <PopoverTrigger className="text-action [&_svg]:size-4" aria-label={`Manage sharing for ${label}`}>
-                  <Users aria-hidden="true" /> Manage
+              <div className="flex items-center gap-2">
+                <PopoverTrigger className="text-action min-h-9 min-w-9 justify-center [&_svg]:size-4" title={t("Share")} aria-label={t("Manage sharing for {0}", label)}>
+                  <Users aria-hidden="true" /><span className="hidden @xs:inline">{t("Sharing")}</span>
                 </PopoverTrigger>
-                <span className="whitespace-nowrap text-xs text-muted-foreground">{shareUserIds.length} shared</span>
+                <span className="hidden whitespace-nowrap text-xs text-muted-foreground @md:inline">{t("{0} shared", shareUserIds.length)}</span>
               </div>
-              <PopoverContent side="bottom" align="start" aria-label="Manage sharing" collisionPadding={12} className="grid max-h-(--radix-popover-content-available-height) w-[min(21rem,calc(100vw-2rem))] gap-4 overflow-auto rounded-xl p-5">
-                <h3 className="font-semibold">Manage sharing</h3>
+              <PopoverContent side="bottom" align="start" aria-label={t("Manage sharing")} collisionPadding={12} className="grid max-h-(--radix-popover-content-available-height) w-[min(21rem,calc(100vw-2rem))] gap-4 overflow-auto rounded-xl p-5">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="font-semibold">{t("Manage sharing")}</h3>
+                  <PopoverClose className="action-icon" aria-label={t("Close")}><X /></PopoverClose>
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                 {shareUserIds.length ? (
                   shareUserIds.map((targetUserId) => {
@@ -258,7 +261,7 @@ export default function SessionsPage() {
                           className="w-8 px-0!"
                           disabled={removing || loading || sharingAgentId === agent.agentId}
                           onClick={() => void handleUnshare(agent, targetUserId)}
-                          aria-label={`Remove ${sharedUserLabel(sharedUser, targetUserId)}`}
+                          aria-label={t("Remove {0}", sharedUserLabel(sharedUser, targetUserId))}
                         >
                           <X className="h-3.5 w-3.5" />
                         </Button>
@@ -266,7 +269,7 @@ export default function SessionsPage() {
                     );
                   })
                 ) : (
-                  <span className="text-xs text-muted-foreground">No shares</span>
+                  <span className="text-xs text-muted-foreground">{t("No shares")}</span>
                 )}
               </div>
               <form className="grid gap-2" onSubmit={(event) => {
@@ -274,7 +277,7 @@ export default function SessionsPage() {
                 if (!loading && sharingAgentId === null) void handleShare(agent.agentId);
               }}>
                 <Input
-                  aria-label="Account to share with"
+                  aria-label={t("Account to share with")}
                   value={shareDraftByAgentId[agent.agentId] ?? ""}
                   onValueChange={(value) =>
                     setShareDraftByAgentId((current) => ({
@@ -282,7 +285,7 @@ export default function SessionsPage() {
                       [agent.agentId]: value,
                     }))
                   }
-                  placeholder="email or username"
+                  placeholder={t("email or username")}
                 />
                 <Button
                   type="submit"
@@ -290,7 +293,7 @@ export default function SessionsPage() {
                   disabled={loading || sharingAgentId !== null || !String(shareDraftByAgentId[agent.agentId] || "").trim()}
                 >
                   <UserPlus className="h-4 w-4" />
-                  Share
+                  {t("Share")}
                 </Button>
               </form>
               </PopoverContent>

@@ -17,23 +17,6 @@
 }
 .access .access-brand { font-size: 1.7rem; }
 .access .access-brand svg { width: 2.35rem; height: 2.35rem; }
-.access-caption {
-  display: flex;
-  align-items: center;
-  gap: .65rem;
-  font-size: 13px;
-  color: #efeff2;
-}
-.access-caption > :first-child {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 10%, transparent);
-}
-.access-caption > :nth-child(2) { white-space: nowrap; }
-.access-caption > :last-child:not(:nth-child(2)) { margin-left: auto; }
 .access-panel {
   position: relative;
   display: grid;
@@ -96,12 +79,11 @@
 .orbit-art[data-compact=true] > img, .orbit-art[data-compact=true] .orbits { width: min(138cqw, 167cqh); left: 71%; top: 58%; }
 
 @media (max-width: 860px) {
-  .access { grid-template-columns: minmax(0,1fr); grid-template-rows: clamp(10rem,32svh,22rem) 1fr; }
+  .access { grid-template-columns: minmax(0,1fr); grid-template-rows: clamp(9rem,26svh,18rem) 1fr; }
   .access-art { padding: 1.25rem 1.5rem; }
   .access .access-brand { font-size: 1.35rem; }
   .access .access-brand svg { width: 2rem; height: 2rem; }
-  .access-caption { display: none; }
-  .access-tools { top: calc(1.25rem - clamp(10rem,32svh,22rem)); right: 1.25rem; }
+  .access-tools { top: calc(1.25rem - clamp(9rem,26svh,18rem)); right: 1.25rem; }
   .access-tools button { color: white; background: #ffffff12; }
   .access-panel { align-items: start; padding: clamp(2.25rem,6svh,4rem) 1.5rem; }
   .access-art .orbit-art > img, .access-art .orbits { width: min(145cqw,218cqh); top: 92%; }

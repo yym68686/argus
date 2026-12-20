@@ -1,5 +1,6 @@
 "use client";
 
+import { useT } from "@/lib/i18n";
 import { useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -16,6 +17,7 @@ export function FormDialog({
   finalFocus?: () => HTMLElement | null;
   children: ReactNode;
 }) {
+  const t = useT();
   const opener = useRef<HTMLElement | null>(null);
   const close = useRef<HTMLButtonElement>(null);
 
@@ -36,7 +38,7 @@ export function FormDialog({
         }}>
         <div className="flex min-w-0 items-center justify-between gap-3 border-b px-5 py-4 sm:px-6">
           <DialogTitle className="min-w-0 wrap-anywhere leading-snug tracking-tight">{title}</DialogTitle>
-          <DialogClose ref={close} className="action-icon -mr-1" aria-label="Close" disabled={busy}><X /></DialogClose>
+          <DialogClose ref={close} className="action-icon -mr-1" aria-label={t("Close")} disabled={busy}><X /></DialogClose>
         </div>
         <div className="dialog-body @container min-h-0 min-w-0 overflow-y-auto overscroll-contain p-5 sm:p-6">{children}</div>
       </DialogContent>
