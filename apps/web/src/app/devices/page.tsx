@@ -1,14 +1,16 @@
 "use client";
 
 import * as React from "react";
-import { Laptop, Monitor } from "lucide-react";
+import { Copy, Laptop, Monitor, RefreshCw, Router } from "lucide-react";
+import { AnimatedBeam } from "@/components/magicui/animated-beam";
+import { GridPattern } from "@/components/magicui/grid-pattern";
+import { ArgusMark } from "@/components/argus-ui/brand";
 import { toast } from "@/components/argus-ui/notifications";
 
 import { Badge, EmptyState, Fact, InlineError, ContentSection, Skeleton } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button } from "@/components/argus-ui/controls";
 import {
-  type HostAgentEnrollTokenResponse,
   type HostAgentSummary,
   fetchHostAgents,
   issueHostAgentEnrollToken,
@@ -26,7 +28,7 @@ function detectClientPlatform(): ClientPlatform {
     .filter(Boolean)
     .join(" ")
     .toLowerCase();
-  if (signature.includes("win")) return "windows";
+  if (/\b(win32|win64|windows)\b/.test(signature)) return "windows";
   return "unix";
 }
 
@@ -55,42 +57,16 @@ function platformLabel(platform: ClientPlatform): string {
   return platform === "windows" ? "Windows" : "macOS/Linux";
 }
 
-function tokenIsFresh(
-  tokenInfo: HostAgentEnrollTokenResponse | null,
-  tokenGatewayUrl: string,
-  wsUrl: string
-): tokenInfo is HostAgentEnrollTokenResponse {
-  if (!tokenInfo?.token) return false;
-  if (tokenGatewayUrl !== wsUrl.trim()) return false;
-  if (!tokenInfo.expiresAtMs || !Number.isFinite(tokenInfo.expiresAtMs)) return true;
-  return tokenInfo.expiresAtMs > Date.now() + 60_000;
-}
-
 export default function DevicesPage() {
   const [wsUrl] = useGatewayWsUrlState();
   const [detectedPlatform] = React.useState<ClientPlatform>(detectClientPlatform);
-  const [tokenInfo, setTokenInfo] = React.useState<HostAgentEnrollTokenResponse | null>(null);
-  const [tokenGatewayUrl, setTokenGatewayUrl] = React.useState("");
   const [hosts, setHosts] = React.useState<HostAgentSummary[]>([]);
-  const [loading, setLoading] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
   const [copyingPlatform, setCopyingPlatform] = React.useState<ClientPlatform | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const autoLoadedForRef = React.useRef<string>("");
 
   const httpBase = React.useMemo(() => httpBaseFromWsUrl(wsUrl), [wsUrl]);
-
-  const issueEnrollToken = React.useCallback(async () => {
-    const gatewayUrl = wsUrl.trim();
-    if (!gatewayUrl) {
-      throw new Error("Gateway URL is not configured.");
-    }
-    const issued = await issueHostAgentEnrollToken(wsUrl, {
-      ttlSec: DEFAULT_ENROLL_TTL_SEC,
-    });
-    setTokenInfo(issued);
-    setTokenGatewayUrl(gatewayUrl);
-    return issued;
-  }, [wsUrl]);
 
   const refresh = React.useCallback(
     async () => {
@@ -98,13 +74,8 @@ export default function DevicesPage() {
       setLoading(true);
       setError(null);
       try {
-        const [tokenResult, hostsResult] = await Promise.allSettled([issueEnrollToken(), fetchHostAgents(wsUrl)]);
-        if (tokenResult.status !== "fulfilled") {
-          throw tokenResult.reason;
-        }
-        if (hostsResult.status === "fulfilled") {
-          setHosts(Array.isArray(hostsResult.value.hosts) ? hostsResult.value.hosts : []);
-        }
+        const result = await fetchHostAgents(wsUrl);
+        setHosts(Array.isArray(result.hosts) ? result.hosts : []);
       } catch (err) {
         const message = (err as Error)?.message || String(err);
         setError(message);
@@ -112,7 +83,7 @@ export default function DevicesPage() {
         setLoading(false);
       }
     },
-    [issueEnrollToken, wsUrl]
+    [wsUrl]
   );
 
   React.useEffect(() => {
@@ -132,9 +103,22 @@ export default function DevicesPage() {
       setCopyingPlatform(copyPlatform);
       setError(null);
       try {
-        const activeToken = tokenIsFresh(tokenInfo, tokenGatewayUrl, wsUrl) ? tokenInfo : await issueEnrollToken();
-        const command = buildInstallCommand(httpBase, activeToken.token, copyPlatform);
-        await navigator.clipboard.writeText(command);
+        if (!navigator.clipboard?.writeText && !(typeof ClipboardItem !== "undefined" && navigator.clipboard?.write)) {
+          throw new Error("Clipboard unavailable. Open Argus over HTTPS to copy a command.");
+        }
+        // Enrollment tokens are single-use. Request one per copy and hand
+        // the promise to Safari while the click is still a user activation.
+        const command = issueHostAgentEnrollToken(wsUrl, { ttlSec: DEFAULT_ENROLL_TTL_SEC }).then((issued) => {
+          if (!issued.token) throw new Error("The gateway did not issue an enrollment token.");
+          return buildInstallCommand(httpBase, issued.token, copyPlatform);
+        });
+        if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+          await navigator.clipboard.write([new ClipboardItem({
+            "text/plain": command.then((text) => new Blob([text], { type: "text/plain" })),
+          })]);
+        } else {
+          await navigator.clipboard.writeText(await command);
+        }
         toast.success(`${platformLabel(copyPlatform)} command copied`);
       } catch (err) {
         const message = (err as Error)?.message || String(err);
@@ -144,67 +128,64 @@ export default function DevicesPage() {
         setCopyingPlatform(null);
       }
     },
-    [httpBase, issueEnrollToken, tokenGatewayUrl, tokenInfo, wsUrl]
+    [httpBase, wsUrl]
   );
 
-  const showSkeleton = loading && !tokenInfo;
-  const copyDisabled = loading || copyingPlatform !== null || !wsUrl.trim() || !httpBase;
-
+  const online = hosts.filter(hostIsOnline).length;
   return (
-    <ConsoleShell
-      title="Devices"
-      actions={
-        <ConnectCommandActions
-          detectedPlatform={detectedPlatform}
-          disabled={copyDisabled}
-          copyingPlatform={copyingPlatform}
-          onCopy={copyInstallCommand}
-        />
-      }
-    >
-      {error ? <InlineError message={error} /> : null}
-
-      <div className="grid gap-5">
-        <section className="space-y-4">
-          <ContentSection title="Connected Devices">
-            {showSkeleton ? (
-              <div className="grid gap-3">
-                {Array.from({ length: 3 }).map((_, index) => (
-                  <div key={index} className="border-l border-black/10 dark:border-white/10 px-3 py-2.5">
-                    <Skeleton className="h-4 w-32 rounded-full" />
-                    <Skeleton className="mt-3 h-3 w-52 rounded-full" />
-                  </div>
-                ))}
-              </div>
-            ) : hosts.length ? (
-              <div className="grid gap-3">
-                {hosts.map((host) => {
-                  const online = hostIsOnline(host);
-                  return (
-                    <div key={host.hostId} className="border-l border-black/10 dark:border-white/10 px-3 py-2.5">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <div className="font-medium text-neutral-900 dark:text-white">{hostLabel(host)}</div>
-                          <div className="text-xs text-neutral-600 dark:text-neutral-400">{host.hostId}</div>
-                        </div>
-                        <Badge tone={online ? "success" : "default"}>{online ? "Connected" : "Offline"}</Badge>
-                      </div>
-                      <div className="mt-3 grid gap-2 min-w-0 @lg:grid-cols-2">
-                        <Fact label="Platform" value={host.platform || "unknown"} />
-                        <Fact label="Last seen" value={formatStamp(host.lastSeenAtMs)} />
-                      </div>
+    <ConsoleShell title="Devices" actions={
+      <Button variant="secondary" disabled={loading} onClick={() => void refresh()}><RefreshCw className={loading ? "motion-safe:animate-spin" : ""} />Refresh</Button>
+    }>
+      {error && <InlineError message={error} />}
+      <div className="grid min-w-0 items-start gap-5 @4xl:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
+        <ContentSection title="Connect a device" subtitle="Run the install command in a terminal on the device you want to connect.">
+          <DeviceLink />
+          <ConnectCommandActions detectedPlatform={detectedPlatform}
+            disabled={copyingPlatform !== null || !wsUrl.trim() || !httpBase}
+            copyingPlatform={copyingPlatform} onCopy={copyInstallCommand} />
+          <p className="mt-4 text-xs leading-relaxed text-muted-foreground">Each command works once and expires in six hours. Keep it private. Refresh the list after installation.</p>
+        </ContentSection>
+        <ContentSection title="Connected devices" icon={<Router />} action={<Badge tone={online ? "success" : "default"}>{online} online</Badge>}>
+          {loading && !hosts.length ? <Skeleton className="h-36" /> : hosts.length ? (
+            <ul className="record-stack">
+              {hosts.map((host) => {
+                const connected = hostIsOnline(host);
+                return <li key={host.hostId} className="grid min-w-0 gap-4 py-4 first:pt-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium">{hostLabel(host)}</p>
+                      <p className="mt-1 font-mono text-xs text-muted-foreground">{host.hostId}</p>
                     </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <EmptyState title="No devices connected yet" />
-            )}
-          </ContentSection>
-        </section>
+                    <Badge tone={connected ? "success" : "default"}>{connected ? "Connected" : "Offline"}</Badge>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 @2xl:grid-cols-3">
+                    <Fact label="Platform" value={host.platform || "Unknown"} />
+                    <Fact label="Last seen" value={formatStamp(host.lastSeenAtMs)} />
+                    {host.version && <Fact label="Version" value={host.version} mono />}
+                  </div>
+                </li>;
+              })}
+            </ul>
+          ) : <EmptyState title={error ? "Device list unavailable" : "No devices connected yet"} icon={<Laptop />}
+            body={error ? "Refresh to retry." : "Connected computers and their last activity will appear here."} />}
+        </ContentSection>
       </div>
     </ConsoleShell>
   );
+}
+
+function DeviceLink() {
+  const container = React.useRef<HTMLDivElement>(null);
+  const from = React.useRef<HTMLSpanElement>(null);
+  const to = React.useRef<HTMLSpanElement>(null);
+  return <div ref={container} aria-hidden className="relative mb-4 flex h-36 items-center justify-between overflow-hidden rounded-xl bg-canvas px-[15%]">
+    <GridPattern width={24} height={24} className="stroke-muted-foreground/15 mask-radial-from-40% mask-radial-to-90%" />
+    <span ref={from} className="icon-box relative z-10 size-14 rounded-2xl bg-background shadow-sm [&_svg]:size-6"><Laptop /></span>
+    <span ref={to} className="icon-box relative z-10 size-14 rounded-2xl bg-background shadow-sm [&_svg]:size-8"><ArgusMark /></span>
+    {[false, true].map((reverse) => <AnimatedBeam key={String(reverse)} containerRef={container} fromRef={from} toRef={to}
+      reverse={reverse} curvature={reverse ? 40 : -40} pathColor="var(--muted-foreground)" pathWidth={1.5}
+      gradientStartColor="#fc7136" gradientStopColor="#ffbb88" duration={4} />)}
+  </div>;
 }
 
 function ConnectCommandActions({
@@ -222,12 +203,13 @@ function ConnectCommandActions({
     detectedPlatform === "windows" ? ["windows", "unix"] : ["unix", "windows"];
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="grid min-w-0 gap-2">
       {platforms.map((platform) => (
         <Button
           key={platform}
           type="button"
-          variant="secondary"
+          variant={platform === detectedPlatform ? "default" : "secondary"}
+          className="h-11 justify-start"
           disabled={disabled}
           aria-label={`Copy ${platformLabel(platform)} install command`}
           onClick={() => void onCopy(platform)}
@@ -240,6 +222,7 @@ function ConnectCommandActions({
           <span className="min-w-0 truncate">
             {copyingPlatform === platform ? "Copying…" : `Copy ${platformLabel(platform)}`}
           </span>
+          <Copy aria-hidden className="ml-auto" />
         </Button>
       ))}
     </div>

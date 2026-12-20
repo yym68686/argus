@@ -2,10 +2,7 @@
 
 import { useRef, type ReactNode } from "react";
 import { Ellipsis, Info, Trash2 } from "lucide-react";
-
-import {
-  GlassMenu, GlassMenuContent, GlassMenuItem, GlassMenuSeparator, GlassMenuTrigger,
-} from "@/components/liquid-glass/glass-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 type RecordAction = (trigger: HTMLButtonElement | null) => void;
 
@@ -17,43 +14,50 @@ export function RecordMenu({
   deletion?: { label: string; disabled: boolean; onSelect: RecordAction };
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
-
+  const openingDialog = useRef(false);
+  const select = (action: RecordAction) => {
+    openingDialog.current = true;
+    action(trigger.current);
+  };
   return (
-    <GlassMenu tempo="quick">
-      <GlassMenuTrigger ref={trigger} aria-label={`Actions for ${label}`} className="size-8! px-0!">
+    <DropdownMenu onOpenChange={(open) => { if (open) openingDialog.current = false; }}>
+      <DropdownMenuTrigger ref={trigger} aria-label={`Actions for ${label}`} className="action-icon size-8 data-[state=open]:bg-accent">
         <Ellipsis aria-hidden="true" />
-      </GlassMenuTrigger>
-      <GlassMenuContent align="end">
-        <GlassMenuItem aria-haspopup="dialog" onSelect={() => onView(trigger.current)}>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="app-menu" align="end" collisionPadding={8}
+        onCloseAutoFocus={(event) => { if (openingDialog.current) event.preventDefault(); }}>
+        <DropdownMenuItem aria-haspopup="dialog" onSelect={() => select(onView)}>
           <Info aria-hidden="true" /> View details
-        </GlassMenuItem>
-        {deletion ? (
-          <>
-            <GlassMenuSeparator />
-            <GlassMenuItem destructive disabled={deletion.disabled} onSelect={() => deletion.onSelect(trigger.current)}>
-              <Trash2 aria-hidden="true" /> {deletion.label}
-            </GlassMenuItem>
-          </>
-        ) : null}
-      </GlassMenuContent>
-    </GlassMenu>
+        </DropdownMenuItem>
+        {deletion && <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" disabled={deletion.disabled} onSelect={() => select(deletion.onSelect)}>
+            <Trash2 aria-hidden="true" /> {deletion.label}
+          </DropdownMenuItem>
+        </>}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
 export function RecordRow({
-  label, id, onView, children,
+  label, id, onView, children, icon,
 }: {
   label: string;
   id: string;
   onView: RecordAction;
   children?: ReactNode;
+  icon?: ReactNode;
 }) {
   return (
-    <li className="flex min-w-0 items-start justify-between gap-3 border-b border-black/10 py-3 dark:border-white/10">
-      <div className="min-w-0 space-y-1">
-        <p className="wrap-anywhere font-medium">{label}</p>
-        {id !== label ? <p className="wrap-anywhere font-mono text-xs text-neutral-600 dark:text-neutral-400">{id}</p> : null}
-        {children ? <div className="flex flex-wrap gap-2 pt-1">{children}</div> : null}
+    <li className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-3 first:pt-0 last:pb-0">
+      <div className="flex min-w-0 items-start gap-3">
+        {icon && <span className="icon-box">{icon}</span>}
+        <div className="min-w-0">
+          <button type="button" className="text-left font-semibold wrap-anywhere hover:text-highlight" aria-haspopup="dialog" onClick={(event) => onView(event.currentTarget)}>{label}</button>
+          {id !== label && <p className="mt-0.5 font-mono text-xs wrap-anywhere text-muted-foreground">{id}</p>}
+          {children && <div className="mt-2 flex flex-wrap gap-1.5">{children}</div>}
+        </div>
       </div>
       <RecordMenu label={label} onView={onView} />
     </li>

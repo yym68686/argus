@@ -1,92 +1,117 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import {
-  Activity, Bot, Gauge, KeyRound, Laptop, LayoutDashboard, Menu,
-  Server, Settings2, Terminal, Users2, type LucideIcon,
-} from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { ChevronDown, Command as CommandIcon, Menu, Search, Shield, X } from "lucide-react";
+import { administration, workspace } from "@/lib/pages";
 
 import { useAuth } from "@/components/admin-gate";
-import { Button } from "@/components/argus-ui/controls";
-import {
-  GlassDialog, GlassDialogClose, GlassDialogContent, GlassDialogTitle, GlassDialogTrigger,
-} from "@/components/liquid-glass/glass-dialog";
+import { Brand } from "@/components/argus-ui/brand";
+import { ThemeButton } from "@/components/argus-ui/theme-button";
+import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ConsoleAccount } from "@/components/console-account";
+import { cn } from "@/lib/utils";
 
-type NavItem = { href: string; label: string; icon: LucideIcon };
-const workspace: NavItem[] = [
-  { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/agents", label: "Agents", icon: Bot },
-  { href: "/my-sessions", label: "My sessions", icon: Server },
-  { href: "/devices", label: "Devices", icon: Laptop },
-  { href: "/api-keys", label: "API keys", icon: KeyRound },
-];
-const administration: NavItem[] = [
-  { href: "/workbench", label: "Workbench", icon: Terminal },
-  { href: "/usage", label: "Usage", icon: Gauge },
-  { href: "/session-fleet", label: "All sessions", icon: Server },
-  { href: "/users", label: "Users", icon: Users2 },
-  { href: "/nodes", label: "Nodes", icon: Activity },
-  { href: "/settings", label: "Settings", icon: Settings2 },
-];
+const navStyle = "relative flex min-w-0 items-center gap-2 px-3 py-2.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground aria-[current=page]:text-foreground [&_svg]:size-[17px]";
+const activeStyle = "after:absolute after:inset-x-3 after:-bottom-px after:h-0.5 after:rounded-full after:bg-primary";
 
-export function ConsoleNav({ onNavigate }: { onNavigate?: () => void }) {
-  const pathname = usePathname();
+export function ConsoleNavigation() {
+  const pathname = usePathname()?.replace(/\/$/, "");
+  const router = useRouter();
   const { user } = useAuth();
-  const groups = user?.isAdmin
-    ? [{ label: "Workspace", items: workspace }, { label: "Administration", items: administration }]
-    : [{ label: "Workspace", items: workspace }];
+  const [mobile, setMobile] = useState(false);
+  const [search, setSearch] = useState(false);
+  const groups = [{ label: "Workspace", items: workspace }];
+  if (user?.isAdmin) groups.push({ label: "Administration", items: administration });
+  const adminActive = administration.find((item) => item.href === pathname);
+
+  useEffect(() => {
+    const keyDown = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== "k" || !(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (document.querySelector('[role="dialog"],[role="alertdialog"]') && !search) return;
+      event.preventDefault();
+      setSearch((current) => !current);
+    };
+    window.addEventListener("keydown", keyDown);
+    return () => window.removeEventListener("keydown", keyDown);
+  }, [search]);
 
   return (
-    <nav className="grid gap-4" aria-label="Console">
-      {groups.map(({ label, items }) => (
-        <div key={label} className="grid gap-2 [&>ul]:grid [&>ul]:gap-2">
-          <p className="px-2 text-xs font-medium text-neutral-600 dark:text-neutral-400">{label}</p>
-          <ul>
-            {items.map(({ href, label, icon: Icon }) => {
-              const active = pathname === href;
-              return (
-                <li key={href}>
-                  <Link
-                    href={href}
-                    prefetch={false}
-                    aria-current={active ? "page" : undefined}
-                    onClick={onNavigate}
-                    className="flex min-h-8 items-center gap-2 border-l-2 border-transparent px-2 py-1.5 text-sm font-medium hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#3291ff] aria-[current=page]:border-blue-600 aria-[current=page]:font-semibold aria-[current=page]:text-blue-700 dark:aria-[current=page]:border-blue-400 dark:aria-[current=page]:text-blue-300"
-                  >
-                    <Icon className="size-4 shrink-0" aria-hidden="true" />
-                    {label}
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
+    <header className="relative z-20 border-b bg-background">
+      <div className="mx-auto flex h-[4.25rem] w-full max-w-[100rem] items-center gap-4 px-5 md:px-8 lg:gap-6 xl:px-12 [@media(max-height:560px)]:h-12">
+        <Link href="/dashboard" prefetch={false} aria-label="Argus home" className="inline-flex"><Brand /></Link>
+        <div className="hidden h-6 w-px bg-border lg:block" />
+        <nav aria-label="Console" className="hidden h-full min-w-0 lg:flex xl:gap-1">
+          {workspace.map(({ label, href, icon: Icon }) => (
+            <Link key={href} href={href} prefetch={false} aria-current={href === pathname ? "page" : undefined}
+              className={cn(navStyle, href === pathname && activeStyle)}>
+              <Icon aria-hidden className={cn("hidden xl:block", href === pathname && "text-highlight")} />{label}
+            </Link>
+          ))}
+          {user?.isAdmin && <DropdownMenu>
+            <DropdownMenuTrigger className={cn(navStyle, adminActive && "text-foreground", adminActive && activeStyle)}>
+              <Shield aria-hidden className={cn("hidden xl:block", adminActive && "text-highlight")} />
+              Admin <ChevronDown aria-hidden className="size-3.5!" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="app-menu w-52" align="start">
+              {administration.map(({ label, href, icon: Icon }) => (
+                <DropdownMenuItem key={href} asChild>
+                  <Link href={href} prefetch={false} aria-current={href === pathname ? "page" : undefined}
+                    className="aria-[current=page]:bg-primary/10 aria-[current=page]:text-highlight"><Icon aria-hidden />{label}</Link>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>}
+        </nav>
+        <div className="ml-auto flex items-center gap-1 lg:gap-2">
+          <button type="button" onClick={() => setSearch(true)} aria-label="Search pages" aria-keyshortcuts="Control+k Meta+k"
+            className="flex h-9 items-center gap-2 rounded-lg px-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground xl:border xl:bg-canvas">
+            <Search aria-hidden className="size-[17px]" />
+            <span className="mr-5 hidden text-[13px] xl:inline">Search</span>
+            <kbd aria-hidden="true" className="hidden items-center gap-0.5 font-mono text-xs after:content-[attr(data-key)] xl:inline-flex" data-key="K"><CommandIcon className="size-3" /></kbd>
+          </button>
+          <div className="hidden items-center gap-3 lg:flex">
+            <ThemeButton />
+            <ConsoleAccount compact />
+          </div>
+          <Dialog open={mobile} onOpenChange={setMobile}>
+            <DialogTrigger className="action-icon lg:hidden" aria-label="Open navigation"><Menu /></DialogTrigger>
+            <DialogContent aria-describedby={undefined} showCloseButton={false}
+              className="max-h-[calc(100dvh-1.5rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-5">
+              <div className="flex items-center justify-between">
+                <DialogTitle>Navigation</DialogTitle>
+                <div className="flex gap-1"><ThemeButton /><DialogClose className="action-icon" aria-label="Close"><X /></DialogClose></div>
+              </div>
+              <nav aria-label="Console" className="grid min-h-0 gap-4 overflow-y-auto overscroll-contain p-1">
+                {groups.map((group) => <div key={group.label}>
+                  <p className="kicker mb-2 px-3">{group.label}</p>
+                  {group.items.map(({ label, href, icon: Icon }) => <Link key={href} href={href} prefetch={false}
+                    aria-current={href === pathname ? "page" : undefined} onClick={() => setMobile(false)}
+                    className={cn(navStyle, "gap-3 rounded-lg aria-[current=page]:bg-primary/10 aria-[current=page]:text-highlight")}>
+                    <Icon aria-hidden />{label}
+                  </Link>)}
+                </div>)}
+              </nav>
+              <ConsoleAccount />
+            </DialogContent>
+          </Dialog>
         </div>
-      ))}
-    </nav>
-  );
-}
-
-export function MobileConsoleNavigation() {
-  const [open, setOpen] = useState(false);
-  return (
-    <GlassDialog open={open} onOpenChange={setOpen}>
-      <GlassDialogTrigger asChild>
-        <Button variant="secondary" aria-label="Open navigation">
-          <Menu aria-hidden="true" />
-          Navigation
-        </Button>
-      </GlassDialogTrigger>
-      <GlassDialogContent className="max-h-[calc(100dvh-2rem)]">
-        <GlassDialogTitle>Navigation</GlassDialogTitle>
-        <GlassDialogClose className="self-start">Close</GlassDialogClose>
-        <div className="grid min-h-0 gap-4 overflow-y-auto p-1">
-          <ConsoleNav onNavigate={() => setOpen(false)} />
-          <ConsoleAccount />
-        </div>
-      </GlassDialogContent>
-    </GlassDialog>
+        <CommandDialog open={search} onOpenChange={setSearch} title="Search pages" description="Find a workspace or administration page." showCloseButton={false}>
+          <CommandInput placeholder="Go to page…" aria-label="Search pages" />
+          <CommandList>
+            <CommandEmpty>No matching pages</CommandEmpty>
+            {groups.map((group) => <CommandGroup key={group.label} heading={group.label}>
+              {group.items.map(({ href, label, icon: Icon }) => <CommandItem key={href} value={label}
+                onSelect={() => { setSearch(false); router.push(href); }}>
+                <Icon aria-hidden />{label}
+              </CommandItem>)}
+            </CommandGroup>)}
+          </CommandList>
+        </CommandDialog>
+      </div>
+    </header>
   );
 }

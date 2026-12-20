@@ -4,15 +4,7 @@ import * as React from "react";
 import { AlertTriangle } from "lucide-react";
 
 import { Button } from "@/components/argus-ui/controls";
-import {
-  GlassDialog,
-  GlassDialogClose,
-  GlassDialogContent,
-  GlassDialogDescription,
-  GlassDialogFooter,
-  GlassDialogIcon,
-  GlassDialogTitle,
-} from "@/components/liquid-glass/glass-dialog";
+import * as AlertDialog from "@radix-ui/react-alert-dialog";
 
 export interface ConfirmOptions {
   title: string;
@@ -58,28 +50,31 @@ export function useConfirmDialog() {
 
   const options = state.options;
   const alert = options?.tone !== "default";
-  const dialog = options ? (
-    <GlassDialogContent initialFocus={() => cancel.current!} finalFocus={() => opener.current?.isConnected ? opener.current : null}>
-      {alert ? <GlassDialogIcon><AlertTriangle aria-hidden="true" /></GlassDialogIcon> : null}
-      <GlassDialogTitle>{options.title}</GlassDialogTitle>
-      {options.body ? <GlassDialogDescription>{options.body}</GlassDialogDescription> : null}
-      <GlassDialogFooter stack className="flex-col!">
-        <GlassDialogClose ref={cancel}>{options.cancelLabel ?? "Cancel"}</GlassDialogClose>
-        <Button variant={alert ? "destructive" : "default"} onClick={() => close(true)}>
-          {options.confirmLabel ?? "Confirm"}
-        </Button>
-      </GlassDialogFooter>
-    </GlassDialogContent>
-  ) : null;
-  const props = {
-    open: state.open,
-    onOpenChange: (open: boolean) => { if (!open) close(false); },
-  };
-
   return {
     confirm,
-    confirmDialog: alert
-      ? <GlassDialog alert {...props}>{dialog}</GlassDialog>
-      : <GlassDialog {...props}>{dialog}</GlassDialog>,
+    confirmDialog: (
+      <AlertDialog.Root open={state.open} onOpenChange={(open) => { if (!open) close(false); }}>
+        {options && <AlertDialog.Portal>
+          <AlertDialog.Overlay data-slot="dialog-overlay" className="fixed inset-0 z-50" />
+          <AlertDialog.Content data-slot="alert-dialog-content"
+            className="fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[min(27rem,calc(100%-2rem))] -translate-x-1/2 -translate-y-1/2 gap-3 overflow-y-auto rounded-2xl border bg-background p-6 shadow-2xl"
+            onOpenAutoFocus={(event) => { event.preventDefault(); cancel.current?.focus(); }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+            }}>
+            {alert && <span className="icon-box border-destructive/15 bg-destructive/10 text-destructive"><AlertTriangle aria-hidden="true" /></span>}
+            <AlertDialog.Title className="text-lg font-semibold tracking-tight">{options.title}</AlertDialog.Title>
+            <AlertDialog.Description className="leading-relaxed text-muted-foreground">{options.body || "Confirm this action to continue."}</AlertDialog.Description>
+            <div className="mt-3 flex flex-wrap justify-end gap-2">
+              <AlertDialog.Cancel asChild><Button variant="secondary" ref={cancel}>{options.cancelLabel ?? "Cancel"}</Button></AlertDialog.Cancel>
+              <Button variant={alert ? "destructive" : "default"} onClick={() => close(true)}>
+                {options.confirmLabel ?? "Confirm"}
+              </Button>
+            </div>
+          </AlertDialog.Content>
+        </AlertDialog.Portal>}
+      </AlertDialog.Root>
+    ),
   };
 }

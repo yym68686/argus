@@ -1,10 +1,11 @@
-import type { ReactNode } from "react";
-import Link from "next/link";
+"use client";
 
-import { ConsoleNav, MobileConsoleNavigation } from "@/components/console-nav";
-import { ConsoleAccount } from "@/components/console-account";
-import { Brand } from "@/components/argus-ui/brand";
-import { ContentSection } from "@/components/console-primitives";
+import { useState, type ReactNode } from "react";
+import { History, X } from "lucide-react";
+import { ConsoleNavigation } from "@/components/console-nav";
+import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Button } from "@/components/argus-ui/controls";
+import { cn } from "@/lib/utils";
 
 interface ConsoleFrameProps {
   header?: ReactNode;
@@ -14,75 +15,70 @@ interface ConsoleFrameProps {
   children: ReactNode;
 }
 
-interface ConsoleShellProps {
+interface ConsoleShellProps extends Omit<ConsoleFrameProps, "history" | "header"> {
   title: string;
   subtitle?: string;
   compactHeader?: boolean;
-  fitViewport?: boolean;
   actions?: ReactNode;
-  wide?: boolean;
-  children: ReactNode;
 }
 
-const pageCopy: Record<string, [string, string]> = {
-  Dashboard: ["Overview", "Review account status, capacity, and recent gateway activity."],
-  "API Keys": ["Credentials", "Manage Argus API keys and configure model providers."],
-  Sessions: ["Runtime sessions", "Review sessions and manage runtime access."],
-  "All Sessions": ["Administration", "Review sessions and their owners across the gateway."],
-  Devices: ["Device access", "Connect a device to Argus and check its status."],
-  Agents: ["Agent configuration", "Manage your agents, their default models, and connection details."],
-  Usage: ["Administration", "Explore token usage and recent calls across accounts."],
-  Settings: ["Administration", "Configure gateway integrations and check service readiness."],
-  Nodes: ["Administration", "Inspect connected nodes and their current status."],
-};
-
-export function ConsoleFrame({ header, history, wide = false, fitViewport = false, children }: ConsoleFrameProps) {
+function HistoryPane({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
   return (
-    <div className={fitViewport
-      ? "grid h-dvh min-w-0 grid-rows-[auto_minmax(0,1fr)] overflow-clip lg:grid-cols-[14rem_minmax(0,1fr)] lg:grid-rows-1"
-      : "grid min-h-dvh min-w-0 overflow-x-clip lg:grid-cols-[14rem_minmax(0,1fr)]"}>
-      <aside aria-label="Workspace sidebar" className={`sticky top-0 hidden min-w-0 flex-col gap-5 self-start ${fitViewport ? "h-full" : "h-dvh"} border-r border-black/10 bg-neutral-50 p-4 dark:border-white/10 dark:bg-neutral-900 lg:flex`}>
-        <Link href="/dashboard" prefetch={false} className="inline-flex w-fit items-center px-2 py-1"><Brand /></Link>
-        <div className="min-h-0 flex-1 overflow-y-auto p-1">
-          <ConsoleNav />
-        </div>
-        <ConsoleAccount />
+    <>
+      <aside aria-label="History" className="panel hidden min-h-0 flex-col p-4 lg:flex">
+        <h2 className="mb-4 flex items-center gap-2 font-semibold"><History className="size-4 text-highlight" /> History</h2>
+        {children}
       </aside>
-      <header className={`flex min-w-0 items-center justify-between gap-3 border-b border-black/10 px-5 py-3 dark:border-white/10 lg:hidden ${fitViewport ? "[@media(max-height:560px)]:py-1" : ""}`}>
-        <Link href="/dashboard" prefetch={false} className="inline-flex items-center"><Brand /></Link>
-        <MobileConsoleNavigation />
-      </header>
-      <main id="argus-main" tabIndex={-1} className={`@container mx-auto w-full min-w-0 px-5 py-6 md:px-8 lg:py-8 ${wide ? "max-w-[100rem]" : "max-w-6xl"} ${fitViewport ? "min-h-0 overflow-clip max-[359px]:px-3 [@media(max-height:560px)]:py-3" : ""}`}>
-        <div className={fitViewport
-          ? "grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-4 [@media(max-height:560px)]:gap-2"
-          : "grid min-w-0 content-start gap-6"}>
-          {header ? <header className="min-w-0">{header}</header> : null}
-          {history ? <ContentSection title="History">{history}</ContentSection> : null}
-          {children}
-        </div>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogTrigger asChild><Button variant="secondary" size="sm" className="w-fit lg:hidden"><History />History</Button></DialogTrigger>
+        <DialogContent aria-describedby={undefined} showCloseButton={false}
+          className="flex h-[min(38rem,calc(100dvh-2rem))] flex-col p-5">
+          <div className="flex items-center justify-between">
+            <DialogTitle>History</DialogTitle>
+            <DialogClose aria-label="Close" className="action-icon"><X /></DialogClose>
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col" onClick={(event) => {
+            if (event.target instanceof Element && event.target.closest("[data-open-chat]")) setOpen(false);
+          }}>{children}</div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+export function ConsoleFrame({ header, history, wide, fitViewport, children }: ConsoleFrameProps) {
+  const fitted = Boolean(fitViewport || history);
+  return (
+    <div className={cn("grid min-h-dvh min-w-0 grid-rows-[auto_minmax(0,1fr)]", fitted && "h-dvh")}>
+      <ConsoleNavigation />
+      <main id="argus-main" tabIndex={-1} className={cn(
+        "@container mx-auto grid w-full min-w-0 content-start gap-6 px-5 py-7 md:px-8 md:py-9 xl:px-12",
+        wide || history ? "max-w-[100rem]" : "max-w-[86rem]",
+        fitted && "min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-4 py-4 md:py-6 max-[359px]:px-3 [@media(max-height:560px)]:gap-2 [@media(max-height:560px)]:py-2",
+      )}>
+        {header && <header className="min-w-0">{header}</header>}
+        {history ? (
+          <div className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-3 lg:grid-cols-[18rem_minmax(0,1fr)] lg:grid-rows-1 lg:gap-5 xl:grid-cols-[20rem_minmax(0,1fr)]">
+            <HistoryPane>{history}</HistoryPane>
+            <div className="panel flex min-h-0 flex-col overflow-hidden">{children}</div>
+          </div>
+        ) : children}
       </main>
     </div>
   );
 }
 
 export function ConsoleShell({ title, subtitle, actions, compactHeader, fitViewport, wide, children }: ConsoleShellProps) {
-  const [category, copy] = pageCopy[title] ?? ["Control plane", ""];
   return (
-    <ConsoleFrame
-      wide={wide}
-      fitViewport={fitViewport}
-      header={
-        <div className={`flex min-w-0 flex-wrap justify-between gap-4 ${compactHeader ? "items-center" : "items-end"} ${fitViewport ? "[@media(max-height:560px)]:gap-y-2" : ""}`}>
-          <div className="min-w-0">
-            {compactHeader ? null : <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">{category}</p>}
-            <h1 className="text-3xl font-semibold tracking-tight">{title}</h1>
-            {subtitle || (!compactHeader && copy) ? <p className="mt-1 max-w-prose text-sm text-neutral-600 dark:text-neutral-400">{subtitle || copy}</p> : null}
-          </div>
-          {actions ? <div className="min-w-0 max-w-full">{actions}</div> : null}
+    <ConsoleFrame wide={wide} fitViewport={fitViewport} header={
+      <div className={cn("flex min-w-0 flex-wrap items-center justify-between gap-4", compactHeader && "gap-y-2")}>
+        <div className="min-w-0">
+          <h1 className={cn("page-title", compactHeader && "[@media(max-height:560px)]:text-xl")}>{title}</h1>
+          {subtitle && <p className="mt-1.5 max-w-prose text-sm text-muted-foreground">{subtitle}</p>}
         </div>
-      }
-    >
-      {children}
-    </ConsoleFrame>
+        {actions && <div className="min-w-0 max-w-full">{actions}</div>}
+      </div>
+    }>{children}</ConsoleFrame>
   );
 }

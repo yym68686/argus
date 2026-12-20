@@ -1,15 +1,19 @@
 "use client";
 
 import * as React from "react";
-import { AtSign, Bot, KeyRound, RefreshCw, Send, Server, WalletCards } from "lucide-react";
+import Link from "next/link";
+import { ArrowUpRight, AtSign, Bot, Boxes, CircleDollarSign, Coins, Gauge, KeyRound, RefreshCw, Send, Server, WalletCards } from "lucide-react";
 import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
-import { Badge, EmptyState, Fact, InlineError, ContentSection, RecordField, Skeleton, Stat, MetricsSection } from "@/components/console-primitives";
+import { Badge, EmptyState, Fact, InlineError, ContentSection, Skeleton, Stat, MetricsSection } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input } from "@/components/argus-ui/controls";
-import type { AdminAgentEntry, UsageEventEntry, UsageSummary } from "@/lib/admin";
-import { formatCompact, formatInt, formatRelative, formatUsd, formatWhen } from "@/lib/format";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { OrbitArt } from "@/components/argus-ui/orbit-art";
+import { RecentCalls, TokenUsage } from "@/components/argus-ui/activity";
+import { agentProvisioningLabel, agentProvisioningState, agentProvisioningTone } from "@/lib/agents";
+import { formatCompact, formatInt, formatRelative, formatUsd } from "@/lib/format";
 import { useGatewayWsUrlState } from "@/lib/gateway";
 import {
   fetchMyAgents,
@@ -26,50 +30,9 @@ import {
 } from "@/lib/self";
 import { cn } from "@/lib/utils";
 
-function agentProvisioningState(agent: Pick<AdminAgentEntry, "provisioningState">): "pending" | "ready" | "failed" {
-  const normalized = String(agent.provisioningState || "").trim().toLowerCase();
-  if (normalized === "pending" || normalized === "failed") return normalized;
-  return "ready";
-}
-
-function agentProvisioningTone(agent: Pick<AdminAgentEntry, "provisioningState">): "warning" | "success" | "default" {
-  const state = agentProvisioningState(agent);
-  if (state === "pending") return "warning";
-  if (state === "ready") return "success";
-  return "default";
-}
-
-function agentProvisioningLabel(agent: Pick<AdminAgentEntry, "provisioningState">): string {
-  const state = agentProvisioningState(agent);
-  if (state === "pending") return "provisioning";
-  if (state === "failed") return "failed";
-  return "ready";
-}
-
 function activeKeyCount(keysState: SelfDeveloperKeysResponse | null): number {
   if (!keysState) return 0;
   return keysState.keys.filter((key) => key.active !== false && !key.revokedAtMs).length;
-}
-
-function tokenBreakdown(summary: UsageSummary | null | undefined): Array<{ label: string; value: number }> {
-  return [
-    { label: "Input", value: summary?.inputTokens ?? 0 },
-    { label: "Output", value: summary?.outputTokens ?? 0 },
-    { label: "Reasoning", value: summary?.reasoningTokens ?? 0 },
-  ];
-}
-
-function usageStatus(event: UsageEventEntry): { label: string; className: string } {
-  if (event.error) {
-    return {
-      label: event.status || "error",
-      className: "border-red-600/36 dark:border-red-400/36 bg-red-600/10 text-red-700 dark:text-red-300",
-    };
-  }
-  return {
-    label: event.status || "ok",
-    className: "border-emerald-500/28 bg-emerald-500/10 text-emerald-400",
-  };
 }
 
 function telegramBotUrlFromIssue(issue: SelfTelegramLinkIssueResponse): string | null {
@@ -99,7 +62,7 @@ export default function DashboardPage() {
   const [emailBusy, setEmailBusy] = React.useState(false);
   const [usage24h, setUsage24h] = React.useState<SelfUsageResponse | null>(null);
   const [usageTotal, setUsageTotal] = React.useState<SelfUsageResponse | null>(null);
-  const [loading, setLoading] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
 
   const refresh = React.useCallback(
@@ -217,10 +180,10 @@ export default function DashboardPage() {
   );
 
   const agents = agentsState?.agents ?? [];
-  const agentCount = agentsState?.counts.agents ?? agents.length;
+  const agentCount = agents.length;
   const sessionCount = agentsState?.counts.sessions ?? 0;
-  const keyCount = keysState?.counts.apiKeys ?? activeKeyCount(keysState);
-  const activeKeys = activeKeyCount(keysState);
+  const keyCount = keysState?.keys.length ?? 0;
+  const activeKeys = keysState?.counts.apiKeys ?? activeKeyCount(keysState);
   const readyAgents = agents.filter((agent) => agentProvisioningState(agent) === "ready").length;
   const currentAgent = agentsState?.currentAgent ?? agents.find((agent) => agent.agentId === agentsState?.currentAgentId) ?? null;
   const accountLabel = user?.email || user?.username || `User ${user?.userId ?? "—"}`;
@@ -231,197 +194,114 @@ export default function DashboardPage() {
   const showSkeleton = loading && !agentsState && !keysState && !usage24h && !usageTotal;
 
   return (
-    <ConsoleShell
-      title="Dashboard"
-      actions={
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="secondary" onClick={() => void handleTelegramLink()} disabled={telegramLinkBusy || !wsUrl.trim()}>
-            <Send className={cn("h-4 w-4", telegramLinkBusy ? "animate-pulse" : null)} />
-            {telegramLinkState?.linked ? "Open Telegram" : "Connect Telegram"}
-          </Button>
-          <Button type="button" variant="secondary" onClick={() => void refresh({ notify: true })} disabled={loading || !wsUrl.trim()}>
-            <RefreshCw className={cn("h-4 w-4", loading ? "animate-spin" : null)} />
-            Refresh
-          </Button>
-        </div>
-      }
-    >
-      <div className="grid gap-4">
-        {error ? <InlineError message={error} /> : null}
+    <ConsoleShell title="Dashboard" actions={
+      <Button variant="secondary" onClick={() => void refresh({ notify: true })} disabled={loading || !wsUrl.trim()}>
+        <RefreshCw className={cn(loading && "motion-safe:animate-spin")} /> Refresh
+      </Button>
+    }>
+      {error && <InlineError message={error} />}
+      <MetricsSection title="Activity overview">
+        {showSkeleton ? Array.from({ length: 4 }, (_, index) => <Skeleton key={index} className="h-28 rounded-2xl" />) : <>
+          <Stat label="Agents" icon={<Bot />} value={agentsState ? formatInt(agentCount) : "—"} />
+          <Stat label="24h tokens" icon={<Gauge />} tone="primary" value={recentSummary ? formatCompact(recentSummary.totalTokens) : "—"} />
+          <Stat label="Total tokens" icon={<Coins />} value={totalSummary ? formatCompact(totalSummary.totalTokens) : "—"} />
+          <Stat label="Est. spend" icon={<CircleDollarSign />} value={totalSummary?.estimatedCostUsd != null ? formatUsd(totalSummary.estimatedCostUsd) : "—"} />
+        </>}
+      </MetricsSection>
 
-        <MetricsSection title="Activity overview">
-          {showSkeleton ? (
-            <>
-              {Array.from({ length: 4 }).map((_, index) => (
-                <div key={index} className="min-w-0 border-b border-black/10 py-3 dark:border-white/10">
-                  <Skeleton className="h-3 w-24 rounded-full" />
-                  <Skeleton className="mt-3 h-8 w-28" />
-                </div>
-              ))}
-            </>
-          ) : (
-            <>
-              <Stat label="Agents" value={formatInt(agentCount)} tone="primary" />
-              <Stat label="24h tokens" value={formatCompact(recentSummary?.totalTokens)} />
-              <Stat label="Total tokens" value={formatCompact(totalSummary?.totalTokens)} />
-              <Stat label="Est. spend" value={formatUsd(totalSummary?.estimatedCostUsd)} />
-            </>
-          )}
-        </MetricsSection>
-
-        <div className="grid gap-6">
-          <section className="space-y-4">
-            <ContentSection title="Account">
-              <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
-                <Fact label="User" value={accountLabel} />
-                <Fact label="Login" value={user?.username || String(user?.userId || "—")} mono />
-                <Fact label="Email" value={user?.email || "—"} />
-                <Fact label="Role" value={user?.isAdmin ? "Admin" : "User"} />
-                <Fact label="Telegram" value={telegramLinkLabel(telegramLinkState)} />
-                <Fact label="Current agent" value={currentAgent?.shortName || currentAgent?.agentId || "—"} mono />
-                <Fact label="Current model" value={currentAgent?.model || "—"} mono />
-                <Fact label="Sessions" value={formatInt(sessionCount)} />
-                <Fact label="API keys" value={`${formatInt(activeKeys)} active / ${formatInt(keyCount)} total`} />
-              </div>
-              {!user?.email ? (
-                <form className="mt-4 grid gap-2" onSubmit={handleEmailBind}>
-                  <Input
-                    type="email"
-                    value={emailDraft}
-                    onValueChange={setEmailDraft}
-                    placeholder="Bind an email"
-                  />
-                  <Button type="submit" disabled={emailBusy}>
-                    <AtSign className="h-4 w-4" />
-                    {emailBusy ? "Saving…" : "Bind email"}
-                  </Button>
-                </form>
-              ) : null}
-            </ContentSection>
-
-            <ContentSection title="Capacity">
-              <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
-                <DashboardFact icon={<Bot className="h-4 w-4" />} label="Ready agents" value={`${formatInt(readyAgents)} / ${formatInt(agentCount)}`} />
-                <DashboardFact icon={<Server className="h-4 w-4" />} label="Managed sessions" value={`${formatInt(sessionCount)} / ${formatLimit(agentsState?.limits.maxManagedSessions)}`} />
-                <DashboardFact icon={<KeyRound className="h-4 w-4" />} label="Developer keys" value={`${formatInt(keyCount)} / ${formatLimit(keysState?.limits.maxApiKeys)}`} />
-                <DashboardFact icon={<WalletCards className="h-4 w-4" />} label="Monthly quota" value={formatLimit(quota)} />
-              </div>
-            </ContentSection>
-          </section>
-
-          <section className="space-y-4">
-            <ContentSection title="Token usage">
-              <div className="grid gap-4 min-w-0 @lg:grid-cols-2">
-                <div className="space-y-3">
-                  {tokenBreakdown(totalSummary).map((item) => (
-                    <div key={item.label} className="border-l border-black/10 dark:border-white/10 px-3 py-2">
-                      <div className="grid gap-1">
-                        <span className="block text-sm font-medium text-neutral-700 dark:text-neutral-300">{item.label}</span>
-                        <span className="font-mono text-[12.5px] text-neutral-900 dark:text-white">{formatInt(item.value)}</span>
-                      </div>
-                      <meter aria-label={`${item.label} token share`} min={0} max={Math.max(totalSummary?.totalTokens ?? 0, item.value, 1)}
-                        value={item.value} className="mt-2 h-2 w-full" />
-                    </div>
-                  ))}
-                </div>
-
-                <div className="grid gap-3">
-                  <Fact label="Requests" value={formatInt(totalSummary?.requestCount)} />
-                  <Fact label="Errors" value={formatInt(totalSummary?.errorCount)} />
-                  <Fact label="Last call" value={formatRelative(totalSummary?.lastAtMs)} />
-                </div>
-              </div>
-            </ContentSection>
-
-            <ContentSection title="Agents">
-              {agents.length ? (
-                <div className="grid gap-2">
-                  {agents.slice(0, 6).map((agent) => (
-                    <div key={agent.agentId} className="border-l border-black/10 dark:border-white/10 px-3 py-2.5">
-                      <div className="grid gap-2">
-                        <div className="min-w-0">
-                          <div className="truncate font-medium text-neutral-900 dark:text-white">{agent.shortName || agent.agentId}</div>
-                          <div className="mt-1 truncate font-mono text-[12px] text-neutral-600 dark:text-neutral-400">{agent.agentId}</div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {agent.agentId === agentsState?.currentAgentId ? <Badge tone="primary">current</Badge> : null}
-                          <Badge tone={agentProvisioningTone(agent)}>{agentProvisioningLabel(agent)}</Badge>
-                        </div>
-                      </div>
-                      <div className="mt-3 flex flex-wrap items-center gap-2">
-                        {agent.model ? <Badge tone="default">{agent.model}</Badge> : null}
-                        {agent.sessionId ? <Badge tone="default">{agent.sessionId}</Badge> : null}
-                        {agent.lastReadyAtMs ? <Badge tone="default">{formatRelative(agent.lastReadyAtMs)}</Badge> : null}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <EmptyState title="No agents" />
-              )}
-            </ContentSection>
-          </section>
-        </div>
-          <ContentSection title="Recent calls">
-            {recentEvents.length ? (
-              <div className="min-w-0">
-                <ul className="grid min-w-0 text-sm">
-                {recentEvents.map((event) => {
-                  const status = usageStatus(event);
-                  return (
-                    <li
-                      key={[event.createdAtMs, event.responseId || "", event.sessionId || "", event.agentId || ""].join(":")}
-                      className="border-t border-black/10 dark:border-white/10"
-                    >
-                      <dl className="grid min-w-0 gap-3 py-4 @md:grid-cols-2 @xl:grid-cols-3 @4xl:grid-cols-4">
-                        <RecordField label="When" className="text-neutral-600 dark:text-neutral-400">{formatWhen(event.createdAtMs)}</RecordField>
-                        <RecordField label="Agent" className="font-mono text-[12.5px]">{event.agentId || "—"}</RecordField>
-                        <RecordField label="Channel">{event.channelName || event.channelId || "—"}</RecordField>
-                        <RecordField label="Model" className="font-mono text-[12.5px]">{event.model || event.requestedModel || "—"}</RecordField>
-                        <RecordField label="Tokens" className="font-medium">{formatInt(event.totalTokens)}</RecordField>
-                        <RecordField label="Status">
-                          <span className={cn("inline-flex items-center rounded-md border px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]", status.className)}>
-                            {status.label}
-                          </span>
-                        </RecordField>
-                      </dl>
-                    </li>
-                  );
-                })}
-                </ul>
-              </div>
-            ) : (
-              <EmptyState title="No usage" />
-            )}
+      <div className="grid min-w-0 gap-5 @4xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+        <Tabs defaultValue="day" className="min-w-0">
+          <ContentSection title="Token usage" className="h-full" action={
+            <TabsList aria-label="Token usage period">
+              <TabsTrigger value="day">24 hours</TabsTrigger>
+              <TabsTrigger value="all">All time</TabsTrigger>
+            </TabsList>
+          }>
+            {showSkeleton ? <Skeleton className="h-44" /> : <>
+              <TabsContent value="day"><TokenUsage summary={recentSummary} /></TabsContent>
+              <TabsContent value="all"><TokenUsage summary={totalSummary} /></TabsContent>
+            </>}
           </ContentSection>
+        </Tabs>
+        <section aria-label="Current agent" className="relative isolate flex min-h-64 min-w-0 flex-col justify-between overflow-hidden rounded-2xl border bg-[#090a0d] p-5 text-white sm:p-6">
+          <OrbitArt compact />
+          <div className="absolute inset-0 -z-10 bg-linear-to-r from-black/70 via-black/35 to-transparent" />
+          <div>
+            <div className="mb-4 flex items-center gap-2 text-sm text-zinc-300"><Bot className="size-4" /> Current agent</div>
+            {showSkeleton ? <Skeleton className="h-9 w-44 bg-white/10" /> : <>
+              <h2 className="max-w-[78%] text-2xl font-semibold tracking-tight">{currentAgent?.shortName || currentAgent?.agentId || "No agent selected"}</h2>
+              {currentAgent && <p className="mt-2 max-w-[72%] font-mono text-xs text-zinc-300">{currentAgent.model || "Default model"}</p>}
+            </>}
+          </div>
+          <Link href="/agents" prefetch={false} className="mt-5 inline-flex h-9 w-fit items-center gap-2 rounded-lg border border-white/20 bg-white/10 px-3 text-sm font-medium backdrop-blur hover:bg-white/15">Manage agents <ArrowUpRight className="size-4" /></Link>
+        </section>
       </div>
+
+      <div className="grid min-w-0 gap-5 @4xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+        <ContentSection title="Agents" action={<Link className="text-action" prefetch={false} href="/agents">View all <ArrowUpRight className="size-4" /></Link>}>
+          {showSkeleton ? <Skeleton className="h-32" /> : agents.length ? <ul className="record-stack">
+            {agents.slice(0, 6).map((agent) => (
+              <li key={agent.agentId} className="record-item">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <span className="icon-box"><Bot /></span>
+                  <div className="min-w-0">
+                    <p className="font-medium">{agent.shortName || agent.agentId}</p>
+                    <p className="mt-0.5 font-mono text-xs text-muted-foreground">{[agent.model, agent.agentId, agent.sessionId].filter(Boolean).join(" · ")}</p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {agent.lastReadyAtMs && <span className="text-xs text-muted-foreground">{formatRelative(agent.lastReadyAtMs)}</span>}
+                  {agent.agentId === agentsState?.currentAgentId && <Badge tone="primary">current</Badge>}
+                  <Badge tone={agentProvisioningTone(agent)}>{agentProvisioningLabel(agent)}</Badge>
+                </div>
+              </li>
+            ))}
+          </ul> : <EmptyState title="No agents" body="Create an agent to start your first session." icon={<Bot />} />}
+        </ContentSection>
+        <ContentSection title="Capacity" icon={<Boxes />} contentClassName="grid gap-4">
+          <Capacity icon={<Bot />} label="Ready agents" used={agentsState ? readyAgents : null} limit={agentsState ? agentCount : null} />
+          <Capacity icon={<Server />} label="Managed sessions" used={agentsState ? sessionCount : null} limit={agentsState?.limits.maxManagedSessions} />
+          <Capacity icon={<KeyRound />} label="Active keys" used={keysState ? activeKeys : null} limit={keysState?.limits.maxApiKeys} />
+          <Capacity icon={<WalletCards />} label="Monthly quota" used={quota} />
+        </ContentSection>
+      </div>
+      <ContentSection title="Recent calls">
+        <RecentCalls events={recentEvents} loading={showSkeleton} />
+      </ContentSection>
+      <ContentSection title="Account" action={
+        <Button variant="secondary" onClick={() => void handleTelegramLink()} disabled={telegramLinkBusy || !wsUrl.trim()}>
+          <Send className={cn(telegramLinkBusy && "motion-safe:animate-pulse")} />
+          {telegramLinkState?.linked ? "Open Telegram" : "Connect Telegram"}
+        </Button>
+      }>
+        <div className="grid min-w-0 grid-cols-2 gap-4 @3xl:grid-cols-3 @5xl:grid-cols-6">
+          <Fact label="User" value={accountLabel} />
+          <Fact label="Login" value={user?.username || String(user?.userId || "—")} mono />
+          <Fact label="Email" value={user?.email || "—"} />
+          <Fact label="Role" value={user?.isAdmin ? "Admin" : "User"} />
+          <Fact label="Telegram" value={telegramLinkLabel(telegramLinkState)} />
+          <Fact label="API keys" value={keysState ? `${formatInt(activeKeys)} active / ${formatInt(keyCount)} total` : "—"} />
+        </div>
+        {!user?.email && <form className="mt-4 flex max-w-lg flex-wrap gap-2" onSubmit={handleEmailBind}>
+          <Input type="email" required aria-label="Email address" className="min-w-40 flex-1" value={emailDraft} onValueChange={setEmailDraft} placeholder="name@example.com" />
+          <Button type="submit" disabled={emailBusy}><AtSign />{emailBusy ? "Saving…" : "Bind email"}</Button>
+        </form>}
+      </ContentSection>
     </ConsoleShell>
   );
 }
 
-function formatLimit(value: number | null | undefined): string {
-  if (!Number.isFinite(value) || Number(value) <= 0) return "—";
-  return formatInt(value);
-}
-
-function DashboardFact({
-  icon,
-  label,
-  value,
-}: {
+function Capacity({ icon, label, used, limit }: {
   icon: React.ReactNode;
   label: string;
-  value: string;
+  used?: number | null;
+  limit?: number | null;
 }) {
-  return (
-    <div className="grid min-w-0 gap-2 border-b border-black/10 py-3 dark:border-white/10">
-      <span className="text-blue-700 dark:text-blue-300">
-        {icon}
-      </span>
-      <span className="min-w-0">
-        <span className="block text-sm font-medium text-neutral-700 dark:text-neutral-300 block">{label}</span>
-        <span className="mt-1 block break-words text-sm font-medium leading-6 text-neutral-900 dark:text-white">{value}</span>
-      </span>
-    </div>
-  );
+  return <div className="flex min-w-0 items-center justify-between gap-3 text-[13px]">
+    <span className="flex items-center gap-2.5 text-muted-foreground [&_svg]:size-4">{icon}{label}</span>
+    <span className="font-mono text-xs font-medium">
+      {used == null ? "—" : formatInt(used)}
+      {limit != null && <span className="text-muted-foreground"> / {formatInt(limit)}</span>}
+    </span>
+  </div>;
 }

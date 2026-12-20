@@ -2,15 +2,16 @@
 
 import { useId, useRef } from "react";
 import {
-  Archive, ArrowUp, ChevronDown, ChevronRight, Copy, MoreHorizontal,
+  Archive, ArrowUp, ChevronDown, ChevronRight, Copy, MessageSquare, MoreHorizontal,
   Plus, RefreshCw, Search, SquarePen, Trash2, XCircle,
 } from "lucide-react";
 
+import { BorderBeam } from "@/components/magicui/border-beam";
 import { Button, Input } from "@/components/argus-ui/controls";
 import {
-  GlassDropdownMenu, GlassDropdownMenuContent, GlassDropdownMenuItem,
-  GlassDropdownMenuSeparator, GlassDropdownMenuTrigger,
-} from "@/components/liquid-glass/glass-dropdown-menu";
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem,
+  DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
 export interface SessionRow {
@@ -50,6 +51,7 @@ interface HistoryProps {
   threadsError: Record<string, string | null>;
   isThreadRunning: (sid: string, tid: string) => boolean;
   onRefresh: () => void;
+  onRetry: (sid: string) => void;
   onNewSession: () => void;
   onToggleSession: (sid: string) => void;
   onOpenThread: (sid: string, tid: string) => void;
@@ -63,32 +65,28 @@ export function WorkbenchHistory(props: HistoryProps) {
   const id = useId();
 
   return (
-    <div className="grid min-w-0 gap-3">
-      <div className="grid gap-3 border-b border-black/10 pb-3 dark:border-white/10">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <Input value={props.query} onValueChange={props.onQueryChange} start={<Search aria-hidden="true" />}
-            aria-label="Filter sessions" placeholder="Filter sessions…" clearLabel="Clear session filter" spellCheck={false}
-            className="@lg:max-w-sm" />
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" aria-label="Refresh sessions"
-              disabled={props.busy || !props.hasEndpoint} onClick={props.onRefresh}>
-              <RefreshCw aria-hidden="true" className={cn(props.busy && "motion-safe:animate-spin")} />
-              Refresh sessions
-            </Button>
-            <Button aria-label="New session" disabled={!props.hasEndpoint || props.busy} onClick={props.onNewSession}
-              icon={<Plus aria-hidden="true" />} iconPosition="start">New session</Button>
-          </div>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+      <div className="grid min-w-0 gap-3 border-b pb-4">
+        <Input value={props.query} onValueChange={props.onQueryChange} start={<Search aria-hidden />}
+          aria-label="Filter sessions" placeholder="Filter sessions…" clearLabel="Clear session filter" spellCheck={false} />
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" className="flex-1" disabled={!props.hasEndpoint || props.busy} onClick={props.onNewSession}
+            data-open-chat><Plus aria-hidden />New session</Button>
+          <Button variant="ghost" size="icon" aria-label="Refresh sessions"
+            disabled={props.busy || !props.hasEndpoint} onClick={props.onRefresh}>
+            <RefreshCw aria-hidden className={cn(props.busy && "motion-safe:animate-spin")} />
+          </Button>
         </div>
-        <p className="text-xs text-neutral-600 dark:text-neutral-400">{props.connectedSessions} connected · {props.totalSessions ?? "—"} sessions · {props.totalThreads} threads</p>
+        <p className="text-xs text-muted-foreground">{props.connectedSessions} connected · {props.totalSessions ?? "—"} {props.totalSessions === 1 ? "session" : "sessions"} · {props.totalThreads} {props.totalThreads === 1 ? "thread" : "threads"}</p>
       </div>
 
-      <div className="grid min-w-0 gap-3">
-        <div className="max-h-[45dvh] overflow-auto">
-          {props.sessionError ? <p className="break-words p-3 text-sm text-red-700 dark:text-red-300" role="alert">{props.sessionError}</p> : null}
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain">
+        <div className="p-1">
+          {props.sessionError ? <p className="break-words p-3 text-sm text-destructive" role="alert">{props.sessionError}</p> : null}
           {props.totalSessions === null && !props.sessionError ? (
-            <p role="status" className="p-3 text-sm text-neutral-600 dark:text-neutral-400">Loading sessions…</p>
+            <p role="status" className="p-3 text-sm text-muted-foreground">Loading sessions…</p>
           ) : props.totalSessions !== null && props.sessions.length === 0 ? (
-            <p className="p-3 text-sm text-neutral-600 dark:text-neutral-400">{props.query ? "No sessions match the filter." : "No sessions."}</p>
+            <p className="p-3 text-sm text-muted-foreground">{props.query ? "No sessions match the filter." : "No sessions."}</p>
           ) : null}
           <ul className="grid gap-2">
             {props.sessions.map((session, index) => {
@@ -100,59 +98,64 @@ export function WorkbenchHistory(props: HistoryProps) {
               const name = session.name?.trim() || sid || "Unknown session";
               const subtree = `${id}-session-${index}`;
               return (
-                <li key={sid || session.containerId || index} className={cn("grid gap-2 border-b border-black/10 py-3 dark:border-white/10", current && "border-l-2 border-blue-600 pl-3 dark:border-blue-400")}>
+                <li key={sid || session.containerId || index} className={cn("grid min-w-0 gap-1 rounded-xl p-1", current && "bg-muted/60")}>
                   <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
-                    <Button className="w-full justify-start! px-3!" variant={current ? "secondary" : "ghost"}
+                    <Button className="w-full justify-start! px-1! font-semibold text-foreground" variant="ghost"
                       disabled={!sid} aria-expanded={expanded} aria-controls={subtree} onClick={() => props.onToggleSession(sid)}
                       title={name} icon={expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />} iconPosition="start">
                       <span className="truncate">{name}</span>
                     </Button>
-                    <GlassDropdownMenu>
-                      <GlassDropdownMenuTrigger aria-label={`Session menu for ${name}`} disabled={!sid} className="w-10 px-0!">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger aria-label={`Session menu for ${name}`} disabled={!sid} className="action-icon size-8">
                         <MoreHorizontal aria-hidden="true" />
-                      </GlassDropdownMenuTrigger>
-                      <GlassDropdownMenuContent align="end">
-                        <GlassDropdownMenuItem onClick={() => props.onCopy(sid)}><Copy aria-hidden="true" /> Copy session ID</GlassDropdownMenuItem>
-                        <GlassDropdownMenuItem disabled={!props.hasEndpoint} onClick={() => props.onNewThread(sid)}><SquarePen aria-hidden="true" /> New thread</GlassDropdownMenuItem>
-                        <GlassDropdownMenuSeparator />
-                        <GlassDropdownMenuItem disabled={props.busy} onClick={() => props.onDeleteSession(sid)}><Trash2 aria-hidden="true" /> Delete session</GlassDropdownMenuItem>
-                      </GlassDropdownMenuContent>
-                    </GlassDropdownMenu>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="app-menu">
+                        <DropdownMenuItem onClick={() => props.onCopy(sid)}><Copy aria-hidden="true" /> Copy session ID</DropdownMenuItem>
+                        <DropdownMenuItem disabled={!props.hasEndpoint || props.busy} data-open-chat onSelect={() => props.onNewThread(sid)}><SquarePen aria-hidden="true" /> New thread</DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem disabled={props.busy} variant="destructive" onSelect={() => props.onDeleteSession(sid)}><Trash2 aria-hidden="true" /> Delete session</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
-                  <p className="px-2 pt-1.5 text-xs text-neutral-600 dark:text-neutral-400">
+                  <p className="flex min-w-0 items-center gap-1.5 pl-2 text-[11px] text-muted-foreground">
+                    <span className={cn("size-1.5 shrink-0 rounded-full", props.connections[sid]?.ok ? "bg-positive" : "bg-muted-foreground")} />
                     {status}
                   </p>
                   <div id={subtree} hidden={!expanded} className="mt-2">
                     {expanded ? props.threadsError[sid] ? (
-                      <p role="alert" className="break-words px-2 text-xs text-red-700 dark:text-red-300">{props.threadsError[sid]}</p>
+                      <div className="grid justify-items-start gap-2 p-2">
+                        <p role="alert" className="text-xs text-destructive">{props.threadsError[sid]}</p>
+                        <Button size="sm" variant="secondary" disabled={props.threadsBusy[sid]} onClick={() => props.onRetry(sid)}>Retry</Button>
+                      </div>
                     ) : !threads || props.threadsBusy[sid] && !threads.length ? (
-                      <p role="status" className="px-2 text-xs text-neutral-600 dark:text-neutral-400">Loading threads…</p>
+                      <p role="status" className="px-2 text-xs text-muted-foreground">Loading threads…</p>
                     ) : threads.length === 0 ? (
-                      <p className="px-2 text-xs text-neutral-600 dark:text-neutral-400">No threads.</p>
+                      <p className="px-2 text-xs text-muted-foreground">No threads.</p>
                     ) : (
-                      <ul className="grid gap-2 border-l border-black/10 pl-2 dark:border-white/10">
+                      <ul className="ml-2 grid min-w-0 gap-1 border-l pl-2">
                         {threads.map((thread) => {
-                          const selected = props.activeThreads[sid] === thread.id;
+                          const selected = current && props.activeThreads[sid] === thread.id;
                           const title = thread.preview.trim() || "Untitled thread";
                           const running = props.isThreadRunning(sid, thread.id);
                           return (
                             <li key={thread.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-2">
-                              <Button variant={selected ? "secondary" : "ghost"} aria-pressed={selected} title={title}
-                                className="w-full justify-start! px-3!" onClick={() => {
+                              <Button variant="ghost" aria-pressed={selected} title={title} data-open-chat
+                                className="w-full justify-start! px-2! text-[13px] aria-pressed:bg-primary/10 aria-pressed:text-highlight" onClick={() => {
                                   props.onOpenThread(sid, thread.id);
                                 }}>
-                                {running ? <span className="inline-block size-1.5 rounded-full bg-neutral-400 data-[state=ok]:bg-green-600 dark:data-[state=ok]:bg-green-400 data-[state=warn]:bg-amber-500 shrink-0" data-state="ok" aria-label="Running" /> : null}
+                                <MessageSquare aria-hidden className="size-3.5" />
+                                {running ? <span className="inline-block size-1.5 shrink-0 rounded-full bg-positive" aria-label="Running" /> : null}
                                 <span className="truncate">{title}</span>
                               </Button>
-                              <GlassDropdownMenu>
-                                <GlassDropdownMenuTrigger aria-label={`Thread menu for ${title}`} className="w-10 px-0!">
+                              <DropdownMenu>
+                                <DropdownMenuTrigger aria-label={`Thread menu for ${title}`} className="action-icon size-8">
                                   <MoreHorizontal aria-hidden="true" />
-                                </GlassDropdownMenuTrigger>
-                                <GlassDropdownMenuContent align="end">
-                                  <GlassDropdownMenuItem onClick={() => props.onCopy(thread.id)}><Copy aria-hidden="true" /> Copy thread ID</GlassDropdownMenuItem>
-                                  <GlassDropdownMenuItem onClick={() => props.onArchiveThread(sid, thread)}><Archive aria-hidden="true" /> Archive thread</GlassDropdownMenuItem>
-                                </GlassDropdownMenuContent>
-                              </GlassDropdownMenu>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="app-menu">
+                                  <DropdownMenuItem onClick={() => props.onCopy(thread.id)}><Copy aria-hidden="true" /> Copy thread ID</DropdownMenuItem>
+                                  <DropdownMenuItem onClick={() => props.onArchiveThread(sid, thread)}><Archive aria-hidden="true" /> Archive thread</DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
                             </li>
                           );
                         })}
@@ -170,39 +173,41 @@ export function WorkbenchHistory(props: HistoryProps) {
 }
 
 export function ChatComposer({
-  prompt, onPromptChange, onSend, onStop, stopDisabled,
+  prompt, onPromptChange, onSend, onStop, stopDisabled, disabled,
 }: {
   prompt: string;
   onPromptChange: (prompt: string) => void;
   onSend: () => void;
   onStop?: () => void;
   stopDisabled?: boolean;
+  disabled?: boolean;
 }) {
   const composing = useRef(false);
   return (
-    <form className="mx-auto grid w-full max-w-5xl gap-2" onSubmit={(event) => {
+    <form className="mx-auto grid w-full max-w-4xl gap-2 px-3 pb-3 sm:px-6 sm:pb-5" onSubmit={(event) => {
       event.preventDefault();
-      if (!composing.current && prompt.trim()) onSend();
+      if (!disabled && !composing.current && prompt.trim()) onSend();
     }}>
-      <div className="grid gap-2">
-        <textarea className="argus-multiline-editor min-h-10 w-full resize-y p-2 text-base" aria-label="Message Argus" placeholder="Message Argus…" rows={2}
+      <div className="relative grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 overflow-hidden rounded-2xl border border-input bg-canvas p-2.5 focus-within:border-primary/80 focus-within:ring-2 focus-within:ring-primary/10">
+        {onStop && <BorderBeam colorFrom="#fbb580" colorTo="#fe7541" />}
+        <textarea className="max-h-[30dvh] min-h-10 w-full min-w-0 resize-none bg-transparent p-1.5 text-base leading-relaxed outline-none [field-sizing:content] md:text-sm" aria-label="Message Argus" placeholder="Message Argus…" rows={2}
           value={prompt} onChange={(event) => onPromptChange(event.target.value)}
           onCompositionStart={() => { composing.current = true; }}
           onCompositionEnd={() => { composing.current = false; }}
           onKeyDown={(event) => {
             if (event.key !== "Enter" || event.shiftKey || composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
             event.preventDefault();
-            if (prompt.trim()) onSend();
+            if (!disabled && prompt.trim()) onSend();
           }} />
-        <div className="flex flex-wrap justify-end gap-2">
-          {onStop ? <Button type="button" variant="destructive" aria-label="Stop"
-            onClick={onStop} disabled={stopDisabled}><XCircle aria-hidden="true" /> Stop</Button> : null}
-          <Button type="submit" disabled={!prompt.trim()} aria-label="Send">
-            <ArrowUp aria-hidden="true" /> Send
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {onStop ? <Button type="button" size="icon" variant="destructive" aria-label="Stop"
+            onClick={onStop} disabled={stopDisabled}><XCircle aria-hidden /></Button> : null}
+          <Button type="submit" size="icon" className="rounded-xl" disabled={disabled || !prompt.trim()} aria-label="Send">
+            <ArrowUp className="size-5" aria-hidden />
           </Button>
         </div>
       </div>
-      <div className="flex flex-wrap justify-between gap-2 px-1 text-xs text-neutral-600 dark:text-neutral-400">
+      <div className="hidden flex-wrap justify-between gap-2 px-1 text-xs text-muted-foreground sm:flex [@media(max-height:560px)]:hidden">
         <span>Shift + Enter for a new line</span>
         {prompt.trim().length ? <span>{prompt.trim().length} chars</span> : null}
       </div>

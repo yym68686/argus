@@ -1,184 +1,17 @@
 import { expect, test, type Page } from "@playwright/test";
 
-const usage = { requestCount: 0, okCount: 0, errorCount: 0, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0 };
-const now = Date.now();
-const identity = { userId: 42, email: "operator@example.test", isAdmin: true, createdAtMs: now, updatedAtMs: now };
-const agent = { agentId: "agent-a", shortName: "Demo agent", provisioningState: "ready", isOwner: true, isDefault: true };
-const secondaryAgent = { ...agent, agentId: "agent-b", shortName: "Second agent", isDefault: false, model: "model-b" };
-const sharedAgent = { ...secondaryAgent, agentId: "agent-shared", shortName: "Shared agent", isOwner: false };
-const session = { sessionId: "session-a", name: "Demo session", status: "running", agentId: agent.agentId };
-const summary = { ...identity, privateChatKey: "", agentCount: 1, sessionCount: 1, defaultAgentId: agent.agentId,
-  channelCount: 0, customChannelCount: 0, readyChannelCount: 0, usage24h: usage, usageTotal: usage, initialized: true, banned: false };
-const member = {
-  ...summary, userId: 73, email: "member@example.test", username: "member", isAdmin: false, privateChatKey: "7300",
-  telegramProfile: { userId: 7300, username: "member_tg" }, currentModel: "model-b", currentAgentId: "member-main",
-  currentChannelId: "provider-b", channelCount: 2, readyChannelCount: 1, usage24h: { ...usage, totalTokens: 1450 },
-};
-const counts = { apiKeys: 1, agents: 1, sessions: 1 };
-const key = { keyId: "key-a", name: "Demo key", active: true, tokenPreview: "demo…" };
-const channels: { ok: boolean; userId: number; channels: { channelId: string; name: string; baseUrl: string; hasApiKey: boolean; ready: boolean }[] } = {
-  ok: true, userId: 42, channels: [],
-};
-
-async function mockGateway(page: Page, opts: { admin?: boolean; signedIn?: boolean; registration?: boolean; webgl?: boolean; extraUsers?: number; extraUserEmails?: Record<number, string> } = {}) {
-  const { admin = true, signedIn = true, registration = false, webgl = true, extraUsers = 0, extraUserEmails = {} } = opts;
-  const user = { ...identity, isAdmin: admin };
-  const requests: { path: string; method: string; body: unknown }[] = [];
-  const unknown: string[] = [];
-  let keys = [key];
-  let shares: number[] = [];
-  let providerResponse = channels;
-  let adminAgents = [agent, secondaryAgent, sharedAgent];
-  let users = [summary, member, ...Array.from({ length: extraUsers }, (_, index) => ({
-    ...summary, userId: 100 + index, email: extraUserEmails[index] ?? `page-user-${index + 1}@example.test`, isAdmin: false,
-  }))];
-  await page.addInitScript(({ signedIn, webgl }) => {
-    localStorage.setItem("argus.gateway.wsUrl", `ws://${location.host}/ws`);
-    if (signedIn) localStorage.setItem("argus.auth.sessionToken", "fixture");
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true, value: { writeText: async (value: string) => { sessionStorage.setItem("test.clipboard", value); } },
-    });
-    if (!webgl) {
-      const getContext = HTMLCanvasElement.prototype.getContext;
-      Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
-        configurable: true, value(id: string, options: unknown) {
-          return id === "webgl2" || id === "webgl" ? null : Reflect.apply(getContext, this, [id, options]);
-        },
-      });
-    }
-  }, { signedIn, webgl });
-
-  await page.route((url) => /^(?:\/(?:auth|me|admin|api|sessions)(?:\/|$)|\/(?:healthz|readyz|host-agents|host-agent\/enroll-token)$)/.test(url.pathname), async (route) => {
-    const path = new URL(route.request().url()).pathname;
-    const method = route.request().method();
-    const body = route.request().postDataJSON();
-    requests.push({ path, method, body });
-    const respond = (json: object, status = 200) => route.fulfill({ json, status });
-    switch (path) {
-      case "/auth/status": return respond({ ok: true, hasUsers: true, userCount: 1, allowRegistration: registration, requireInvite: registration });
-      case "/auth/me": return respond({ ok: true, user });
-      case "/auth/login":
-      case "/auth/register": return respond({ ok: true, user, sessionToken: "fixture" });
-      case "/auth/logout": return respond({ ok: true });
-      case "/me/developer-keys": return respond({ ok: true, userId: 42, keys, counts, limits: {} });
-      case "/me/developer-keys/key-a":
-        keys = [];
-        return respond({ ok: true, userId: 42, keys, counts, limits: {} });
-      case "/me/channels":
-        if (method === "POST") {
-          const channel = { channelId: "provider-a", name: body.name, baseUrl: body.baseUrl, hasApiKey: true, ready: true, canSetKey: true, canDelete: true };
-          providerResponse = { ...channels, channels: [channel] };
-          return respond({ ...providerResponse, channel });
-        }
-        return respond(providerResponse);
-      case "/me/channels/provider-a":
-        providerResponse = channels;
-        return respond(providerResponse);
-      case "/me/agents/agent-a/shares":
-        shares = [73];
-        return respond({ ok: true, userId: 42, agents: [{ ...agent, allowedUserIds: shares }], counts, limits: {},
-          sharedUsersById: { "73": { userId: 73, email: "member@example.test" } }, sharedUser: { userId: 73, email: "member@example.test" } });
-      case "/me/agents": return respond({ ok: true, userId: 42, agents: [{ ...agent, allowedUserIds: shares }, secondaryAgent], counts, limits: {} });
-      case "/me/telegram-link": return respond({ ok: true, userId: 42, linked: false });
-      case "/me/usage":
-      case "/admin/usage": return respond({ ok: true, summary: usage, filters: { limit: 10 }, events: [] });
-      case "/admin/users": return respond({ ok: true, users });
-      case "/admin/users/42": return respond({ ok: true, user: users.find((entry) => entry.userId === 42), agents: adminAgents, channels, recentUsage: [], availableModels: ["model-a", "model-b"] });
-      case "/admin/users/42/agents/agent-a":
-      case "/admin/users/42/agents/agent-b":
-        if (method === "DELETE") {
-          const agentId = path.split("/").at(-1);
-          adminAgents = adminAgents.filter((entry) => entry.agentId !== agentId);
-          users = users.map((entry) => entry.userId === 42 ? {
-            ...entry,
-            agentCount: adminAgents.length,
-            currentAgentId: adminAgents[0]?.agentId,
-            initialized: adminAgents.some((item) => item.isDefault),
-          } : entry);
-          return respond({ ok: true, deletedAgentId: agentId, agents: adminAgents });
-        }
-        return respond({ detail: "Method not allowed" }, 405);
-      case "/admin/users/7301/bootstrap":
-        users = [{ ...summary, userId: 7301, email: "new@example.test", isAdmin: false }, ...users];
-        return respond({ ok: true });
-      case "/admin/users/73/ban": {
-        const banned = body.banned === true;
-        users = users.map((entry) => entry.userId === 73 ? { ...entry, banned } : entry);
-        return respond({ ok: true, banned });
-      }
-      case "/admin/users/73":
-        if (method === "DELETE") {
-          users = users.filter((user) => user.userId !== 73);
-          return respond({ ok: true, deletedUserId: 73, deletedAgentIds: [] });
-        }
-        return respond({ ok: true, user: users.find((entry) => entry.userId === 73), agents: [], channels: { ...channels, userId: 73 }, recentUsage: [], availableModels: ["model-b"] });
-      case "/admin/overview": return respond({ ok: true, version: "fixture", totals: { userCount: 1, agentCount: 1, sessionCount: 1, channelCount: 0 }, usage24h: usage, usageTotal: usage });
-      case "/admin/settings/gateway-api-access": return respond({ ok: true, gatewayOpenaiDefaultEnabled: true });
-      case "/admin/settings/telegram-bot-token": return respond({ ok: true, configured: false, source: "unset", hasStoredToken: false });
-      case "/admin/sessions":
-      case "/sessions": return respond({ ok: true, sessions: [session] });
-      case "/host-agent/enroll-token": return respond({ ok: true, token: "fixture-enroll-token", expiresAtMs: Date.now() + 600_000 });
-      case "/host-agents": return respond({ ok: true, hosts: [] });
-      case "/api/nodes": return respond({ ok: true, nodes: [
-        { nodeId: "node-a", displayName: "Demo node", platform: "Linux", commands: ["system.run"] },
-        { nodeId: "node-b", displayName: "Second node", platform: "Darwin", commands: ["system.info"] },
-      ] });
-      case "/healthz":
-      case "/readyz": return respond({ ok: true });
-      default: unknown.push(`${method} ${path}`); return respond({ error: "Unexpected mock request" }, 404);
-    }
-  });
-  return { requests, unknown };
-}
-
-async function mockWorkbench(page: Page) {
-  const calls: string[] = [];
-  await page.routeWebSocket(/\/ws(?:\?|$)/, (ws) => {
-    ws.onMessage((wire) => {
-      const request = JSON.parse(String(wire));
-      if (typeof request.id !== "number") return;
-      calls.push(request.method);
-      const thread = { id: "thread-a", preview: "Demo thread", turns: [] };
-      const result = request.method === "thread/list" ? { data: [thread] }
-        : request.method.startsWith("thread/") ? { thread }
-        : request.method === "argus/input/enqueue" ? { turnId: "turn-a" } : {};
-      ws.send(JSON.stringify({ id: request.id, result }));
-      if (request.method === "argus/input/enqueue") {
-        ws.send(JSON.stringify({ method: "item/agentMessage/delta", params: {
-          threadId: "thread-a", turnId: "turn-a",
-          delta: "Fixture response\n\n| **Service** | State |\n| --- | --- |\n| Gateway | Healthy |",
-        } }));
-      }
-    });
-  });
-  return calls;
-}
+import { mockGateway, mockWorkbench } from "./gateway";
 
 const routes = {
   dashboard: "Dashboard", agents: "Agents", "my-sessions": "Sessions", devices: "Devices", "api-keys": "API Keys",
   usage: "Usage", "session-fleet": "All Sessions", users: "Users", settings: "Settings", nodes: "Nodes", workbench: "Workbench",
 };
 
-async function expectFlatContent(page: Page) {
-  await expect.poll(() => page.locator("main").evaluate((main) => {
-    const sections = [...main.querySelectorAll("section, article, form")]
-      .filter((section) => section.getClientRects().length > 0);
-    const framed = sections.filter((section) => {
-      const style = getComputedStyle(section);
-      const corners = [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius];
-      const borders = [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth];
-      return corners.some((corner) => corner !== "0px") || borders.every((width) => width !== "0px") ||
-        style.boxShadow !== "none" || style.backgroundColor !== "rgba(0, 0, 0, 0)";
-    });
-    const regions = sections.filter((section) => section.matches("section") && !section.querySelector("section"));
-    const bounds = regions.map((region) => region.getBoundingClientRect()).sort((a, b) => a.top - b.top);
-    return {
-      overflow: document.documentElement.scrollWidth > innerWidth,
-      cards: main.querySelectorAll("[data-glass-card]").length,
-      framed: framed.map((section) => section.getAttribute("aria-label") ?? section.className),
-      sideBySide: bounds.some((region, index) => index > 0 && region.top < bounds[index - 1].bottom - 1),
-    };
-  })).toEqual({ overflow: false, cards: 0, framed: [], sideBySide: false });
+async function expectFitsWidth(page: Page) {
+  await expect.poll(() => page.evaluate(() =>
+    document.documentElement.scrollWidth <= innerWidth &&
+    document.querySelector("main")!.getBoundingClientRect().right <= innerWidth + 1,
+  )).toBe(true);
 }
 
 for (const [route, title] of Object.entries(routes)) {
@@ -189,23 +22,30 @@ for (const [route, title] of Object.entries(routes)) {
     if (route === "workbench") await mockWorkbench(page);
     expect((await page.goto(`/${route}`, { waitUntil: "domcontentloaded" }))?.status()).toBe(200);
     await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
-    const sidebar = page.getByRole("complementary", { name: "Workspace sidebar", includeHidden: true });
-    for (const width of [1920, 1440, 1024, 768, 375]) {
+    const nav = page.getByRole("navigation", { name: "Console", includeHidden: true });
+    const mobile = page.getByRole("button", { name: "Open navigation" });
+    for (const width of [1920, 1440, 1024, 768, 375, 320]) {
       await page.setViewportSize({ width, height: 900 });
       if (width >= 1024) {
-        await expect(sidebar).toBeVisible();
-        await expect(sidebar.locator('a[aria-current="page"]')).toHaveAttribute("href", `/${route}`);
+        await expect(nav).toBeVisible();
+        await expect(mobile).toBeHidden();
+        if (["dashboard", "agents", "my-sessions", "api-keys", "devices"].includes(route)) {
+          await expect(nav.locator('a[aria-current="page"]')).toHaveAttribute("href", `/${route}`);
+        } else {
+          await expect(nav.getByRole("button", { name: "Admin" })).toBeVisible();
+        }
       } else {
-        await expect(sidebar).toBeHidden();
+        await expect(nav).toBeHidden();
+        await expect(mobile).toBeVisible();
       }
-      await expectFlatContent(page);
+      await expectFitsWidth(page);
     }
     expect(errors).toEqual([]);
     expect(unknown).toEqual([]);
   });
 }
 
-test("dashboard metrics use columns within a flat section and stack on narrow screens", async ({ page }) => {
+test("dashboard metrics reflow, and both usage windows are accessible", async ({ page }) => {
   await mockGateway(page, { webgl: false });
   await page.goto("/dashboard");
   const overview = page.getByRole("region", { name: "Activity overview" });
@@ -222,8 +62,10 @@ test("dashboard metrics use columns within a flat section and stack on narrow sc
     expect(tokensBox!.x).toBeGreaterThan(agentsBox!.x);
     expect(spendBox!.y).toBeCloseTo(agentsBox!.y, 0);
   }).toPass({ timeout: 5000 });
-  const accountBox = (await account.boundingBox())!;
-  expect((await capacity.boundingBox())!.y).toBeGreaterThanOrEqual(accountBox.y + accountBox.height);
+  await expect(account).toBeVisible();
+  await expect(capacity).toBeVisible();
+  await page.getByRole("tab", { name: "All time" }).click();
+  await expect(page.getByRole("tab", { name: "All time" })).toHaveAttribute("aria-selected", "true");
   await page.setViewportSize({ width: 375, height: 900 });
   expect((await spend.boundingBox())!.y).toBeGreaterThan((await agents.boundingBox())!.y);
 });
@@ -232,12 +74,10 @@ test("sign-in, registration mode and non-admin scope", async ({ page }) => {
   const { requests } = await mockGateway(page, { admin: false, signedIn: false, registration: true, webgl: false });
   await page.goto("/dashboard");
   await expect(page.getByRole("heading", { name: "Sign in to Argus" })).toBeVisible();
-  await expectFlatContent(page);
-  await page.getByRole("combobox", { name: "Account access" }).click();
-  await page.getByRole("option", { name: "Create account" }).click();
+  await expectFitsWidth(page);
+  await page.getByRole("button", { name: "Create account", exact: true }).click();
   await expect(page.getByLabel("Invite code")).toBeVisible();
-  await page.getByRole("combobox", { name: "Account access" }).click();
-  await page.getByRole("option", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.getByLabel("Email or Telegram ID").fill("operator@example.test");
   await page.getByLabel("Password", { exact: true }).fill("fixture-password");
   const sessionChecked = page.waitForResponse((response) => new URL(response.url()).pathname === "/auth/me");
@@ -304,7 +144,7 @@ test("user directory keeps single-line rows and targets the correct user from it
   const rosterBounds = (await roster.boundingBox())!;
   const actionsBounds = (await memberActions.boundingBox())!;
   expect(actionsBounds.x + actionsBounds.width).toBeLessThanOrEqual(rosterBounds.x + rosterBounds.width);
-  await expectFlatContent(page);
+  await expectFitsWidth(page);
   await memberActions.click();
   await memberMenu.getByRole("menuitem", { name: "View details" }).click();
   await expect(memberDetails.getByRole("button", { name: "Close", exact: true })).toBeFocused();
@@ -677,7 +517,7 @@ test("agents and nodes open only the requested record and restore menu focus", a
 
   await page.goto("/nodes");
   const target = page.getByRole("combobox", { name: "Node" });
-  await expect(target).toContainText("Demo node");
+  await expect(target).toHaveValue("node-a");
   const secondNode = page.getByRole("button", { name: "Actions for Second node" });
   await secondNode.click();
   await view.click();
@@ -687,7 +527,7 @@ test("agents and nodes open only the requested record and restore menu focus", a
   await expect(nodeDetails.getByText("system.info", { exact: true })).toBeVisible();
   await nodeDetails.getByRole("button", { name: "Close", exact: true }).click();
   await expect(secondNode).toBeFocused();
-  await expect(target).toContainText("Demo node");
+  await expect(target).toHaveValue("node-a");
 });
 
 test("mobile navigation, theme and device copy remain usable without WebGL2", async ({ page }) => {
@@ -743,11 +583,9 @@ test("Workbench restores threads, filters locally and does not send during compo
   await editor.press("Shift+Enter");
   await editor.pressSequentially("second line");
   await expect(editor).toHaveValue("first line\nsecond line");
-  await page.getByRole("combobox", { name: "Workbench view" }).click();
-  await page.getByRole("option", { name: "Connection" }).click();
+  await page.getByRole("tab", { name: "Connection" }).click();
   await expect(page.getByRole("combobox", { name: "Approval policy" })).toBeVisible();
-  await page.getByRole("combobox", { name: "Workbench view" }).click();
-  await page.getByRole("option", { name: "Chat" }).click();
+  await page.getByRole("tab", { name: "Chat" }).click();
   await expect(editor).toHaveValue("first line\nsecond line");
   await editor.press("Enter");
   await expect.poll(() => calls.filter((method) => method === "argus/input/enqueue").length).toBe(1);

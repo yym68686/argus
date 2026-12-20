@@ -1,13 +1,14 @@
 "use client";
 
 import React from "react";
-import { Bot, CheckCircle2, KeyRound, RefreshCw, Save, Trash2, XCircle } from "lucide-react";
+import { Activity, Cable, ChartColumn, KeyRound, RefreshCw, Save, Send, Settings2, Trash2 } from "lucide-react";
 import { toast } from "@/components/argus-ui/notifications";
 
 import { useAuth } from "@/components/admin-gate";
 import { useConfirmDialog } from "@/components/confirm-dialog";
-import { EmptyState, Fact, InlineError, ContentSection, Skeleton, Stat, MetricsSection } from "@/components/console-primitives";
+import { Badge, EmptyState, Fact, InlineError, ContentSection, Skeleton } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
+import { GatewayField } from "@/components/argus-ui/gateway-field";
 import { Button, Input } from "@/components/argus-ui/controls";
 import {
   type AdminOverviewResponse,
@@ -37,7 +38,7 @@ export default function SettingsPage() {
 
 function AdminSettingsPage() {
   const { confirm, confirmDialog } = useConfirmDialog();
-  const [wsUrl, setWsUrl] = useGatewayWsUrlState();
+  const [wsUrl] = useGatewayWsUrlState();
   const [overview, setOverview] = React.useState<AdminOverviewResponse | null>(null);
   const [gatewayAccess, setGatewayAccess] = React.useState<GatewayApiAccessSettingsResponse | null>(null);
   const [gatewayBaseUrlDraft, setGatewayBaseUrlDraft] = React.useState("");
@@ -45,49 +46,47 @@ function AdminSettingsPage() {
   const [telegramBotToken, setTelegramBotToken] = React.useState<TelegramBotTokenSettingsResponse | null>(null);
   const [telegramTokenDraft, setTelegramTokenDraft] = React.useState("");
   const [health, setHealth] = React.useState<GatewayHealth | null>(null);
-  const [loading, setLoading] = React.useState(false);
+  const [ready, setReady] = React.useState<GatewayHealth | null>(null);
+  const [loading, setLoading] = React.useState(true);
   const [gatewayAccessBusy, setGatewayAccessBusy] = React.useState(false);
   const [gatewayApiBusy, setGatewayApiBusy] = React.useState(false);
   const [telegramTokenBusy, setTelegramTokenBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const showSkeleton = loading && !overview && !health && !gatewayAccess && !telegramBotToken;
+  const latest = React.useRef(0);
 
   const refresh = React.useCallback(async (opts?: { notify?: boolean }) => {
-    if (!wsUrl.trim()) return;
+    const id = ++latest.current;
     setLoading(true);
     setError(null);
-    try {
-      const [nextOverview, nextHealth, nextGatewayAccess, nextTelegramBotToken] = await Promise.all([
-        fetchAdminOverview(wsUrl),
-        gatewayFetchJson<GatewayHealth>(wsUrl, "/healthz"),
-        fetchGatewayApiAccessSettings(wsUrl),
-        fetchTelegramBotTokenSettings(wsUrl),
-      ]);
-      setOverview(nextOverview);
-      setHealth(nextHealth);
-      setGatewayAccess(nextGatewayAccess);
-      setGatewayBaseUrlDraft(nextGatewayAccess.gatewayOpenaiBaseUrl || "");
+    const [summary, live, readiness, api, telegram] = await Promise.allSettled([
+      fetchAdminOverview(wsUrl),
+      gatewayFetchJson<GatewayHealth>(wsUrl, "/healthz"),
+      gatewayFetchJson<GatewayHealth>(wsUrl, "/readyz"),
+      fetchGatewayApiAccessSettings(wsUrl),
+      fetchTelegramBotTokenSettings(wsUrl),
+    ]);
+    if (id !== latest.current) return;
+    setOverview(summary.status === "fulfilled" ? summary.value : null);
+    setHealth(live.status === "fulfilled" ? live.value : null);
+    setReady(readiness.status === "fulfilled" ? readiness.value : null);
+    setGatewayAccess(api.status === "fulfilled" ? api.value : null);
+    setTelegramBotToken(telegram.status === "fulfilled" ? telegram.value : null);
+    if (api.status === "fulfilled") {
+      setGatewayBaseUrlDraft(api.value.gatewayOpenaiBaseUrl || "");
       setGatewayApiKeyDraft("");
-      setTelegramBotToken(nextTelegramBotToken);
-    } catch (err) {
-      const message = (err as Error)?.message || String(err);
-      setError(message);
-      if (opts?.notify) {
-        toast.error(message);
-      }
-    } finally {
-      setLoading(false);
     }
+    const names = ["overview", "health", "readiness", "LLM API", "Telegram"];
+    const failures = [summary, live, readiness, api, telegram].flatMap((result, i) =>
+      result.status === "rejected" ? [names[i]] : []);
+    if (failures.length) setError(`Couldn’t load ${failures.join(", ")}. Refresh to retry.`);
+    else if (opts?.notify) toast.success("Settings refreshed");
+    setLoading(false);
   }, [wsUrl]);
 
   React.useEffect(() => {
-    if (!wsUrl.trim()) return;
-    const run = async () => {
-      await Promise.resolve();
-      await refresh({ notify: false });
-    };
-    void run();
-  }, [refresh, wsUrl]);
+    void Promise.resolve().then(() => refresh());
+    return () => { latest.current += 1; };
+  }, [refresh]);
 
   const toggleGatewayAccessDefault = React.useCallback(async () => {
     if (!wsUrl.trim()) return;
@@ -202,328 +201,127 @@ function AdminSettingsPage() {
     }
   }, [confirm, wsUrl]);
 
+  const apiBusy = loading || gatewayAccessBusy || gatewayApiBusy;
+  const telegramBusy = loading || telegramTokenBusy;
   return (
-    <ConsoleShell
-      title="Settings"
-      actions={
-        <div className="flex flex-wrap items-end gap-2">
-          <Input
-            value={wsUrl}
-            onValueChange={setWsUrl}
-            className="w-[min(30rem,100%)]"
-            placeholder="Gateway wss://.../ws"
-            spellCheck={false}
-          />
-          <Button type="button" variant="secondary" disabled={loading} onClick={() => void refresh({ notify: true })}>
-            <RefreshCw className={cn("h-4 w-4", loading ? "animate-spin" : null)} />
-            Refresh
-          </Button>
-        </div>
-      }
-    >
+    <ConsoleShell title="Settings" subtitle="Manage gateway access, integrations and the connection for this browser."
+      actions={<Button variant="secondary" disabled={apiBusy || telegramBusy} onClick={() => void refresh({ notify: true })}>
+        <RefreshCw className={cn(loading && "motion-safe:animate-spin")} /> Refresh
+      </Button>}>
       {confirmDialog}
-      {error ? <InlineError message={error} /> : null}
-
-      <div className="grid gap-4">
-        <MetricsSection title="Gateway overview">
-          {showSkeleton ? (
-            <>
-              {Array.from({ length: 4 }).map((_, index) => (
-                <div key={index} className="min-w-0 border-b border-black/10 py-3 dark:border-white/10">
-                  <Skeleton className="h-3 w-24 rounded-full" />
-                  <Skeleton className="mt-3 h-8 w-28" />
-                  <Skeleton className="mt-3 h-3 w-full max-w-[14rem]" />
+      {error && <InlineError message={error} />}
+      <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+        <div className="grid min-w-0 gap-5">
+          <ContentSection title="Gateway LLM API" icon={<Settings2 />} contentClassName="@container grid gap-5"
+            action={gatewayAccess && <Badge tone={gatewayAccess.gatewayOpenaiConfigured ? "success" : "default"}>
+              {gatewayAccess.gatewayOpenaiConfigured ? "Configured" : "Not configured"}
+            </Badge>}>
+            {!gatewayAccess ? <Unavailable loading={loading} /> : <>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-muted/40 p-4">
+                <div className="space-y-1">
+                  <p className="text-sm font-medium">Default access is {gatewayAccess.gatewayOpenaiDefaultEnabled ? "on" : "off"}</p>
+                  <p className="text-xs text-muted-foreground">Overrides · {formatInt(gatewayAccess.allowOverrideCount)} allow · {formatInt(gatewayAccess.denyOverrideCount)} deny</p>
                 </div>
-              ))}
-            </>
-          ) : (
-            <>
-              <Stat
-                label="Gateway health"
-                value={health?.ok ? "Healthy" : "Unknown"}
-                tone={health?.ok ? "primary" : "default"}
-              />
-              <Stat label="Gateway version" value={overview?.version || "unknown"} />
-              <Stat label="Tracked users" value={formatInt(overview?.totals.userCount)} />
-              <Stat label="Live sessions" value={formatInt(overview?.totals.sessionCount)} />
-            </>
-          )}
-        </MetricsSection>
-
-        <div className="grid gap-6">
-          <section className="space-y-4">
-            <ContentSection
-              title="Gateway LLM API"
-              action={
-                <Button
-                  type="button"
-                  variant={gatewayAccess?.gatewayOpenaiDefaultEnabled ? "destructive" : "secondary"}
-                  disabled={gatewayAccessBusy || !gatewayAccess}
-                  onClick={() => void toggleGatewayAccessDefault()}
-                >
-                  {gatewayAccessBusy
-                    ? "Saving…"
-                    : gatewayAccess?.gatewayOpenaiDefaultEnabled
-                      ? "Disable default"
-                      : "Enable default"}
+                <Button variant="secondary" disabled={apiBusy} onClick={() => void toggleGatewayAccessDefault()}>
+                  {gatewayAccessBusy ? "Saving…" : gatewayAccess.gatewayOpenaiDefaultEnabled ? "Disable default" : "Enable default"}
                 </Button>
-              }
-            >
-              {showSkeleton ? (
-                <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
-                  {Array.from({ length: 4 }).map((_, index) => (
-                    <div
-                      key={index}
-                      className="min-w-0 border-l border-black/10 dark:border-white/10 py-1.5 pl-3"
-                    >
-                      <Skeleton className="h-3 w-20 rounded-full" />
-                      <Skeleton className="mt-3 h-5 w-24" />
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="grid gap-4">
-                  <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
-                    <Fact
-                      label="Default access"
-                      value={
-                        gatewayAccess
-                          ? gatewayAccess.gatewayOpenaiDefaultEnabled
-                            ? "on"
-                            : "off"
-                          : "unknown"
-                      }
-                    />
-                    <Fact label="API key" value={gatewayAccess?.gatewayOpenaiApiKeyMasked || "missing"} mono />
-                    <Fact label="Base source" value={gatewayAccess?.gatewayOpenaiBaseUrlSource || "unknown"} />
-                    <Fact
-                      label="Overrides"
-                      value={
-                        gatewayAccess
-                          ? `${formatInt(gatewayAccess.allowOverrideCount)} allow · ${formatInt(gatewayAccess.denyOverrideCount)} deny`
-                          : "unknown"
-                      }
-                    />
-                  </div>
-                  {gatewayAccess?.gatewayOpenaiApiKeyError ? <InlineError message={gatewayAccess.gatewayOpenaiApiKeyError} /> : null}
-                  <form
-                    className="grid gap-3"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void saveGatewayApi();
-                    }}
-                  >
-                    <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
-                      <div className="grid gap-1.5">
-                        <label htmlFor="gateway-openai-base-url" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
-                          Base URL
-                        </label>
-                        <Input
-                          id="gateway-openai-base-url"
-                          type="url"
-                          value={gatewayBaseUrlDraft}
-                          onValueChange={setGatewayBaseUrlDraft}
-                          placeholder="https://api.openai.com/v1"
-                          autoComplete="off"
-                          spellCheck={false}
-                        />
-                      </div>
-                      <div className="grid gap-1.5">
-                        <label htmlFor="gateway-openai-api-key" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
-                          API key
-                        </label>
-                        <Input
-                          id="gateway-openai-api-key"
-                          type="password"
-                          value={gatewayApiKeyDraft}
-                          onValueChange={setGatewayApiKeyDraft}
-                          placeholder={gatewayAccess?.hasStoredGatewayOpenaiApiKey ? "Replace stored key" : "Set API key"}
-                          autoComplete="off"
-                          spellCheck={false}
-                        />
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Button type="submit" disabled={gatewayApiBusy || !gatewayBaseUrlDraft.trim()}>
-                        <Save className="h-4 w-4" />
-                        {gatewayApiBusy ? "Saving…" : "Save API"}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        disabled={gatewayApiBusy || !gatewayAccess?.hasStoredGatewayOpenaiApiKey}
-                        onClick={() => void clearGatewayApiKey()}
-                      >
-                        <KeyRound className="h-4 w-4" />
-                        Clear key
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        disabled={gatewayApiBusy || !gatewayAccess?.hasStoredGatewayOpenaiBaseUrl}
-                        onClick={() => void clearGatewayBaseUrl()}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                        Clear URL
-                      </Button>
-                    </div>
-                  </form>
-                  <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
-                    <Fact label="Responses URL" value={gatewayAccess?.gatewayOpenaiResponsesUrl || "—"} mono />
-                    <Fact label="Models URL" value={gatewayAccess?.gatewayOpenaiModelsUrl || "—"} mono />
-                  </div>
-                </div>
-              )}
-            </ContentSection>
-
-            <ContentSection
-              title="Telegram Bot"
-              action={
-                <p className="text-xs text-neutral-600 dark:text-neutral-400">
-                  Token source · {telegramBotToken?.source || "unknown"}
-                </p>
-              }
-            >
-              {showSkeleton ? (
-                <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
-                  {Array.from({ length: 3 }).map((_, index) => (
-                    <div
-                      key={index}
-                      className="min-w-0 border-l border-black/10 dark:border-white/10 py-1.5 pl-3"
-                    >
-                      <Skeleton className="h-3 w-24 rounded-full" />
-                      <Skeleton className="mt-3 h-5 w-28" />
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="grid gap-4">
-                  <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
-                    <Fact label="Status" value={telegramBotToken?.configured ? "configured" : "missing"} />
-                    <Fact label="Active token" value={telegramBotToken?.tokenMasked || "—"} mono />
-                    <Fact
-                      label="Saved override"
-                      value={telegramBotToken?.hasStoredToken ? telegramBotToken.storedTokenMasked || "stored" : "none"}
-                      mono
-                    />
-                  </div>
-                  {telegramBotToken?.error ? <InlineError message={telegramBotToken.error} /> : null}
-                  <form
-                    className="grid gap-2 @2xl:grid-cols-[minmax(0,1fr)_auto_auto]"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void saveTelegramToken();
-                    }}
-                  >
-                    <Input
-                      type="password"
-                      value={telegramTokenDraft}
-                      onValueChange={setTelegramTokenDraft}
-                      placeholder="123456789:AA..."
-                      autoComplete="off"
-                      spellCheck={false}
-                    />
-                    <Button type="submit" disabled={telegramTokenBusy}>
-                      <Save className="h-4 w-4" />
-                      {telegramTokenBusy ? "Saving…" : "Save token"}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={telegramTokenBusy || !telegramBotToken?.hasStoredToken}
-                      onClick={() => void clearTelegramToken()}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                      Clear
-                    </Button>
-                  </form>
-                </div>
-              )}
-            </ContentSection>
-
-            <ContentSection title="Connection" >
-              {showSkeleton ? (
-                <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
-                  {Array.from({ length: 6 }).map((_, index) => (
-                    <div
-                      key={index}
-                      className="min-w-0 border-l border-black/10 dark:border-white/10 py-1.5 pl-3"
-                    >
-                      <Skeleton className="h-3 w-24 rounded-full" />
-                      <Skeleton className="mt-3 h-5 w-full" />
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
-                  <Fact label="WebSocket" value={wsUrl || "—"} mono />
-                  <Fact label="Version" value={overview?.version || "unknown"} />
-                  <Fact label="Health" value={health?.ok ? "ok" : "unknown"} />
-                  <Fact label="Auth" value="token" />
-                  <Fact label="Ledger" value="/openai/v1/responses" mono />
-                  <Fact label="Origin" value="same host" />
-                </div>
-              )}
-            </ContentSection>
-          </section>
-
-          <section className="space-y-4">
-            <ContentSection title="Checks">
-              <div className="space-y-3">
-                <ContractRow label="Gateway health" ok={Boolean(health?.ok)} detail="GET /healthz" />
-                <ContractRow label="Admin overview" ok={Boolean(overview?.ok)} detail="GET /admin/overview" />
-                <ContractRow
-                  label="Telegram bot"
-                  ok={Boolean(telegramBotToken?.configured)}
-                  detail="GET /admin/settings/telegram-bot-token"
-                />
-                <ContractRow
-                  label="Usage ledger"
-                  ok={Boolean(overview?.usageTotal)}
-                  detail="GET /admin/usage"
-                />
               </div>
-            </ContentSection>
+              {gatewayAccess.gatewayOpenaiApiKeyError && <InlineError message={gatewayAccess.gatewayOpenaiApiKeyError} />}
+              <form className="grid min-w-0 gap-4" onSubmit={(event) => { event.preventDefault(); void saveGatewayApi(); }}>
+                <div className="grid min-w-0 gap-4 @xl:grid-cols-2">
+                  <label className="field">Base URL
+                    <Input id="gateway-openai-base-url" type="url" size="lg" required disabled={apiBusy}
+                      value={gatewayBaseUrlDraft} onValueChange={setGatewayBaseUrlDraft}
+                      placeholder="https://api.openai.com/v1" autoComplete="off" spellCheck={false} />
+                  </label>
+                  <label className="field">API key
+                    <Input id="gateway-openai-api-key" type="password" size="lg" value={gatewayApiKeyDraft} disabled={apiBusy}
+                      onValueChange={setGatewayApiKeyDraft} autoComplete="new-password" spellCheck={false}
+                      placeholder={gatewayAccess.gatewayOpenaiApiKeyMasked || "Set API key"} />
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="submit" disabled={apiBusy || !gatewayBaseUrlDraft.trim()}><Save />{gatewayApiBusy ? "Saving…" : "Save API"}</Button>
+                  <Button variant="ghost" disabled={apiBusy || !gatewayAccess.hasStoredGatewayOpenaiApiKey} onClick={() => void clearGatewayApiKey()}>
+                    <KeyRound />Clear key
+                  </Button>
+                  <Button variant="ghost" disabled={apiBusy || !gatewayAccess.hasStoredGatewayOpenaiBaseUrl} onClick={() => void clearGatewayBaseUrl()}>
+                    <Trash2 />Clear URL
+                  </Button>
+                </div>
+              </form>
+              <div className="grid min-w-0 gap-4 border-t pt-5 @lg:grid-cols-2">
+                <Fact label="Base URL source" value={gatewayAccess.gatewayOpenaiBaseUrlSource || "—"} />
+                <Fact label="Key source" value={gatewayAccess.gatewayOpenaiApiKeySource || "—"} />
+                <Fact label="Responses URL" value={gatewayAccess.gatewayOpenaiResponsesUrl || "—"} mono />
+                <Fact label="Models URL" value={gatewayAccess.gatewayOpenaiModelsUrl || "—"} mono />
+              </div>
+            </>}
+          </ContentSection>
+          <ContentSection title="Telegram Bot" icon={<Send />} contentClassName="@container grid gap-5"
+            action={telegramBotToken && <Badge tone={telegramBotToken.configured ? "success" : "default"}>
+              {telegramBotToken.configured ? "Configured" : "Not configured"}
+            </Badge>}>
+            {!telegramBotToken ? <Unavailable loading={loading} /> : <>
+              <div className="grid min-w-0 gap-4 @lg:grid-cols-3">
+                <Fact label="Token source" value={telegramBotToken.source} />
+                <Fact label="Active token" value={telegramBotToken.tokenMasked || "—"} mono />
+                <Fact label="Saved override" value={telegramBotToken.hasStoredToken ? telegramBotToken.storedTokenMasked || "Stored" : "None"} mono />
+              </div>
+              {telegramBotToken.error && <InlineError message={telegramBotToken.error} />}
+              <form className="flex min-w-0 flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); void saveTelegramToken(); }}>
+                <label className="field min-w-[min(14rem,100%)] flex-1">Bot token
+                  <Input type="password" value={telegramTokenDraft} onValueChange={setTelegramTokenDraft}
+                    disabled={telegramBusy} placeholder="Enter a new token" autoComplete="new-password" spellCheck={false} />
+                </label>
+                <Button type="submit" disabled={telegramBusy || !telegramTokenDraft.trim()}><Save />{telegramTokenBusy ? "Saving…" : "Save token"}</Button>
+                <Button variant="ghost" disabled={telegramBusy || !telegramBotToken.hasStoredToken} onClick={() => void clearTelegramToken()}><Trash2 />Clear</Button>
+              </form>
+            </>}
+          </ContentSection>
+        </div>
 
-            <ContentSection title="Deploy">
-              {showSkeleton ? (
-                <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
-                  {Array.from({ length: 4 }).map((_, index) => (
-                    <div
-                      key={index}
-                      className="min-w-0 border-l border-black/10 dark:border-white/10 py-1.5 pl-3"
-                    >
-                      <Skeleton className="h-3 w-24 rounded-full" />
-                      <Skeleton className="mt-3 h-5 w-32" />
-                    </div>
-                  ))}
-                </div>
-              ) : overview ? (
-                <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
-                  <Fact label="Tracked agents" value={formatInt(overview.totals.agentCount)} />
-                  <Fact label="Channels" value={formatInt(overview.totals.channelCount)} />
-                  <Fact label="24h requests" value={formatInt(overview.usage24h.requestCount)} />
-                  <Fact label="24h tokens" value={formatInt(overview.usage24h.totalTokens)} />
-                </div>
-              ) : (
-                <EmptyState title="No overview" />
-              )}
-            </ContentSection>
-          </section>
+        <div className="grid min-w-0 gap-5">
+          <ContentSection title="Connection" icon={<Cable />} contentClassName="grid gap-3">
+            <GatewayField key={wsUrl} value={wsUrl} />
+            <p className="text-xs leading-relaxed text-muted-foreground">Applies to this browser. Switching servers requires a new sign-in.</p>
+          </ContentSection>
+          <ContentSection title="Service checks" icon={<Activity />} contentClassName="-my-2 divide-y">
+            <Check label="Gateway health" path="/healthz" ok={health?.ok} loading={loading} />
+            <Check label="Readiness" path="/readyz" ok={ready?.ok} loading={loading} />
+            <Check label="Admin overview" path="/admin/overview" ok={overview?.ok} loading={loading} />
+            <Check label="LLM API settings" path="/admin/settings/gateway-api-access" ok={gatewayAccess?.ok} loading={loading} />
+            <Check label="Telegram settings" path="/admin/settings/telegram-bot-token" ok={telegramBotToken?.ok} loading={loading} />
+          </ContentSection>
+          <ContentSection title="Gateway activity" icon={<ChartColumn />}
+            action={overview?.version && <Badge tone="default">{overview.version}</Badge>}>
+            {!overview ? <Unavailable loading={loading} /> : <div className="grid min-w-0 grid-cols-2 gap-4">
+              <Fact label="Users" value={formatInt(overview.totals.userCount)} />
+              <Fact label="Live sessions" value={formatInt(overview.totals.sessionCount)} />
+              <Fact label="Agents" value={formatInt(overview.totals.agentCount)} />
+              <Fact label="Channels" value={formatInt(overview.totals.channelCount)} />
+              <Fact label="24h requests" value={formatInt(overview.usage24h.requestCount)} />
+              <Fact label="24h tokens" value={formatInt(overview.usage24h.totalTokens)} />
+            </div>}
+          </ContentSection>
         </div>
       </div>
     </ConsoleShell>
   );
 }
 
-function ContractRow({ label, ok, detail }: { label: string; ok: boolean; detail: string }) {
+function Unavailable({ loading }: { loading: boolean }) {
+  return loading ? <Skeleton className="h-32 rounded-xl" /> : <EmptyState title="Settings unavailable" />;
+}
+
+function Check({ label, path, ok, loading }: { label: string; path: string; ok?: boolean; loading: boolean }) {
   return (
-    <div className="grid gap-2 border-b border-black/10 py-3 dark:border-white/10">
-      <p className="font-medium">{label}</p>
-      <p className={cn("text-xs", ok ? "text-emerald-700 dark:text-emerald-400" : "text-neutral-600 dark:text-neutral-400")}>
-        {ok ? "Available" : "Unavailable"}
-      </p>
-      <code className="text-xs text-neutral-600 dark:text-neutral-400">{detail}</code>
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 py-3">
+      <div className="min-w-0 flex-1 basis-36">
+        <p className="text-sm font-medium">{label}</p>
+        <code className="text-xs wrap-anywhere text-muted-foreground">GET {path}</code>
+      </div>
+      {loading ? <Skeleton className="h-5 w-16" /> : <Badge tone={ok ? "success" : "danger"}>{ok ? "Available" : "Failed"}</Badge>}
     </div>
   );
 }

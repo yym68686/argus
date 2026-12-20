@@ -1,20 +1,22 @@
 "use client";
 
 import * as React from "react";
-import { Check, Copy, KeyRound, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Cable, Check, Copy, KeyRound, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { copyText } from "@/components/argus-ui/clipboard";
 import { toast } from "@/components/argus-ui/notifications";
 
+import { BorderBeam } from "@/components/magicui/border-beam";
 import { FormDialog } from "@/components/argus-ui/form-dialog";
 import { RecordRow } from "@/components/argus-ui/record-menu";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { useAuth } from "@/components/admin-gate";
-import { Badge, EmptyState, Fact, InlineError, ContentSection } from "@/components/console-primitives";
+import { Badge, EmptyState, Fact, InlineError, ContentSection, Skeleton } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input } from "@/components/argus-ui/controls";
 import type { AdminChannelEntry } from "@/lib/admin";
 import type { IssuedDeveloperApiKey } from "@/lib/auth";
 import { formatWhen } from "@/lib/format";
-import { consumeJustIssuedDeveloperKey, useGatewayWsUrlState } from "@/lib/gateway";
+import { loadJustIssuedDeveloperKey, storeJustIssuedDeveloperKey, useGatewayWsUrlState } from "@/lib/gateway";
 import {
   createMyDeveloperKey,
   clearMyChannelKey,
@@ -70,14 +72,18 @@ export default function ApiKeysPage() {
   const selectedChannelIdRef = React.useRef("");
   const detailTrigger = React.useRef<HTMLButtonElement | null>(null);
   const addProviderTrigger = React.useRef<HTMLButtonElement>(null);
-  const [loading, setLoading] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [developerKeyName, setDeveloperKeyName] = React.useState("default");
   const [revealedKey, setRevealedKey] = React.useState<(DeveloperKeyEntry & { token: string }) | null>(() => {
-    const justIssued = consumeJustIssuedDeveloperKey<IssuedDeveloperApiKey>();
+    const justIssued = loadJustIssuedDeveloperKey<IssuedDeveloperApiKey>();
     return justIssued?.token ? justIssued : null;
   });
+
+  React.useEffect(() => {
+    if (revealedKey) storeJustIssuedDeveloperKey(null);
+  }, [revealedKey]);
 
   const [nameDraft, setNameDraft] = React.useState("");
   const [keyDraft, setKeyDraft] = React.useState("");
@@ -121,14 +127,6 @@ export default function ApiKeysPage() {
     setKeyDraft("");
     setError(null);
   }
-
-  const copyText = React.useCallback((text: string, label: string) => {
-    if (!text.trim()) return;
-    void navigator.clipboard.writeText(text).then(
-      () => toast.success(`${label} copied`),
-      () => toast.error("Copy failed")
-    );
-  }, []);
 
   const resetNewChannelDraft = React.useCallback(() => {
     setNewName("");
@@ -207,6 +205,7 @@ export default function ApiKeysPage() {
     try {
       const result = await revokeMyDeveloperKey(wsUrl, keyId);
       setDeveloperKeysState(result);
+      setRevealedKey((entry) => entry?.keyId === keyId ? null : entry);
       toast.success("Argus API key revoked");
     } catch (nextError) {
       const message = (nextError as Error)?.message || String(nextError);
@@ -351,95 +350,65 @@ export default function ApiKeysPage() {
   if (!user) return null;
 
   return (
-    <ConsoleShell title="API Keys">
-      {error && !selectedChannel ? <InlineError message={error} /> : null}
-
-      <div className="grid gap-4">
-        <ContentSection title={user.email || user.username || `User ${user.userId}`} >
-          <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
-            <Fact label="Default Provider" value={channelsState?.currentChannel?.name || "—"} />
-            <Fact label="Providers" value={String(channels.length)} />
-            <Fact label="Ready" value={`${readyCount}/${channels.length || 0}`} />
-            <Fact label="Provider Keys" value={String(keyedCount)} />
-            <Fact label="Argus API keys" value={String(developerKeysState?.counts.apiKeys ?? developerKeys.length)} />
-          </div>
-        </ContentSection>
-
-        {revealedKey ? (
-          <ContentSection
-            title="New Argus API key"
-            action={
-              <Button type="button" size="sm" variant="secondary" onClick={() => copyText(revealedKey.token, "Argus API key")}>
-                <Copy className="h-4 w-4" />
-                Copy
-              </Button>
-            }
-          >
-            <div className="grid gap-3">
-              <div className="border-l-2 border-blue-600 px-3 py-2 text-sm text-neutral-900 dark:border-blue-400 dark:text-white">
-                This token is shown once. Save it in your application config now.
-              </div>
-              <Fact label={revealedKey.name || "Argus API key"} value={revealedKey.token} mono />
-            </div>
-          </ContentSection>
-        ) : null}
-
-        <ContentSection
-          title="Argus API keys"
-          action={
-            <div className="grid gap-2 @lg:grid-cols-[minmax(11rem,1fr)_auto]">
-              <label htmlFor="developer-key-name" className="sr-only">
-                Argus API key name
-              </label>
-              <Input
-                id="developer-key-name"
-                name="developer-key-name"
-                value={developerKeyName}
-                onValueChange={setDeveloperKeyName}
-                placeholder="default…"
-                autoComplete="off"
-                spellCheck={false}
-                className="w-full"
-              />
-              <Button type="button" disabled={loading || saving} onClick={() => void createDeveloperKey()}>
-                <Plus className="h-4 w-4" />
-                Create Argus API Key
-              </Button>
-            </div>
-          }
-        >
-          {developerKeys.length ? (
-            <div className="space-y-2">
-              {developerKeys.map((key) => (
-                <div key={key.keyId} className="grid gap-3 @lg:grid-cols-[minmax(0,1fr)_auto] @lg:items-start border-b border-black/10 py-3 dark:border-white/10">
-                  <div className="min-w-0">
-                    <div className="truncate font-medium text-neutral-900 dark:text-white">{key.name}</div>
-                    <div className="mt-1 truncate text-xs text-neutral-600 dark:text-neutral-400">{key.keyId}</div>
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <Badge tone={key.active ? "success" : "default"}>{key.active ? "active" : "revoked"}</Badge>
-                      {key.tokenPreview ? <Badge tone="default">{key.tokenPreview}</Badge> : null}
-                      {key.lastUsedAtMs ? <Badge tone="default">used {formatWhen(key.lastUsedAtMs)}</Badge> : null}
-                      {key.expiresAtMs ? <Badge tone="warning">expires {formatWhen(key.expiresAtMs)}</Badge> : null}
+    <ConsoleShell title="API Keys" actions={
+      <Button variant="secondary" disabled={loading || saving} onClick={() => void refresh({ notify: true })}>
+        <RefreshCw className={cn(loading && "motion-safe:animate-spin")} />Refresh
+      </Button>
+    }>
+      {error && !selectedChannel && !addingChannel && <InlineError message={error} />}
+      {revealedKey && <section aria-label="New Argus API key" className="panel relative grid gap-3 overflow-hidden border-primary/35 p-5">
+        <BorderBeam size={100} colorFrom="#ffbb88" colorTo="#ff8047" />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold">New Argus API key</h2>
+          <Button size="sm" variant="ghost" aria-label="Dismiss new API key" onClick={() => setRevealedKey(null)}><X />Dismiss</Button>
+        </div>
+        <p className="text-sm text-muted-foreground">Save this key now. You won’t be able to see it again after leaving this page.</p>
+        <div className="flex min-w-0 flex-wrap items-center gap-3 rounded-lg bg-canvas p-3">
+          <code className="min-w-0 flex-1 font-mono text-[13px] break-all select-all">{revealedKey.token}</code>
+          <Button size="sm" variant="secondary" onClick={() => copyText(revealedKey.token, "Argus API key")}><Copy />Copy</Button>
+        </div>
+      </section>}
+      <div className="grid min-w-0 items-start gap-5 @4xl:grid-cols-2">
+        <ContentSection title="Argus API keys" icon={<KeyRound />} subtitle="Use these keys to connect apps to Argus.">
+          <form className="mb-5 flex flex-wrap items-end gap-2 border-b pb-5" onSubmit={(event) => {
+            event.preventDefault();
+            if (!saving && !loading) void createDeveloperKey();
+          }}>
+            <label className="field min-w-32 flex-1" htmlFor="developer-key-name">Key name
+              <Input id="developer-key-name" name="developer-key-name" value={developerKeyName}
+                onValueChange={setDeveloperKeyName} placeholder="e.g. Development" autoComplete="off" spellCheck={false} />
+            </label>
+            <Button type="submit" disabled={loading || saving}><Plus />Create key</Button>
+          </form>
+          {loading && !developerKeysState ? <Skeleton className="h-24" /> : developerKeys.length ? (
+            <ul className="record-stack">
+              {developerKeys.map((key) => {
+                const active = key.active !== false && !key.revokedAtMs;
+                return (
+                  <li key={key.keyId} className="record-item">
+                    <div className="grid min-w-0 flex-1 gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium wrap-anywhere">{key.name}</span>
+                        <Badge tone={active ? "success" : "default"}>{active ? "active" : "revoked"}</Badge>
+                      </div>
+                      <p className="font-mono text-xs text-muted-foreground">{key.keyId}{key.tokenPreview && " · " + key.tokenPreview}</p>
+                      {key.lastUsedAtMs && <p className="text-xs text-muted-foreground">Last used {formatWhen(key.lastUsedAtMs)}</p>}
+                      {key.expiresAtMs && <p className="text-xs text-warning">Expires {formatWhen(key.expiresAtMs)}</p>}
                     </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {!key.active ? null : (
-                      <Button type="button" size="sm" variant="destructive" disabled={loading || saving} onClick={(event) => void revokeDeveloperKey(key.keyId, event.currentTarget)}>
-                        <Trash2 className="h-4 w-4" />
-                        Revoke
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <EmptyState title="No Argus API keys" />
-          )}
+                    {active && <Button size="sm" variant="destructive" disabled={loading || saving}
+                      onClick={(event) => void revokeDeveloperKey(key.keyId, event.currentTarget)}>
+                      <Trash2 />Revoke
+                    </Button>}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : <EmptyState title="No Argus API keys" icon={<KeyRound />} />}
         </ContentSection>
 
         <ContentSection
-          title="LLM providers"
+          title="LLM providers" icon={<Cable />}
+          subtitle="Manage the upstream services your agents use."
           action={
             <Button
               ref={addProviderTrigger}
@@ -455,7 +424,12 @@ export default function ApiKeysPage() {
             </Button>
           }
         >
-          <FormDialog title="Add provider" open={addingChannel} busy={saving} onOpenChange={(open) => {
+          <div className="mb-5 grid grid-cols-2 gap-4 border-b pb-5 @2xl:grid-cols-3">
+            <Fact label="Default provider" value={channelsState?.currentChannel?.name || "—"} />
+            <Fact label="Ready" value={`${readyCount} / ${channels.length}`} />
+            <Fact label="Provider keys" value={String(keyedCount)} />
+          </div>
+          <FormDialog finalFocus={() => addProviderTrigger.current} title="Add provider" open={addingChannel} busy={saving} onOpenChange={(open) => {
             setAddingChannel(open);
             if (!open) resetNewChannelDraft();
           }}>
@@ -474,7 +448,7 @@ export default function ApiKeysPage() {
                   label="Provider"
                   value={newName}
                   onValueChange={setNewName}
-                  placeholder="0-0.pro…"
+                  placeholder="Provider name"
                   autoComplete="off"
                   spellCheck={false}
                 />
@@ -484,7 +458,7 @@ export default function ApiKeysPage() {
                   label="Base URL"
                   value={newBaseUrl}
                   onValueChange={setNewBaseUrl}
-                  placeholder="https://api.openai.com/v1…"
+                  placeholder="https://api.openai.com/v1"
                   type="url"
                   autoComplete="off"
                   spellCheck={false}
@@ -522,12 +496,12 @@ export default function ApiKeysPage() {
             </form>
           </FormDialog>
 
-          {channels.length ? (
-            <ul>
+          {loading && !channelsState ? <Skeleton className="h-24" /> : channels.length ? (
+            <ul className="record-stack">
               {channels.map((channel) => {
                 const status = providerStatus(channel);
                 return (
-                  <RecordRow key={channel.channelId} label={channel.name} id={channel.channelId}
+                  <RecordRow icon={<Cable />} key={channel.channelId} label={channel.name} id={channel.channelId}
                     onView={(trigger) => openChannel(channel, trigger)}>
                     {channel.selected ? <Badge tone="primary">default</Badge> : null}
                     <Badge tone={status.tone}>{status.label}</Badge>
@@ -538,7 +512,7 @@ export default function ApiKeysPage() {
                 );
               })}
             </ul>
-          ) : <EmptyState title="No providers" />}
+          ) : <EmptyState title="No providers" body="Add a provider to configure its endpoint and API key." icon={<Cable />} />}
         </ContentSection>
       </div>
 
@@ -553,15 +527,12 @@ export default function ApiKeysPage() {
         {selectedChannel ? (
           <div className="grid min-w-0 gap-6">
             {error ? <InlineError message={error} /> : null}
-            <div className="grid gap-3 border-b border-black/10 pb-4 dark:border-white/10">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 border-b pb-4">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="min-w-0 truncate text-[clamp(1.45rem,2vw,2rem)] font-semibold tracking-tight text-neutral-900 dark:text-white">
-                    {selectedChannel.name}
-                  </h2>
                   <Badge tone="default">{channelKind(selectedChannel)}</Badge>
                 </div>
-                <div className="mt-2 truncate font-mono text-xs text-neutral-600 dark:text-neutral-400">
+                <div className="mt-2 wrap-anywhere font-mono text-xs text-muted-foreground">
                   {selectedChannel.baseUrl || "No base URL"}
                 </div>
               </div>
@@ -587,7 +558,7 @@ export default function ApiKeysPage() {
                     variant="ghost"
                     disabled={loading || saving}
                     onClick={(event) => void removeChannel(event.currentTarget)}
-                    className="text-red-700 dark:text-red-300 hover:border-red-600/48 dark:hover:border-red-400/48 hover:bg-red-600/10"
+                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                   >
                     <Trash2 className="h-4 w-4" />
                     Delete Provider
@@ -596,11 +567,11 @@ export default function ApiKeysPage() {
               </div>
             </div>
 
-            <div className="grid gap-6">
-              <div className="grid content-start gap-5">
+            <div className="grid min-w-0 gap-6 @2xl:grid-cols-2">
+              <div className="grid min-w-0 content-start gap-5">
                 <div>
                   <SectionHeading title="Status" />
-                  <dl className="mt-3 divide-y divide-border/54 border-y border-black/10 dark:border-white/10">
+                  <dl className="mt-3 rounded-xl border bg-canvas/60 px-4">
                     <DetailRow label="State" value={selectedChannel.ready ? "ready" : selectedChannel.reason || "pending"} />
                     <DetailRow label="Provider ID" value={selectedChannel.channelId} mono />
                     <DetailRow label="Type" value={channelKind(selectedChannel)} />
@@ -617,9 +588,9 @@ export default function ApiKeysPage() {
                     }}
                   >
                     <SectionHeading title="Provider name" />
-                    <div className="grid gap-2 @4xl:grid-cols-[minmax(0,1fr)_auto]">
+                    <div className="grid gap-2">
                       <Input
-                        id="selected-channel-name"
+                        id="selected-channel-name" aria-label="Provider name"
                         name="selected-channel-name"
                         value={nameDraft}
                         onValueChange={setNameDraft}
@@ -641,7 +612,7 @@ export default function ApiKeysPage() {
               </div>
 
               <form
-                className="grid content-start gap-4 border-t border-black/10 pt-5 dark:border-white/10"
+                className="grid min-w-0 content-start gap-4 rounded-xl bg-canvas p-4"
                 onSubmit={(event) => {
                   event.preventDefault();
                   void saveKey();
@@ -650,8 +621,8 @@ export default function ApiKeysPage() {
                 <div className="grid gap-3">
                   <div>
                     <SectionHeading title="Provider API key" />
-                    <div className="mt-1 text-sm text-neutral-600 dark:text-neutral-400">
-                      Stored: {selectedChannel.apiKeyMasked || (selectedChannel.hasApiKey ? "set" : "none")}
+                    <div className="mt-1 text-sm text-muted-foreground">
+                      Stored key · {selectedChannel.apiKeyMasked || (selectedChannel.hasApiKey ? "set" : "none")}
                     </div>
                   </div>
                   {selectedChannel.canClearKey ? (
@@ -663,10 +634,10 @@ export default function ApiKeysPage() {
 
                 {selectedChannel.canSetKey ? (
                   <div className="grid gap-2">
-                    <label htmlFor="selected-channel-api-key" className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                    <label htmlFor="selected-channel-api-key" className="text-xs font-medium text-muted-foreground">
                       New API key
                     </label>
-                    <div className="grid gap-2 @4xl:grid-cols-[minmax(0,1fr)_auto]">
+                    <div className="grid gap-2">
                       <Input
                         id="selected-channel-api-key"
                         name="selected-channel-api-key"
@@ -684,7 +655,7 @@ export default function ApiKeysPage() {
                     </div>
                   </div>
                 ) : (
-                  <div className="text-sm leading-6 text-neutral-600 dark:text-neutral-400">
+                  <div className="text-sm leading-6 text-muted-foreground">
                     This provider is managed by the gateway.
                   </div>
                 )}
@@ -699,14 +670,14 @@ export default function ApiKeysPage() {
 }
 
 function SectionHeading({ title }: { title: string }) {
-  return <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-neutral-600 dark:text-neutral-400">{title}</h3>;
+  return <h3 className="text-[15px] font-semibold tracking-tight">{title}</h3>;
 }
 
 function DetailRow({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div className="grid gap-2 @lg:grid-cols-[7rem_minmax(0,1fr)] border-b border-black/10 py-3 dark:border-white/10">
-      <dt className="text-xs font-medium text-neutral-600 dark:text-neutral-400">{label}</dt>
-      <dd className={cn("min-w-0 break-words text-sm font-medium leading-6 text-neutral-900 dark:text-white", mono ? "font-mono text-[12.5px]" : null)}>
+    <div className="grid gap-2 border-b py-3 last:border-0">
+      <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
+      <dd className={cn("min-w-0 break-words text-sm font-medium leading-6 text-foreground", mono ? "font-mono text-[12.5px]" : null)}>
         {value}
       </dd>
     </div>
@@ -721,15 +692,10 @@ function LabeledInput({
 }: React.ComponentProps<typeof Input> & { id: string; label: string }) {
   return (
     <div className={cn("grid gap-1.5", className)}>
-      <label htmlFor={id} className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
+      <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
         {label}
       </label>
       <Input id={id} {...props} />
     </div>
   );
-}
-
-function ChannelStatusDot({ channel }: { channel: AdminChannelEntry }) {
-  const state = channel.ready ? "ok" : channel.hasApiKey ? "warn" : "idle";
-  return <span aria-hidden className="inline-block size-1.5 rounded-full bg-neutral-400 data-[state=ok]:bg-green-600 dark:data-[state=ok]:bg-green-400 data-[state=warn]:bg-amber-500 mt-1" data-state={state} />;
 }

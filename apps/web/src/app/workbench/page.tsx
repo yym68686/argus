@@ -1,9 +1,10 @@
 "use client";
 
 import React from "react";
-import { CheckCircle2, RefreshCw, SquarePen, XCircle } from "lucide-react";
+import { Cable, MessageSquare, RefreshCw, SquarePen } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { copyText } from "@/components/argus-ui/clipboard";
 import { toast } from "@/components/argus-ui/notifications";
 
 import { useConfirmDialog } from "@/components/confirm-dialog";
@@ -12,9 +13,13 @@ import { ConsoleFrame } from "@/components/console-shell";
 import { cn } from "@/lib/utils";
 import { Button, Input, Select } from "@/components/argus-ui/controls";
 import { Disclosure } from "@/components/argus-ui/disclosure";
-import { Fact, ContentSection } from "@/components/console-primitives";
+import { ArgusMark } from "@/components/argus-ui/brand";
+import { GatewayField } from "@/components/argus-ui/gateway-field";
+import { GridPattern } from "@/components/magicui/grid-pattern";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Badge, Fact, ContentSection } from "@/components/console-primitives";
 import { ChatComposer, WorkbenchHistory, type SessionRow, type ThreadRow } from "./workbench-view";
-import { buildGatewayHeaders, useGatewayWsUrlState, withGatewayAdminToken } from "@/lib/gateway";
+import { buildGatewayHeaders, httpBaseFromWsUrl, stripSessionFromWsUrl, useGatewayWsUrlState, withGatewayAdminToken } from "@/lib/gateway";
 
 const ARGUS_WEB_VERSION = process.env.NEXT_PUBLIC_ARGUS_VERSION || "0.0.0";
 const USER_NO_TEXT_TOKEN = "NO_TEXT";
@@ -47,8 +52,6 @@ interface RpcNotification {
 type AnyWireMessage = Partial<RpcRequest & RpcResponse & RpcNotification>;
 
 type ApprovalPolicy = "never" | "on-request" | "on-failure" | "untrusted";
-
-type ToolMessageKind = "commandExecution" | "fileChange" | "mcpToolCall" | "webSearch" | "imageView";
 
 type ToolMessageStatus = "inProgress" | "completed" | "failed" | "declined" | "unknown";
 
@@ -179,16 +182,6 @@ function patchKindLabel(v: unknown): string {
   return s ?? "update";
 }
 
-function stripSessionFromWsUrl(url: string): string {
-  try {
-    const u = new URL(url);
-    u.searchParams.delete("session");
-    return u.toString();
-  } catch {
-    return url;
-  }
-}
-
 type MarkdownToolSegment =
   | { kind: "markdown"; text: string }
   | { kind: "tool"; toolId: string };
@@ -248,26 +241,6 @@ function safeJsonStringify(value: unknown): string {
     return JSON.stringify(value, null, 2) ?? "";
   } catch {
     return "";
-  }
-}
-
-function extractTokenFromWsUrl(url: string): string | null {
-  try {
-    const u = new URL(url);
-    const token = u.searchParams.get("token");
-    return token && token.trim() ? token : null;
-  } catch {
-    return null;
-  }
-}
-
-function httpBaseFromWsUrl(url: string): string | null {
-  try {
-    const u = new URL(url);
-    const proto = u.protocol === "wss:" ? "https:" : "http:";
-    return `${proto}//${u.host}`;
-  } catch {
-    return null;
   }
 }
 
@@ -677,17 +650,23 @@ export default function Page() {
   const { user, loading: authLoading } = useAuth();
   const { confirm, confirmDialog } = useConfirmDialog();
 
-  const [wsUrl, setWsUrl] = useGatewayWsUrlState();
+  const [wsUrl] = useGatewayWsUrlState();
   const [cwd, setCwd] = React.useState<string>("/workspace");
   const [approvalPolicy, setApprovalPolicy] = React.useState<ApprovalPolicy>("never");
 
   const [activePane, setActivePane] = React.useState<ActivePane>("chat");
 
   const [activeSessionId, setActiveSessionId] = React.useState<string | null>(null);
-  const [activeThreadId, setActiveThreadId] = React.useState<string | null>(null);
   const [currentThreadBySession, setCurrentThreadBySession] = React.useState<
     Record<string, string | null>
   >({});
+
+  const activeThreadId = activeSessionId ? currentThreadBySession[activeSessionId] ?? null : null;
+  const [openingThread, setOpeningThread] = React.useState(false);
+  const [sending, setSending] = React.useState(false);
+  const selection = React.useRef(0);
+  const sendingRef = React.useRef(false);
+  const starting = React.useRef(false);
 
   const [connBySession, setConnBySession] = React.useState<
     Record<string, { ok: boolean; text: string }>
@@ -716,18 +695,18 @@ export default function Page() {
     nextId: number;
     pending: Map<number, { resolve: (v: JsonValue) => void; reject: (e: Error) => void }>;
     initialized: boolean;
+    initializing?: Promise<void>;
     gatewayEnqueueSupported: boolean | null;
-    sessionIdPromise: Promise<string>;
-    resolveSessionId: (id: string) => void;
-    rejectSessionId: (e: Error) => void;
+    ready: boolean;
   }
 
   const runtimesRef = React.useRef<Map<string, SessionRuntime>>(new Map());
-  const connectPromisesRef = React.useRef<Map<string, Promise<void>>>(new Map());
+  const connectPromisesRef = React.useRef<Map<string, Promise<string>>>(new Map());
   const autoExpandedRef = React.useRef<boolean>(false);
   const autoConnectAttemptedRef = React.useRef<boolean>(false);
   const [cancelBusyByThreadKey, setCancelBusyByThreadKey] = React.useState<Record<string, boolean>>({});
 
+  const mounted = React.useRef(true);
   const chatScrollRef = React.useRef<HTMLDivElement | null>(null);
   const followupQueuesRef = React.useRef<Map<string, string[]>>(new Map());
   const followupStartInFlightRef = React.useRef<Set<string>>(new Set());
@@ -804,9 +783,27 @@ export default function Page() {
   }, [activeChat?.turnInProgress, activeChat?.turnId, displayMessages]);
 
 
+  const followOutput = React.useRef(true);
   React.useEffect(() => {
-    chatScrollRef.current?.scrollTo({ top: chatScrollRef.current.scrollHeight });
-  }, [activeThreadKey, activeChat?.messages]);
+    followOutput.current = true;
+  }, [activeThreadKey]);
+
+  React.useEffect(() => {
+    const panel = chatScrollRef.current;
+    if (panel && followOutput.current && activePane === "chat") panel.scrollTop = panel.scrollHeight;
+  }, [activePane, activeThreadKey, activeChat?.messages, activeChat?.reasoningSummary]);
+
+  React.useEffect(() => {
+    mounted.current = true;
+    const runtimes = runtimesRef.current;
+    return () => {
+      mounted.current = false;
+      selection.current += 1;
+      for (const runtime of runtimes.values()) {
+        runtime.ws?.close(1000, "Left Workbench");
+      }
+    };
+  }, []);
 
   // This bootstrap effect is intentionally one-shot per page load; the ref prevents reconnect churn.
   React.useEffect(() => {
@@ -819,16 +816,19 @@ export default function Page() {
     void (async () => {
       try {
         const list = await refreshSessions({ silent: true, throwOnError: true });
+        if (!mounted.current) return;
         const existing = list.find((s) => isNonEmptyString(s.sessionId))?.sessionId ?? null;
         if (existing) {
+          // Expanding this session loads history and owns the initial connection.
+          // A separate connection here could retry a fast failure before rendering it.
           setActiveSessionId(existing);
-          await ensureSessionReady(existing);
           return;
         }
 
-        await connectNewSession();
+        await startForUi();
       } catch (e) {
         const msg = (e as Error)?.message || String(e);
+        if (!mounted.current) return;
         setSessionsError(msg);
         toast.error(msg);
       }
@@ -849,13 +849,13 @@ export default function Page() {
     if (expandedIds.length === 0) return;
     for (const sessionId of expandedIds) {
       const busy = !!threadsBusyBySession[sessionId];
-      if (busy) continue;
+      if (busy || threadsErrorBySession[sessionId]) continue;
       const loaded = threadsBySession[sessionId];
-      if (loaded && loaded.length >= 0) continue;
+      if (loaded) continue;
       void refreshThreadsForSession(sessionId, { silent: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expandedSessions, threadsBusyBySession, threadsBySession]);
+  }, [expandedSessions, threadsBusyBySession, threadsBySession, threadsErrorBySession]);
 
   function setConnStatus(sessionId: string, status: { ok: boolean; text: string }): void {
     setConnBySession((prev) => ({ ...prev, [sessionId]: status }));
@@ -865,13 +865,6 @@ export default function Page() {
     const existing = runtimesRef.current.get(sessionId);
     if (existing) return existing;
 
-    let resolveSessionId: (id: string) => void = () => {};
-    let rejectSessionId: (e: Error) => void = () => {};
-    const sessionIdPromise = new Promise<string>((resolve, reject) => {
-      resolveSessionId = resolve;
-      rejectSessionId = reject;
-    });
-
     const rt: SessionRuntime = {
       ws: null,
       keyRef: { current: sessionId },
@@ -879,12 +872,9 @@ export default function Page() {
       pending: new Map(),
       initialized: false,
       gatewayEnqueueSupported: null,
-      sessionIdPromise,
-      resolveSessionId,
-      rejectSessionId
+      ready: false,
     };
     runtimesRef.current.set(sessionId, rt);
-    rt.resolveSessionId(sessionId);
     return rt;
   }
 
@@ -922,13 +912,16 @@ export default function Page() {
     sendWire(sessionId, req);
 
     return new Promise<JsonValue>((resolve, reject) => {
-      rt.pending.set(id, { resolve, reject });
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
         const pending = rt.pending.get(id);
         if (!pending) return;
         rt.pending.delete(id);
         reject(new Error(`Timeout waiting for response to ${method} (${id})`));
       }, 120000);
+      rt.pending.set(id, {
+        resolve: (value) => { window.clearTimeout(timer); resolve(value); },
+        reject: (error) => { window.clearTimeout(timer); reject(error); },
+      });
     });
   }
 
@@ -1081,11 +1074,21 @@ export default function Page() {
     const rt = runtimesRef.current.get(sessionId);
     if (!rt) throw new Error("Not connected");
     if (rt.initialized) return;
-    await rpc(sessionId, "initialize", {
+    if (rt.initializing) return rt.initializing;
+    const ws = rt.ws;
+    const pending = rpc(sessionId, "initialize", {
       clientInfo: { name: "argus_web", title: "Argus Web", version: ARGUS_WEB_VERSION }
+    }).then(() => {
+      if (!mounted.current || ws !== rt.ws) throw new Error("Connection changed during initialization");
+      sendWire(sessionId, { method: "initialized" });
+      rt.initialized = true;
     });
-    sendWire(sessionId, { method: "initialized" });
-    rt.initialized = true;
+    rt.initializing = pending;
+    try {
+      await pending;
+    } finally {
+      if (rt.initializing === pending) rt.initializing = undefined;
+    }
   }
 
   function handleServerRequest(sessionId: string, msg: AnyWireMessage): void {
@@ -1581,40 +1584,7 @@ export default function Page() {
 	    const method = msg.method;
 	    const params = isRecord(msg.params) ? msg.params : {};
 
-    if (method === "argus/session") {
-      const id = params["id"];
-      if (!isNonEmptyString(id)) return;
-      if (id === sessionId) return;
-
-      if (sessionId.startsWith("__pending__")) {
-        const rt = runtimesRef.current.get(sessionId);
-        if (!rt) return;
-        runtimesRef.current.delete(sessionId);
-        rt.keyRef.current = id;
-        runtimesRef.current.set(id, rt);
-
-        setConnBySession((prev) => {
-          const next: Record<string, { ok: boolean; text: string }> = { ...prev };
-          if (prev[sessionId]) {
-            next[id] = prev[sessionId];
-            delete next[sessionId];
-          } else if (!next[id]) {
-            next[id] = { ok: true, text: "connected" };
-          }
-          return next;
-        });
-
-        rt.resolveSessionId(id);
-        if (!autoExpandedRef.current) {
-          setExpandedSessions((prev) => ({ ...prev, [id]: true }));
-          autoExpandedRef.current = true;
-        }
-        setActiveSessionId((prev) => prev ?? id);
-      }
-      return;
-    }
-
-	    if (method === "turn/started") {
+    if (method === "turn/started") {
 	      const incomingThreadId = getString(params["threadId"]);
 	      if (!isNonEmptyString(incomingThreadId)) return;
 	      const incomingTurnId = turnIdFromParams(params);
@@ -1831,9 +1801,7 @@ export default function Page() {
     }
   }
 
-  function handleWireMessage(sessionId: string, text: string): void {
-    const msg = safeJsonParse(text);
-    if (!msg) return;
+  function handleWireMessage(sessionId: string, msg: AnyWireMessage): void {
 
     if (typeof msg.id === "number" && isNonEmptyString(msg.method)) {
       handleServerRequest(sessionId, msg);
@@ -1856,148 +1824,162 @@ export default function Page() {
     }
   }
 
-  async function connectSession(sessionId: string, targetUrl: string): Promise<void> {
-    const existingPromise = connectPromisesRef.current.get(sessionId);
-    if (existingPromise) return existingPromise;
-
-    const promise = (async () => {
-      const rt = getOrCreateRuntime(sessionId);
-      rt.keyRef.current = sessionId;
-      rt.initialized = false;
-      rt.nextId = 1;
+  // A managed socket is usable only after the gateway announces its session.
+  // Register all listeners synchronously, including for already warm runtimes.
+  async function connectSession(sessionId: string, targetUrl: string): Promise<string> {
+    const connecting = connectPromisesRef.current.get(sessionId);
+    if (connecting) return connecting;
+    const rt = getOrCreateRuntime(sessionId);
+    const pending = sessionId.startsWith("__pending__");
+    const promise = new Promise<string>((resolve, reject) => {
+      for (const request of rt.pending.values()) request.reject(new Error("WebSocket reconnecting"));
       rt.pending.clear();
+      rt.initialized = false;
+      rt.initializing = undefined;
+      rt.ready = false;
       rt.gatewayEnqueueSupported = null;
-
-      const prev = rt.ws;
-      if (prev && (prev.readyState === WebSocket.OPEN || prev.readyState === WebSocket.CONNECTING)) {
-        try {
-          prev.close(1000, "Reconnecting");
-        } catch {
-          // ignore
-        }
-      }
-
-      setConnStatus(sessionId, { ok: false, text: "connecting…" });
-
-      let ws: WebSocket;
-      try {
-        ws = new WebSocket(targetUrl);
-      } catch (e) {
-        setConnStatus(sessionId, { ok: false, text: "error" });
-        throw e instanceof Error ? e : new Error(String(e));
-      }
-
+      rt.ws?.close(1000, "Reconnecting");
+      const ws = new WebSocket(targetUrl);
       rt.ws = ws;
+      setConnStatus(sessionId, { ok: false, text: "Connecting…" });
 
-      await new Promise<void>((resolve, reject) => {
-        const onOpen = () => resolve();
-        const onError = () => reject(new Error("WebSocket error"));
-        ws.addEventListener("open", onOpen, { once: true });
-        ws.addEventListener("error", onError, { once: true });
+      let failure: Error | undefined;
+      let deadline = window.setTimeout(() => fail("WebSocket connection timed out"), 30000);
+      function fail(message: string) {
+        window.clearTimeout(deadline);
+        if (rt.ws !== ws || failure) return;
+        failure = new Error(message);
+        reject(failure);
+        for (const request of rt.pending.values()) request.reject(failure);
+        rt.pending.clear();
+        if (mounted.current) setConnStatus(rt.keyRef.current, { ok: false, text: message });
+        ws.close();
+      }
+      ws.addEventListener("open", () => {
+        if (rt.ws !== ws || rt.ready || failure) return;
+        window.clearTimeout(deadline);
+        deadline = window.setTimeout(() => fail("Timed out waiting for the runtime"), 240000);
+        setConnStatus(sessionId, { ok: false, text: "Waiting for runtime…" });
       });
-
-      setConnStatus(rt.keyRef.current, { ok: true, text: "connected" });
-      void refreshSessions({ silent: true });
-
-      ws.addEventListener("close", (ev) => {
+      ws.addEventListener("close", (event) => {
+        window.clearTimeout(deadline);
+        if (rt.ws !== ws) return;
         const key = rt.keyRef.current;
-        const code = ev.code;
-        const reason = ev.reason;
-        const msg = code ? `disconnected (${code}${reason ? `: ${reason}` : ""})` : "disconnected";
-        setConnStatus(key, { ok: false, text: msg });
+        const error = failure ?? new Error(event.reason || `Disconnected (${event.code})`);
         rt.initialized = false;
+        rt.ready = false;
         rt.ws = null;
-
-        if (rt.pending.size) {
-          const err = new Error("WebSocket connection closed");
-          for (const [, p] of rt.pending) p.reject(err);
-          rt.pending.clear();
+        reject(error);
+        for (const request of rt.pending.values()) request.reject(error);
+        rt.pending.clear();
+        if (!mounted.current || key.startsWith("__pending__")) return;
+        setConnStatus(key, { ok: false, text: error.message });
+        setChatByThreadKey((prev) => {
+          const next = { ...prev };
+          for (const [id, chat] of Object.entries(prev)) {
+            if (id.startsWith(key + ":") && chat.turnInProgress) {
+              next[id] = { ...chat, turnInProgress: false, upstreamTurnId: null, turnId: null };
+            }
+          }
+          return next;
+        });
+      });
+      ws.addEventListener("error", () => fail("WebSocket connection failed"));
+      ws.addEventListener("message", (event) => {
+        if (!mounted.current || rt.ws !== ws || failure || typeof event.data !== "string") return;
+        const message = safeJsonParse(event.data);
+        if (!message) return;
+        const params = isRecord(message.params) ? message.params : {};
+        if (message.method === "argus/runtime/error") {
+          fail(getTrimmedString(params.message) || "Runtime failed to start");
+          return;
         }
+        if (message.method === "argus/runtime/status" && !rt.ready) {
+          setConnStatus(sessionId, { ok: false, text: "Starting runtime…" });
+          return;
+        }
+        if (message.method === "argus/session" && !rt.ready) {
+          const id = getTrimmedString(params.id);
+          if (!id || (!pending && id !== sessionId)) {
+            fail("Unexpected session from the gateway");
+            return;
+          }
+          window.clearTimeout(deadline);
+          if (pending) {
+            runtimesRef.current.delete(sessionId);
+            rt.keyRef.current = id;
+            runtimesRef.current.set(id, rt);
+            void refreshSessions({ silent: true });
+          }
+          rt.ready = true;
+          setConnBySession((prev) => {
+            const next = { ...prev };
+            delete next[sessionId];
+            next[id] = { ok: true, text: "Connected" };
+            return next;
+          });
+          resolve(id);
+          return;
+        }
+        handleWireMessage(rt.keyRef.current, message);
       });
-
-      ws.addEventListener("error", () => {
-        const key = rt.keyRef.current;
-        setConnStatus(key, { ok: false, text: "error" });
-      });
-
-      ws.addEventListener("message", (ev) => {
-        if (typeof ev.data !== "string") return;
-        handleWireMessage(rt.keyRef.current, ev.data);
-      });
-    })();
-
+    });
     connectPromisesRef.current.set(sessionId, promise);
     try {
-      await promise;
+      return await promise;
     } finally {
       connectPromisesRef.current.delete(sessionId);
     }
   }
 
   async function ensureSessionReady(sessionId: string): Promise<void> {
+    if (!mounted.current) throw new Error("Workbench closed");
     const base = withGatewayAdminToken(stripSessionFromWsUrl(wsUrl));
     if (!base.trim()) throw new Error("WebSocket URL is required");
     const rt = getOrCreateRuntime(sessionId);
     const ws = rt.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
+    if (!ws || ws.readyState !== WebSocket.OPEN || !rt.ready) {
       await connectSession(sessionId, withSessionInWsUrl(base, sessionId));
     }
     await initializeSession(sessionId);
   }
 
-  async function connectNewSession(): Promise<string> {
+  async function connectNewSession(request: number) {
     const base = withGatewayAdminToken(stripSessionFromWsUrl(wsUrl));
     if (!base.trim()) throw new Error("WebSocket URL is required");
-    const pendingId = `__pending__${Date.now()}_${Math.random().toString(16).slice(2)}`;
-
-    let resolveSessionId: (id: string) => void = () => {};
-    let rejectSessionId: (e: Error) => void = () => {};
-    const sessionIdPromise = new Promise<string>((resolve, reject) => {
-      resolveSessionId = resolve;
-      rejectSessionId = reject;
-    });
-
-    const rt: SessionRuntime = {
-      ws: null,
-      keyRef: { current: pendingId },
-      nextId: 1,
-      pending: new Map(),
-      initialized: false,
-      gatewayEnqueueSupported: null,
-      sessionIdPromise,
-      resolveSessionId,
-      rejectSessionId
-    };
-
-    runtimesRef.current.set(pendingId, rt);
-
-    await connectSession(pendingId, base);
-    setConnStatus(pendingId, { ok: true, text: "connected" });
-
-    const realSessionId = await Promise.race<string>([
-      rt.sessionIdPromise,
-      new Promise<string>((_, reject) =>
-        window.setTimeout(() => reject(new Error("Timed out waiting for session id")), 15000)
-      )
-    ]);
-
-    await ensureSessionReady(realSessionId);
-    setExpandedSessions((prev) => ({ ...prev, [realSessionId]: true }));
-    setActiveSessionId(realSessionId);
-    await startThreadInSession(realSessionId);
-
-    return realSessionId;
+    const pendingId = `__pending__${nowId("session")}`;
+    const rt = getOrCreateRuntime(pendingId);
+    try {
+      const sessionId = await connectSession(pendingId, base);
+      if (selection.current === request) setActiveSessionId(sessionId);
+      const threadId = await startThreadInSession(sessionId, request);
+      return { sessionId, threadId };
+    } finally {
+      if (runtimesRef.current.delete(pendingId)) {
+        rt.ws?.close();
+        setConnBySession((prev) => {
+          const next = { ...prev };
+          delete next[pendingId];
+          return next;
+        });
+      }
+    }
   }
 
-  async function startThreadInSession(sessionId: string): Promise<string> {
+  async function startThreadInSession(sessionId: string, request: number): Promise<string> {
     await ensureSessionReady(sessionId);
     const result = await rpc(sessionId, "thread/start", { cwd, approvalPolicy, sandbox: "danger-full-access" });
     const tid = (result as { thread?: { id?: string } })?.thread?.id;
     if (!isNonEmptyString(tid)) throw new Error("Invalid thread/start response");
 
-    setCurrentThreadBySession((prev) => ({ ...prev, [sessionId]: tid }));
-    setActiveSessionId(sessionId);
-    setActiveThreadId(tid);
+    if (request === selection.current) {
+      setCurrentThreadBySession((prev) => ({ ...prev, [sessionId]: tid }));
+      setActiveSessionId(sessionId);
+    }
+    setThreadsBySession((prev) => {
+      const rows = prev[sessionId] ?? [];
+      return rows.some((row) => row.id === tid) ? prev : { ...prev, [sessionId]: [{ id: tid, preview: "" }, ...rows] };
+    });
     setExpandedSessions((prev) => ({ ...prev, [sessionId]: true }));
 
     const key = threadKey(sessionId, tid);
@@ -2005,15 +1987,15 @@ export default function Page() {
     return tid;
   }
 
-  async function resumeThreadInSession(sessionId: string, targetThreadId: string): Promise<string> {
+  async function resumeThreadInSession(sessionId: string, targetThreadId: string, request: number): Promise<string> {
     await ensureSessionReady(sessionId);
     const result = await rpc(sessionId, "thread/resume", { threadId: targetThreadId });
     const tid = (result as { thread?: { id?: string } })?.thread?.id;
     if (!isNonEmptyString(tid)) throw new Error("Invalid thread/resume response");
+    if (request !== selection.current) return tid;
 
     setCurrentThreadBySession((prev) => ({ ...prev, [sessionId]: tid }));
     setActiveSessionId(sessionId);
-    setActiveThreadId(tid);
 
     const key = threadKey(sessionId, tid);
     setChatByThreadKey((prev) => (prev[key] ? prev : { ...prev, [key]: emptyThreadChatState() }));
@@ -2043,127 +2025,99 @@ export default function Page() {
     closeSessionSocket(sessionId, "disconnect");
   }
 
-  async function connectOrCreateForUi(): Promise<void> {
-    const base = withGatewayAdminToken(stripSessionFromWsUrl(wsUrl));
-    if (!base.trim()) throw new Error("WebSocket URL is required");
-
-    if (activeSessionId) {
-      await ensureSessionReady(activeSessionId);
-      const current = currentThreadBySession[activeSessionId] ?? null;
-      if (!current) {
-        await startThreadInSession(activeSessionId);
-      }
-      return;
+  async function startForUi(sessionId?: string): Promise<void> {
+    if (starting.current || sendingRef.current) return;
+    starting.current = true;
+    const request = ++selection.current;
+    setOpeningThread(true);
+    try {
+      if (sessionId) await startThreadInSession(sessionId, request);
+      else await connectNewSession(request);
+    } finally {
+      starting.current = false;
+      if (request === selection.current) setOpeningThread(false);
     }
-
-    const list = sessions ?? (await refreshSessions({ silent: true, throwOnError: true }));
-    const existing = list.find((s) => isNonEmptyString(s.sessionId))?.sessionId ?? null;
-    if (existing) {
-      setActiveSessionId(existing);
-      await ensureSessionReady(existing);
-      return;
-    }
-
-    await connectNewSession();
   }
 
-		  async function sendTurn(): Promise<void> {
-		    const text = prompt.trim();
-		    if (!text) return;
+  async function connectOrCreateForUi(): Promise<void> {
+    const list = sessions ?? (await refreshSessions({ silent: true, throwOnError: true }));
+    const existing = activeSessionId ?? list.find((s) => isNonEmptyString(s.sessionId))?.sessionId;
+    if (!existing) return startForUi();
+    setActiveSessionId(existing);
+    await ensureSessionReady(existing);
+  }
 
-		    try {
-	      let sessionId = activeSessionId;
-	      if (!isNonEmptyString(sessionId)) {
-	        const list = sessions ?? (await refreshSessions({ silent: true, throwOnError: true }));
-	        const existing = list.find((s) => isNonEmptyString(s.sessionId))?.sessionId ?? null;
-	        if (existing) {
-	          sessionId = existing;
-	          setActiveSessionId(existing);
-	          await ensureSessionReady(existing);
-	        } else {
-	          sessionId = await connectNewSession();
-	        }
-	      } else {
-	        await ensureSessionReady(sessionId);
-	      }
-
-	      let threadId: string | null = null;
-	      if (sessionId === activeSessionId) threadId = activeThreadId;
-	      if (!isNonEmptyString(threadId)) {
-	        const fromMap = currentThreadBySession[sessionId] ?? null;
-	        if (isNonEmptyString(fromMap)) threadId = fromMap;
-	      }
-	      if (!isNonEmptyString(threadId)) {
-	        threadId = await startThreadInSession(sessionId);
-	      }
-
-	      setActivePane("chat");
-	      setActiveSessionId(sessionId);
-		      setActiveThreadId(threadId);
-
-		      const key = threadKey(sessionId, threadId);
-		      const wasBusy = chatByThreadKey[key]?.turnInProgress ?? false;
-		      const userMsg: ChatMessage = { id: nowId("u"), role: "user", text };
-		      const preview = promptToThreadPreview(text);
-
-	      setThreadsBySession((prev) => {
-	        const existing = prev[sessionId];
-	        if (!existing || !Array.isArray(existing)) {
-	          return { ...prev, [sessionId]: [{ id: threadId, preview, updatedAt: Date.now() }] };
-	        }
-	        const idx = existing.findIndex((t) => t.id === threadId);
-	        if (idx === -1) {
-	          return { ...prev, [sessionId]: [{ id: threadId, preview }, ...existing] };
-	        }
-	        const row = existing[idx];
-	        const updated: ThreadRow = {
-	          ...row,
-	          preview: row.preview.trim() ? row.preview : preview,
-	          updatedAt: Date.now()
-	        };
-	        return { ...prev, [sessionId]: [updated, ...existing.slice(0, idx), ...existing.slice(idx + 1)] };
-	      });
-
-	      setChatByThreadKey((prev) => {
-	        const current = prev[key] ?? emptyThreadChatState();
-	        return {
-	          ...prev,
-	          [key]: {
-	            ...current,
-	            messages: [...current.messages, userMsg],
-	            turnInProgress: true,
-	            upstreamTurnId: null,
-	            turnId: null,
-	            reasoningSummary: "",
-	            reasoningSummaryIndex: null,
-	            hydrated: true
-	          }
-	        };
-	      });
-		      setPrompt("");
-
-			      try {
-			        const turnId = await sendOrQueueUserInput(sessionId, threadId, text, { wasBusy });
-			        if (isNonEmptyString(turnId)) {
-			          setChatByThreadKey((prev) => {
-			            const current = prev[key] ?? { ...emptyThreadChatState(), turnInProgress: true };
-                  const uiTurnId = nextUiTurnId(current.messages, turnId);
-		            return { ...prev, [key]: { ...current, upstreamTurnId: turnId, turnId: uiTurnId } };
-		          });
-		        }
-		      } catch (e) {
-		        if (!wasBusy) {
-		          setChatByThreadKey((prev) => {
-		            const current = prev[key] ?? { ...emptyThreadChatState(), turnInProgress: true };
-		            return { ...prev, [key]: { ...current, turnInProgress: false, upstreamTurnId: null, turnId: null } };
-		          });
-		        }
-		        throw e;
-		      }
-		    } catch (e) {
-	      toast.error((e as Error)?.message || String(e));
-	    }
-	  }
+  async function sendTurn(): Promise<void> {
+    const text = prompt.trim();
+    if (!text || sendingRef.current || openingThread || starting.current || !sessions) return;
+    const request = selection.current;
+    sendingRef.current = true;
+    setSending(true);
+    setPrompt("");
+    try {
+      const existing = activeSessionId ?? sessions.find((s) => isNonEmptyString(s.sessionId))?.sessionId;
+      const { sessionId, threadId } = existing
+        ? { sessionId: existing, threadId: currentThreadBySession[existing] ?? await startThreadInSession(existing, request) }
+        : await connectNewSession(request);
+      await ensureSessionReady(sessionId);
+      if (!mounted.current) return;
+      if (selection.current === request) {
+        followOutput.current = true;
+        setActivePane("chat");
+        setActiveSessionId(sessionId);
+      }
+      const key = threadKey(sessionId, threadId);
+      const wasBusy = chatByThreadKey[key]?.turnInProgress ?? false;
+      const userMsg: ChatMessage = { id: nowId("u"), role: "user", text };
+      setChatByThreadKey((prev) => {
+        const current = prev[key] ?? emptyThreadChatState();
+        return { ...prev, [key]: {
+          ...current,
+          ...(!wasBusy && { upstreamTurnId: null, turnId: null, reasoningSummary: "", reasoningSummaryIndex: null }),
+          messages: [...current.messages, userMsg],
+          turnInProgress: true,
+          hydrated: true,
+        } };
+      });
+      try {
+        const turnId = await sendOrQueueUserInput(sessionId, threadId, text, { wasBusy });
+        if (isNonEmptyString(turnId)) {
+          setChatByThreadKey((prev) => {
+            const current = prev[key];
+            if (!current?.turnInProgress || current.upstreamTurnId) return prev;
+            return { ...prev, [key]: { ...current, upstreamTurnId: turnId, turnId: nextUiTurnId(current.messages, turnId) } };
+          });
+        }
+        setThreadsBySession((prev) => {
+          const rows = prev[sessionId] ?? [];
+          const row = rows.find((item) => item.id === threadId);
+          const updated = {
+            ...row, id: threadId, updatedAt: Date.now(),
+            preview: row?.preview.trim() ? row.preview : promptToThreadPreview(text),
+          };
+          return { ...prev, [sessionId]: [updated, ...rows.filter((item) => item.id !== threadId)] };
+        });
+      } catch (error) {
+        setChatByThreadKey((prev) => {
+          const current = prev[key];
+          if (!current) return prev;
+          return { ...prev, [key]: {
+            ...current,
+            messages: current.messages.filter((message) => message.id !== userMsg.id),
+            turnInProgress: wasBusy && current.turnInProgress,
+          } };
+        });
+        throw error;
+      }
+    } catch (error) {
+      if (!mounted.current) return;
+      setPrompt((draft) => draft ? `${prompt}\n${draft}` : prompt);
+      reportError(error);
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  }
 
   async function refreshSessions(opts?: { silent?: boolean; throwOnError?: boolean }): Promise<SessionRow[]> {
     if (authLoading || !user) return [];
@@ -2199,9 +2153,15 @@ export default function Page() {
 
     setSessionsBusy(true);
     try {
+      const base = httpBaseFromWsUrl(wsUrl) ?? "";
+      const resp = await fetch(`${base}/sessions/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: buildGatewayHeaders(wsUrl)
+      });
+      if (!resp.ok) throw new Error(`Failed to delete session: ${resp.status}`);
       closeSessionSocket(id, "deleting session");
+      setCurrentThreadBySession((prev) => ({ ...prev, [id]: null }));
       if (activeSessionId === id) {
-        setActiveThreadId(null);
         setActiveSessionId(null);
       }
       setExpandedSessions((prev) => {
@@ -2229,12 +2189,6 @@ export default function Page() {
         return next;
       });
 
-      const base = httpBaseFromWsUrl(wsUrl) ?? "";
-      const resp = await fetch(`${base}/sessions/${encodeURIComponent(id)}`, {
-        method: "DELETE",
-        headers: buildGatewayHeaders(wsUrl)
-      });
-      if (!resp.ok) throw new Error(`Failed to delete session: ${resp.status}`);
       toast.success("Session deleted");
       await refreshSessions();
     } catch (e) {
@@ -2317,24 +2271,18 @@ export default function Page() {
 
   async function openThreadInSession(targetSessionId: string, targetThreadId: string): Promise<void> {
     if (!isNonEmptyString(targetSessionId) || !isNonEmptyString(targetThreadId)) return;
+    const request = ++selection.current;
+    setOpeningThread(true);
     setActivePane("chat");
     setExpandedSessions((prev) => ({ ...prev, [targetSessionId]: true }));
-    setActiveSessionId(targetSessionId);
     try {
-      const tid = await resumeThreadInSession(targetSessionId, targetThreadId);
-      void loadThreadHistory(targetSessionId, tid).catch((e) => {
-        toast.error((e as Error)?.message || String(e));
-      });
-    } catch {
-      await startThreadInSession(targetSessionId);
+      const tid = await resumeThreadInSession(targetSessionId, targetThreadId, request);
+      if (request === selection.current) await loadThreadHistory(targetSessionId, tid);
+    } catch (error) {
+      if (request === selection.current) throw error;
+    } finally {
+      if (request === selection.current) setOpeningThread(false);
     }
-  }
-
-  function copyText(text: string): void {
-    void navigator.clipboard.writeText(text).then(
-      () => toast.success("Copied"),
-      () => toast.error("Copy failed")
-    );
   }
 
   async function archiveThread(sessionId: string, threadId: string, rolloutPath?: string): Promise<void> {
@@ -2397,10 +2345,6 @@ export default function Page() {
         return { ...prev, [sessionId]: null };
       });
 
-      if (activeSessionId === sessionId && activeThreadId === threadId) {
-        setActiveThreadId(null);
-      }
-
       toast.success("Thread archived");
       void refreshThreadsForSession(sessionId, { silent: true });
     } catch (e) {
@@ -2449,12 +2393,12 @@ export default function Page() {
 
   const newSession = () => {
     setActivePane("chat");
-    void connectNewSession().catch(reportError);
+    void startForUi().catch(reportError);
   };
 
   const newThread = (sessionId: string) => {
     setActivePane("chat");
-    void startThreadInSession(sessionId).catch(reportError);
+    void startForUi(sessionId).catch(reportError);
   };
 
   return (
@@ -2468,7 +2412,7 @@ export default function Page() {
           connectedSessions={connectedSessionCount}
           totalThreads={loadedThreadCount}
           sessionError={sessionsError}
-          busy={sessionsBusy}
+          busy={sessionsBusy || sending || openingThread}
           hasEndpoint={hasEndpoint}
           activeSessionId={activeSessionId}
           activeThreads={currentThreadBySession}
@@ -2479,8 +2423,11 @@ export default function Page() {
           threadsError={threadsErrorBySession}
           isThreadRunning={(sid, tid) => Boolean(chatByThreadKey[threadKey(sid, tid)]?.turnInProgress)}
           onRefresh={() => void refreshSessions()}
+          onRetry={(sid) => void refreshThreadsForSession(sid)}
           onNewSession={newSession}
           onToggleSession={(sid) => {
+            selection.current += 1;
+            setOpeningThread(false);
             setActivePane("chat");
             const next = !expandedSessions[sid];
             setExpandedSessions((prev) => ({ ...prev, [sid]: next }));
@@ -2497,40 +2444,28 @@ export default function Page() {
         />
       }
       header={
-        <div className="grid min-w-0 gap-3">
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div className="min-w-0">
-              <h1 className="wrap-anywhere text-3xl font-semibold tracking-tight">Workbench</h1>
-              {activePane === "chat" && activeThreadId ? <p className="mt-1 wrap-anywhere text-sm">{activeThreadTitle}</p> : null}
-            </div>
-            <div className="grid min-w-0 items-end gap-2 @lg:grid-cols-[minmax(10rem,1fr)_auto]">
-              <Select
-                label="Workbench view"
-                value={activePane}
-                onValueChange={(view) => setActivePane(view === "connection" ? "connection" : "chat")}
-                options={[{ value: "chat", label: "Chat" }, { value: "connection", label: "Connection" }]}
-              />
-              <Button icon={<SquarePen aria-hidden="true" />} iconPosition="start" onClick={() => {
-                if (activeSessionId) newThread(activeSessionId);
-                else setActivePane("connection");
-              }}>New thread</Button>
-            </div>
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <h1 className="page-title [@media(max-height:560px)]:text-xl">Workbench</h1>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Tabs value={activePane} onValueChange={(value) => setActivePane(value === "connection" ? "connection" : "chat")}>
+              <TabsList aria-label="Workbench view">
+                <TabsTrigger value="chat" aria-label="Chat" aria-controls="chat-panel"><MessageSquare /><span className="hidden sm:inline">Chat</span></TabsTrigger>
+                <TabsTrigger value="connection" aria-label="Connection" aria-controls="connection-panel"><Cable /><span className="hidden sm:inline">Connection</span></TabsTrigger>
+              </TabsList>
+            </Tabs>
+            <Button aria-label="New thread" disabled={sessionsBusy || openingThread || sending || !hasEndpoint} onClick={() => {
+              if (activeSessionId) newThread(activeSessionId);
+              else newSession();
+            }}><SquarePen /><span className="hidden sm:inline">New thread</span></Button>
           </div>
-          <p className="break-all text-xs text-neutral-600 dark:text-neutral-400">
-            {activeChat?.turnInProgress ? "Working" : activeConnStatus?.text ?? "Disconnected"}
-            {activeSessionId ? ` · Session ${activeSessionId}` : ""}
-            {activeThreadId ? ` · Thread ${activeThreadId}` : ""}
-          </p>
         </div>
       }
     >
       {activePane === "connection" ? (
-        <section className="grid min-w-0 content-start gap-6" aria-label="Connection settings">
-          <ContentSection title="Gateway connection">
-            <div className="grid gap-3">
-              <label className="grid gap-2 text-sm font-medium">WebSocket URL
-                <Input value={wsUrl} onValueChange={setWsUrl} clearable={false} spellCheck={false} />
-              </label>
+        <section id="connection-panel" className="dialog-body grid min-h-0 min-w-0 content-start gap-6 overflow-y-auto p-5 sm:p-7" aria-label="Connection settings">
+          <ContentSection title="Gateway connection" icon={<Cable />}>
+            <div className="grid min-w-0 gap-5">
+              <GatewayField value={wsUrl} />
               <div className="grid min-w-0 gap-3 @lg:grid-cols-2">
                 <label className="grid gap-2 text-sm font-medium">CWD
                   <Input size="lg" value={cwd} onValueChange={setCwd} spellCheck={false} />
@@ -2544,7 +2479,7 @@ export default function Page() {
               </div>
               <div>
                 <Button variant={activeConnStatus?.ok ? "destructive" : "default"}
-                  disabled={!hasEndpoint || sessionsBusy}
+                  disabled={!hasEndpoint || sessionsBusy || sending || openingThread}
                   onClick={() => {
                     const request = activeConnStatus?.ok && activeSessionId
                       ? disconnectSession(activeSessionId)
@@ -2569,20 +2504,40 @@ export default function Page() {
         </section>
       ) : null}
 
-      <section className={cn("h-[min(48rem,80dvh)] min-h-[25rem] min-w-0 grid-rows-[minmax(0,1fr)_auto] gap-3 border-t border-black/10 pt-5 dark:border-white/10",
+      <section id="chat-panel" className={cn("min-h-0 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)_auto] gap-2",
         activePane === "chat" ? "grid" : "hidden")} aria-label="Chat">
-        <div ref={chatScrollRef} className="min-h-0 overflow-auto" aria-label="Conversation">
-          <div className="mx-auto grid w-full max-w-5xl gap-3 px-1 py-2">
-            {showChatEmptyState ? (
-              <div className="grid justify-items-start gap-3 py-2">
-                <h2 className="text-lg font-semibold">No thread</h2>
-                <p className="text-sm text-neutral-600 dark:text-neutral-400">Select a thread from History or create a new session.</p>
-                <div className="flex flex-wrap gap-2">
-                  <Button variant="secondary" onClick={() => setActivePane("connection")}>Connection settings</Button>
-                  <Button disabled={!hasEndpoint || sessionsBusy} onClick={newSession}>New session</Button>
+        <div className="flex min-w-0 items-center justify-between gap-2 border-b px-4 py-3 sm:px-6 sm:py-4 [@media(max-height:480px)]:hidden">
+          <div className="min-w-0">
+            <p className="truncate font-semibold" title={activeThreadTitle}>{activeThreadId ? activeThreadTitle : "New conversation"}</p>
+            <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground" title={[activeSessionId, activeThreadId].filter(Boolean).join(" · ")}>
+              {activeSessionId || "No session selected"}{activeThreadId ? ` · ${activeThreadId}` : ""}
+            </p>
+          </div>
+          <span className="flex max-w-[42%] items-center gap-2 text-xs text-muted-foreground">
+            <span className={cn("size-1.5 shrink-0 rounded-full", activeConnStatus?.ok ? "bg-positive" : "bg-muted-foreground")} />
+            <span className="truncate">{activeChat?.turnInProgress ? "Working" : activeConnStatus?.text ?? (openingThread ? "Starting…" : "Disconnected")}</span>
+          </span>
+        </div>
+        <div ref={chatScrollRef} onScroll={(event) => {
+          const el = event.currentTarget;
+          followOutput.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72;
+        }} className="row-start-2 min-h-0 min-w-0 overflow-auto overscroll-contain" role="region" aria-label="Conversation">
+          <div className="mx-auto grid min-h-full w-full max-w-4xl content-start gap-4 px-4 py-2 sm:px-6">
+            {openingThread && <p className="p-4 text-center text-sm text-muted-foreground" role="status">{!activeSessionId ? "Starting runtime…" : "Opening thread…"}</p>}
+            {!openingThread && showChatEmptyState && (
+              <div className="relative isolate my-5 grid min-w-0 justify-items-center gap-3 py-8 text-center sm:my-12 [@media(max-height:560px)]:my-0 [@media(max-height:560px)]:py-2">
+                <GridPattern width={30} height={30} className="-z-10 stroke-muted-foreground/15 mask-radial-from-10% mask-radial-to-70%" />
+                <ArgusMark className="mb-2 size-12" />
+                <h2 className="text-2xl font-semibold tracking-tight">{activeThreadId ? "Start a conversation" : "Ready when you are"}</h2>
+                <p className="max-w-sm text-sm text-muted-foreground">
+                  {activeThreadId ? "Send a message to this thread." : "Choose a thread in History or send a message to start one."}
+                </p>
+                <div className="mt-2 flex flex-wrap justify-center gap-2">
+                  <Button variant="secondary" onClick={() => setActivePane("connection")}><Cable />Connection settings</Button>
+                  {!activeSessionId && <Button disabled={!hasEndpoint || sessionsBusy || sending || openingThread} onClick={newSession}>New session</Button>}
                 </div>
               </div>
-            ) : null}
+            )}
             {displayMessages.map((message, index) => (
               <React.Fragment key={message.id}>
                 {activeChat?.turnInProgress && turnProgressInsertIndex === index ? (
@@ -2598,7 +2553,7 @@ export default function Page() {
           </div>
         </div>
 
-        <ChatComposer prompt={prompt} onPromptChange={setPrompt} onSend={() => void sendTurn()}
+        <ChatComposer disabled={openingThread || sending || !hasEndpoint || !sessionsLoaded} prompt={prompt} onPromptChange={setPrompt} onSend={() => void sendTurn()}
           onStop={activeChat?.turnInProgress ? () => {
             if (activeSessionId && activeThreadId) void cancelActiveTurn(activeSessionId, activeThreadId);
           } : undefined}
@@ -2613,7 +2568,7 @@ export default function Page() {
 const markdownComponents = {
   p: ({ children }: any) => <p className="my-2 whitespace-pre-wrap leading-7">{children}</p>,
   a: ({ href, children }: any) => (
-    <a href={href} target="_blank" rel="noreferrer" className="underline underline-offset-4 hover:text-neutral-900 dark:hover:text-white">
+    <a href={href} target="_blank" rel="noreferrer" className="underline underline-offset-4 text-highlight hover:decoration-2">
       {children}
     </a>
   ),
@@ -2621,18 +2576,18 @@ const markdownComponents = {
   ol: ({ children }: any) => <ol className="my-2 list-decimal space-y-1 pl-5">{children}</ol>,
   li: ({ children }: any) => <li className="min-w-0">{children}</li>,
   blockquote: ({ children }: any) => (
-    <blockquote className="my-3 border-l-2 border-black/10 dark:border-white/10 pl-4 text-neutral-900/85 dark:text-white/85">{children}</blockquote>
+    <blockquote className="my-3 border-l-2 border-border pl-4 text-muted-foreground">{children}</blockquote>
   ),
-  h1: ({ children }: any) => <h1 className="my-3 text-lg font-semibold text-neutral-900 dark:text-white">{children}</h1>,
-  h2: ({ children }: any) => <h2 className="my-3 text-base font-semibold text-neutral-900 dark:text-white">{children}</h2>,
-  h3: ({ children }: any) => <h3 className="my-3 text-sm font-semibold text-neutral-900 dark:text-white">{children}</h3>,
-  hr: () => <hr className="my-4 border-black/10 dark:border-white/10" />,
+  h1: ({ children }: any) => <h1 className="my-3 text-lg font-semibold text-foreground">{children}</h1>,
+  h2: ({ children }: any) => <h2 className="my-3 text-base font-semibold text-foreground">{children}</h2>,
+  h3: ({ children }: any) => <h3 className="my-3 text-sm font-semibold text-foreground">{children}</h3>,
+  hr: () => <hr className="my-4 border-border" />,
   code: ({ className, children, ...props }: any) => {
     const isBlock = typeof className === "string" && className.includes("language-");
     if (!isBlock) {
       return (
         <code
-          className="font-mono text-[0.85em] text-neutral-900 dark:text-white"
+          className="font-mono text-[0.85em] text-foreground"
           {...props}
         >
           {children}
@@ -2640,26 +2595,26 @@ const markdownComponents = {
       );
     }
     return (
-      <code className={cn("font-mono text-[0.85em] text-neutral-900 dark:text-white", className)} {...props}>
+      <code className={cn("font-mono text-[0.85em] text-foreground", className)} {...props}>
         {children}
       </code>
     );
   },
   pre: ({ children }: any) => (
-    <pre className="my-3 overflow-x-auto border-l border-black/10 pl-3 font-mono text-[0.85em] leading-relaxed text-neutral-900 dark:border-white/10 dark:text-white">
+    <pre tabIndex={0} className="my-3 overflow-x-auto rounded-xl border bg-canvas p-4 font-mono text-sm leading-relaxed">
       {children}
     </pre>
   ),
   table: ({ children }) => (
     <div className="my-3 min-w-0 max-w-full overflow-x-auto">
-      <table className="w-full border-collapse text-sm">{children}</table>
+      <table className="app-table w-max min-w-full">{children}</table>
     </div>
   ),
   th: ({ children, style }) => (
-    <th scope="col" style={style} className="border-b border-black/10 px-3 py-2 text-left font-semibold dark:border-white/10">{children}</th>
+    <th scope="col" style={style} className="border-b px-3 py-2 text-left font-semibold">{children}</th>
   ),
   td: ({ children, style }) => (
-    <td style={style} className="border-b border-black/10 px-3 py-2 align-top dark:border-white/10">{children}</td>
+    <td style={style} className="border-b px-3 py-2 align-top">{children}</td>
   ),
 } satisfies Components;
 
@@ -2693,8 +2648,8 @@ function TurnProgress({
   return (
     <div className="w-full">
       <div className="max-w-[78ch]">
-        <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">
-          <RefreshCw className="h-3.5 w-3.5 animate-spin text-blue-700 dark:text-blue-300" />
+        <div className="inline-flex items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-muted-foreground">
+          <RefreshCw className="h-3.5 w-3.5 motion-safe:animate-spin text-highlight" />
           <span>Working…</span>
         </div>
         {hasSummary || hasTools ? (
@@ -2703,7 +2658,7 @@ function TurnProgress({
               {segments.map((seg, idx) => {
                 if (seg.kind === "markdown") {
                   return (
-                    <div key={`md_${idx}`} className="break-words text-sm leading-relaxed text-neutral-900/70 dark:text-white/70">
+                    <div key={`md_${idx}`} className="break-words text-sm leading-relaxed text-muted-foreground">
                       <WorkbenchMarkdown>
                         {seg.text}
                       </WorkbenchMarkdown>
@@ -2715,7 +2670,7 @@ function TurnProgress({
                 return <ToolBubble key={msg.id} message={msg} />;
               })}
               {!segments.length && hasSummary ? (
-                <div className="break-words text-sm leading-relaxed text-neutral-900/70 dark:text-white/70">
+                <div className="break-words text-sm leading-relaxed text-muted-foreground">
                   <WorkbenchMarkdown>
                     {summary}
                   </WorkbenchMarkdown>
@@ -2738,25 +2693,12 @@ function TurnProgress({
 function ToolStatusBadge({ status }: { status: ToolMessageStatus }) {
   const label =
     status === "inProgress" ? "running" : status === "completed" ? "done" : status === "failed" ? "failed" : status;
-  const className =
-    status === "inProgress"
-      ? "border-blue-600/25 dark:border-blue-400/25 bg-blue-600/10 text-blue-700 dark:text-blue-300"
-      : status === "completed"
-        ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-400"
-        : status === "failed"
-          ? "border-red-600/45 dark:border-red-400/45 bg-red-600/15 text-red-700 dark:text-red-300"
-          : status === "declined"
-            ? "border-black/10 dark:border-white/10 bg-white/40 dark:bg-neutral-900/40 text-neutral-600 dark:text-neutral-400"
-            : "border-black/10 dark:border-white/10 bg-white/40 dark:bg-neutral-900/40 text-neutral-600 dark:text-neutral-400";
-
-  return (
-    <span className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.08em]", className)}>
-      {status === "inProgress" ? <RefreshCw className="h-3 w-3 animate-spin" /> : null}
-      {status === "completed" ? <CheckCircle2 className="h-3 w-3" /> : null}
-      {status === "failed" ? <XCircle className="h-3 w-3" /> : null}
-      <span>{label}</span>
-    </span>
-  );
+  const tone = status === "inProgress" ? "primary" : status === "completed" ? "success"
+    : status === "failed" ? "danger" : "default";
+  return <Badge tone={tone}>
+    {status === "inProgress" && <RefreshCw className="size-3 motion-safe:animate-spin" />}
+    {label}
+  </Badge>;
 }
 
 const ToolBubble = React.memo(function ToolBubble({
@@ -2788,16 +2730,16 @@ const ToolBubble = React.memo(function ToolBubble({
 
   return (
     <div className="w-full">
-      <div className="max-w-[78ch] border-b border-black/10 py-3 dark:border-white/10">
+      <div className="min-w-0 max-w-[78ch] rounded-xl border bg-canvas/70 p-4">
         <div className="grid gap-2">
-          <div className="grid gap-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-neutral-600 dark:text-neutral-400">
+          <div className="grid gap-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
             {label}
             <ToolStatusBadge status={meta.status} />
           </div>
 
           <div className="grid gap-2">
             {meta.kind === "mcpToolCall" && (meta.server.trim() || meta.tool.trim()) ? (
-              <div className="text-xs text-neutral-600 dark:text-neutral-400">
+              <div className="text-xs text-muted-foreground">
                 <span className="font-mono">{meta.server}</span>
                 {meta.server && meta.tool ? <span> · </span> : null}
                 <span className="font-mono">{meta.tool}</span>
@@ -2805,7 +2747,7 @@ const ToolBubble = React.memo(function ToolBubble({
             ) : null}
 
             {meta.kind === "fileChange" && meta.files.length ? (
-              <div className="text-xs text-neutral-600 dark:text-neutral-400">
+              <div className="text-xs text-muted-foreground">
                 {meta.files.slice(0, 3).map((f) => f.path).join(", ")}
                 {meta.files.length > 3 ? ` +${meta.files.length - 3}` : ""}
               </div>
@@ -2814,7 +2756,7 @@ const ToolBubble = React.memo(function ToolBubble({
             {preBody.trim() ? (
               <pre
                 className={cn(
-                  "max-h-64 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-neutral-900 dark:text-white",
+                  "max-h-64 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-foreground",
                   meta.kind === "mcpToolCall" || (meta.kind === "fileChange" && meta.files.length) ? "mt-2" : "mt-0"
                 )}
               >
@@ -2825,7 +2767,7 @@ const ToolBubble = React.memo(function ToolBubble({
 
           {meta.kind === "fileChange" && meta.diffs.trim() ? (
             <Disclosure label="View diffs" className="p-3">
-              <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-neutral-900 dark:text-white">
+              <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-foreground">
                 {meta.diffs}
               </pre>
             </Disclosure>
@@ -2861,10 +2803,10 @@ const Bubble = React.memo(function Bubble({
 
   if (message.role === "user") {
     return (
-      <div className="w-full border-b border-black/10 py-3 dark:border-white/10">
+      <div className="ml-auto max-w-[88%] min-w-0 rounded-2xl rounded-br-sm bg-primary/10 px-4 py-3">
         <div data-message-surface="user" className="grid gap-1">
-          <p className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">You</p>
-          <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-neutral-900 dark:text-white">{message.text}</div>
+          <p className="text-xs font-semibold text-highlight">You</p>
+          <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">{message.text}</div>
         </div>
       </div>
     );
@@ -2872,9 +2814,9 @@ const Bubble = React.memo(function Bubble({
 
   if (message.role === "assistant") {
     return (
-      <div className="w-full border-b border-black/10 py-3 dark:border-white/10">
-        <div data-message-surface="assistant" className="grid gap-1 text-sm leading-relaxed">
-          <p className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">Argus</p>
+      <div className="w-full min-w-0 py-2">
+        <div data-message-surface="assistant" className="grid min-w-0 grid-cols-1 gap-1 text-sm leading-relaxed">
+          <p className="flex items-center gap-2 font-semibold"><ArgusMark className="size-5" />Argus</p>
           <WorkbenchMarkdown>
             {message.text}
           </WorkbenchMarkdown>
@@ -2894,7 +2836,7 @@ const Bubble = React.memo(function Bubble({
               ? segments.map((seg, idx) => {
                   if (seg.kind === "markdown") {
                     return (
-                      <div key={`md_${idx}`} className="break-words text-sm leading-relaxed text-neutral-900/70 dark:text-white/70">
+                      <div key={`md_${idx}`} className="break-words text-sm leading-relaxed text-muted-foreground">
                         <WorkbenchMarkdown>
                           {seg.text}
                         </WorkbenchMarkdown>
@@ -2906,7 +2848,7 @@ const Bubble = React.memo(function Bubble({
                   return <ToolBubble key={msg.id} message={msg} />;
                 })
               : (
-                  <div className="break-words text-sm leading-relaxed text-neutral-900/70 dark:text-white/70">
+                  <div className="break-words text-sm leading-relaxed text-muted-foreground">
                     <WorkbenchMarkdown>
                       {message.text}
                     </WorkbenchMarkdown>

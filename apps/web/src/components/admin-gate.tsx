@@ -2,20 +2,28 @@
 
 import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { AtSign, LockKeyhole } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, LoaderCircle, LockKeyhole, Mail, Ticket } from "lucide-react";
 
 import type { ConsoleUser, IssuedDeveloperApiKey } from "@/lib/auth";
-import { fetchAuthMe, fetchAuthStatus, loginWithPassword, logoutSession, registerWithPassword } from "@/lib/auth";
+import { SessionExpiredError, fetchAuthMe, fetchAuthStatus, loginWithPassword, logoutSession, registerWithPassword } from "@/lib/auth";
 import {
   clearGatewayAuthToken,
+  defaultWsUrl,
+  sanitizeGatewayWsUrl,
+  storeGatewayWsUrl,
   storeGatewayAuthToken,
   storeJustIssuedDeveloperKey,
   useStoredGatewayAuthToken,
   useStoredGatewayWsUrl,
 } from "@/lib/gateway";
-import { Button, Input, Select } from "@/components/argus-ui/controls";
+import { Button, Input } from "@/components/argus-ui/controls";
+import { ShimmerButton } from "@/components/magicui/shimmer-button";
+import { BlurFade } from "@/components/magicui/blur-fade";
+import { useReducedMotion } from "motion/react";
+import { OrbitArt } from "@/components/argus-ui/orbit-art";
 import { Brand } from "@/components/argus-ui/brand";
 import { ThemeButton } from "@/components/argus-ui/theme-button";
+import { administration, pages } from "@/lib/pages";
 import { InlineError } from "@/components/console-primitives";
 
 interface AdminGateProps {
@@ -33,7 +41,6 @@ interface AuthContextValue {
 }
 
 const AuthContext = React.createContext<AuthContextValue | null>(null);
-const ADMIN_ONLY_PATH_PREFIXES = ["/workbench", "/usage", "/users", "/settings", "/nodes", "/session-fleet"];
 const NOOP_SUBSCRIBE = () => () => {};
 
 export function useAuth(): AuthContextValue {
@@ -47,7 +54,7 @@ export function useAuth(): AuthContextValue {
 export function AdminGate({ children }: AdminGateProps) {
   const wsUrl = useStoredGatewayWsUrl();
   const storedToken = useStoredGatewayAuthToken();
-  const pathname = usePathname() || "/";
+  const pathname = usePathname()?.replace(/\/$/, "") || "/";
   const router = useRouter();
 
   const hydrated = React.useSyncExternalStore(NOOP_SUBSCRIBE, () => true, () => false);
@@ -55,6 +62,11 @@ export function AdminGate({ children }: AdminGateProps) {
   const [hasUsers, setHasUsers] = React.useState(false);
   const [allowRegistration, setAllowRegistration] = React.useState(true);
   const [requireInvite, setRequireInvite] = React.useState(false);
+  const [showPassword, setShowPassword] = React.useState(false);
+  const [unavailable, setUnavailable] = React.useState(false);
+  const [checkedToken, setCheckedToken] = React.useState("");
+  const checkId = React.useRef(0);
+  const reducedMotion = useReducedMotion();
   const [loading, setLoading] = React.useState(true);
   const [submitting, setSubmitting] = React.useState(false);
   const [mode, setMode] = React.useState<"login" | "register">("login");
@@ -63,61 +75,58 @@ export function AdminGate({ children }: AdminGateProps) {
   const [inviteCode, setInviteCode] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
 
-  const adminRouteRequested = React.useMemo(
-    () =>
-      ADMIN_ONLY_PATH_PREFIXES.some((prefix) =>
-        prefix === pathname ? true : pathname === prefix || pathname.startsWith(`${prefix}/`)
-      ),
-    [pathname]
-  );
+  const adminRouteRequested = administration.some(({ href }) => pathname === href || pathname.startsWith(`${href}/`));
 
-  const refreshSession = React.useCallback(
-    async (tokenOverride?: string | null) => {
-      const effectiveToken = (tokenOverride ?? storedToken).trim();
-      setLoading(true);
-      try {
-        const statusResult = await fetchAuthStatus(wsUrl);
-        setHasUsers(Boolean(statusResult.hasUsers));
-        setAllowRegistration(Boolean(statusResult.allowRegistration));
-        setRequireInvite(Boolean(statusResult.requireInvite));
+  const refresh = React.useCallback(async () => {
+    const id = ++checkId.current;
+    const effectiveToken = storedToken.trim();
+    setLoading(true);
+    try {
+      const statusResult = await fetchAuthStatus(wsUrl);
+      if (id !== checkId.current) return;
+      setUnavailable(false);
+      setHasUsers(Boolean(statusResult.hasUsers));
+      setAllowRegistration(Boolean(statusResult.allowRegistration));
+      setRequireInvite(Boolean(statusResult.requireInvite));
 
-        if (!effectiveToken) {
-          setUser(null);
-          setMode(statusResult.hasUsers || !statusResult.allowRegistration ? "login" : "register");
-          setError(null);
-          return;
-        }
-
-        const me = await fetchAuthMe(wsUrl, effectiveToken);
-        setUser(me.user);
-        setMode(me.user ? "login" : statusResult.hasUsers ? "login" : "register");
-        setError(null);
-      } catch (nextError) {
-        clearGatewayAuthToken();
+      if (!effectiveToken) {
+        setCheckedToken("");
         setUser(null);
-        const fallbackStatus = await fetchAuthStatus(wsUrl).catch(() => null);
-        if (fallbackStatus) {
-          setHasUsers(Boolean(fallbackStatus.hasUsers));
-          setAllowRegistration(Boolean(fallbackStatus.allowRegistration));
-          setRequireInvite(Boolean(fallbackStatus.requireInvite));
-          setMode(fallbackStatus.hasUsers || !fallbackStatus.allowRegistration ? "login" : "register");
-        }
+        setMode(statusResult.hasUsers || !statusResult.allowRegistration ? "login" : "register");
         setError(null);
-      } finally {
-        setLoading(false);
+        return;
       }
-    },
-    [storedToken, wsUrl]
-  );
+
+      const me = await fetchAuthMe(wsUrl, effectiveToken);
+      if (id !== checkId.current) return;
+      if (!me.user) throw new Error("Could not load your account.");
+      setCheckedToken(effectiveToken);
+      setUser(me.user);
+      setMode("login");
+      setError(null);
+    } catch (nextError) {
+      if (id !== checkId.current) return;
+      setUser(null);
+      setCheckedToken("");
+      if (nextError instanceof SessionExpiredError) {
+        storeJustIssuedDeveloperKey(null);
+        clearGatewayAuthToken();
+        setMode("login");
+      } else {
+        setUnavailable(true);
+        setError((nextError as Error)?.message || "The gateway did not respond.");
+      }
+    } finally {
+      if (id === checkId.current) setLoading(false);
+    }
+  }, [storedToken, wsUrl, setLoading, setUnavailable, setHasUsers, setAllowRegistration,
+    setRequireInvite, setCheckedToken, setUser, setMode, setError]);
 
   React.useEffect(() => {
     if (!hydrated) return;
-    const run = async () => {
-      await Promise.resolve();
-      await refreshSession();
-    };
-    void run();
-  }, [hydrated, refreshSession]);
+    void Promise.resolve().then(refresh);
+    return () => { checkId.current += 1; };
+  }, [hydrated, refresh]);
 
   React.useEffect(() => {
     if (!hydrated) return;
@@ -133,35 +142,36 @@ export function AdminGate({ children }: AdminGateProps) {
     router.replace("/dashboard");
   }, [adminRouteRequested, loading, router, user]);
 
-  const handleSubmit = React.useCallback(
-    async (event: React.FormEvent<HTMLFormElement>) => {
-      event.preventDefault();
-      setSubmitting(true);
-      setError(null);
-      try {
-        if (mode === "register" && !allowRegistration) {
-          throw new Error("Registration is currently disabled");
-        }
-        const result =
-          mode === "register"
-            ? await registerWithPassword(wsUrl, { email: email.trim(), password, inviteCode: inviteCode.trim() })
-            : await loginWithPassword(wsUrl, { identity: email.trim(), password });
-        storeGatewayAuthToken(result.sessionToken);
-        setUser(result.user);
-        setHasUsers(true);
-        setPassword("");
-        if (mode === "register" && result.issuedDeveloperApiKey) {
-          storeJustIssuedDeveloperKey(result.issuedDeveloperApiKey as IssuedDeveloperApiKey);
-          router.replace("/api-keys");
-        }
-      } catch (nextError) {
-        setError((nextError as Error)?.message || String(nextError));
-      } finally {
-        setSubmitting(false);
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      if (mode === "register" && !allowRegistration) {
+        throw new Error("Registration is currently disabled");
       }
-    },
-    [allowRegistration, email, inviteCode, mode, password, router, wsUrl]
-  );
+      const result =
+        mode === "register"
+          ? await registerWithPassword(wsUrl, { email: email.trim(), password, inviteCode: inviteCode.trim() })
+          : await loginWithPassword(wsUrl, { identity: email.trim(), password });
+      if (!result.sessionToken?.trim()) throw new Error("The gateway returned no session. Please try again.");
+      storeJustIssuedDeveloperKey(null);
+      storeGatewayAuthToken(result.sessionToken);
+      setShowPassword(false);
+      setInviteCode("");
+      setHasUsers(true);
+      setPassword("");
+      if (mode === "register" && result.issuedDeveloperApiKey) {
+        storeJustIssuedDeveloperKey(result.issuedDeveloperApiKey as IssuedDeveloperApiKey);
+        router.replace("/api-keys");
+      }
+    } catch (nextError) {
+      setError((nextError as Error)?.message || String(nextError));
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   const logout = React.useCallback(async () => {
     const token = storedToken.trim();
@@ -172,17 +182,17 @@ export function AdminGate({ children }: AdminGateProps) {
     } catch {
       // ignore logout API errors; local sign-out still wins
     } finally {
+      checkId.current += 1;
       clearGatewayAuthToken();
+      storeJustIssuedDeveloperKey(null);
       setUser(null);
+      setEmail("");
+      setShowPassword(false);
       setPassword("");
       setMode(hasUsers || !allowRegistration ? "login" : "register");
       router.replace("/dashboard");
     }
   }, [allowRegistration, hasUsers, router, storedToken, wsUrl]);
-
-  const refresh = React.useCallback(async () => {
-    await refreshSession(storedToken);
-  }, [refreshSession, storedToken]);
 
   const contextValue = React.useMemo<AuthContextValue>(
     () => ({
@@ -197,106 +207,107 @@ export function AdminGate({ children }: AdminGateProps) {
     [allowRegistration, hasUsers, hydrated, loading, logout, refresh, storedToken, user]
   );
 
-  if (!hydrated || loading || (adminRouteRequested && user && !user.isAdmin)) {
+  const redirecting = adminRouteRequested && user && !user.isAdmin;
+  if (!hydrated || loading || redirecting || (!unavailable && storedToken !== checkedToken)) {
     return (
-      <main id="argus-main" tabIndex={-1} className="mx-auto grid min-h-dvh w-full max-w-xl content-center gap-4 px-4" aria-busy="true">
-        <section className="grid gap-4 border-y border-black/10 py-4 dark:border-white/10" role="status">
+      <main id="argus-main" tabIndex={-1} className="grid min-h-dvh place-content-center gap-4" aria-busy="true">
+        <title>Argus · Agent gateway</title>
+        <div className="grid justify-items-center gap-4" role="status">
           <Brand />
-          <p className="mt-5 text-sm text-neutral-600 dark:text-neutral-400">{user && adminRouteRequested && !user.isAdmin ? "Redirecting…" : "Loading workspace…"}</p>
-        </section>
+          <p className="flex items-center gap-2 text-sm text-muted-foreground">
+            <LoaderCircle aria-hidden className="size-4 motion-safe:animate-spin" />
+            {redirecting ? "Redirecting…" : "Loading workspace…"}
+          </p>
+        </div>
       </main>
     );
   }
 
-  if (!user) {
-    return (
-      <AuthContext.Provider value={contextValue}>
-        <main id="argus-main" tabIndex={-1} className="mx-auto grid min-h-dvh w-full max-w-xl content-center gap-6 overflow-x-clip px-6 py-8">
-          <div className="grid min-w-0 content-start gap-3 border-b border-black/10 pb-6 dark:border-white/10">
-            <div className="flex items-center justify-between gap-3">
-              <Brand />
-              <ThemeButton />
-            </div>
-            <div>
-              <p className="max-w-prose text-sm text-neutral-600 dark:text-neutral-400">Connect devices, manage agents and credentials, and follow gateway activity in one place.</p>
-            </div>
-          </div>
-
-          <section className="grid min-w-0 gap-3" aria-labelledby="sign-in-title">
-            <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">Workspace access</p>
-            <h1 id="sign-in-title" className="mt-2 text-3xl font-semibold tracking-tight">
-              {mode === "register" ? "Create your account" : "Sign in to Argus"}
+  if (user) {
+    const page = pages.find(({ href }) => href === pathname);
+    return <AuthContext.Provider value={contextValue}>
+      <title>{`${page?.label || "Page not found"} · Argus`}</title>
+      {children}
+    </AuthContext.Provider>;
+  }
+  const register = mode === "register";
+  const host = URL.canParse(wsUrl) ? new URL(wsUrl).host : "";
+  return (
+    <main id="argus-main" tabIndex={-1} className="access">
+      <title>{`${unavailable ? "Gateway unavailable" : register ? "Create account" : "Sign in"} · Argus`}</title>
+      <div className="access-art">
+        <OrbitArt />
+        <Brand className="access-brand" />
+        <div className="access-caption">
+          <span className={unavailable ? "text-amber-300" : "text-emerald-300"} aria-hidden="true" />
+          <span>{unavailable ? "Gateway unavailable" : "Gateway online"}</span>
+          {host && <span className="truncate font-mono text-xs text-white/60">{host}</span>}
+        </div>
+      </div>
+      <div className="access-panel">
+        <div className="access-tools"><ThemeButton /></div>
+        <BlurFade className="w-full max-w-[380px]" duration={reducedMotion ? 0 : .3} initial={reducedMotion ? false : "hidden"} direction="up">
+          <section aria-labelledby="sign-in-title">
+            <h1 id="sign-in-title" className="text-[clamp(1.875rem,3vw,2.25rem)] leading-tight font-semibold tracking-[-.048em]">
+              {unavailable ? "Can’t reach the gateway" : register ? "Create your account" : "Sign in to Argus"}
             </h1>
-
-            {allowRegistration ? (
-              <Select
-                label="Account access"
-                value={mode}
-                options={[
-                  { value: "login", label: "Sign in" },
-                  { value: "register", label: "Create account" },
-                ]}
-                onValueChange={(next) => {
-                  setMode(next === "register" ? "register" : "login");
+            {unavailable ? (
+              <div className="mt-6 grid gap-5">
+                <InlineError message={error || "The gateway did not respond."} />
+                <Button onClick={() => void refresh()}>Try again</Button>
+                {wsUrl !== sanitizeGatewayWsUrl(defaultWsUrl()) && (
+                  <Button variant="secondary" onClick={() => {
+                    storeJustIssuedDeveloperKey(null);
+                    clearGatewayAuthToken();
+                    storeGatewayWsUrl(defaultWsUrl());
+                    window.location.reload();
+                  }}>Reset gateway and sign out</Button>
+                )}
+              </div>
+            ) : <>
+              <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
+                {register ? "Set up a new workspace on this gateway." : "Access your agents, sessions and devices."}
+              </p>
+              <form className="mt-8 grid gap-5" onSubmit={handleSubmit} aria-busy={submitting}>
+                <div className="field">
+                  <label htmlFor="argus-email">{register ? "Email" : "Email or Telegram ID"}</label>
+                  <Input id="argus-email" name="email" size="lg" required start={<Mail aria-hidden />}
+                    type={register ? "email" : "text"} autoComplete={register ? "email" : "username"}
+                    value={email} onValueChange={setEmail} placeholder={register ? "name@example.com" : "Email address or Telegram ID"}
+                    autoCapitalize="none" spellCheck={false} />
+                </div>
+                <div className="field">
+                  <label htmlFor="argus-password">Password</label>
+                  <Input id="argus-password" name="password" size="lg" required start={<LockKeyhole aria-hidden />}
+                    type={showPassword ? "text" : "password"} autoComplete={register ? "new-password" : "current-password"}
+                    value={password} onValueChange={setPassword} placeholder={register ? "Create a password" : "Enter your password"}
+                    end={<button type="button" className="action-icon" aria-label={showPassword ? "Hide password" : "Show password"}
+                      onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff /> : <Eye />}</button>} />
+                </div>
+                {register && requireInvite && <div className="field">
+                  <label htmlFor="argus-invite">Invite code</label>
+                  <Input id="argus-invite" name="invite" size="lg" required start={<Ticket aria-hidden />}
+                    value={inviteCode} onValueChange={setInviteCode} placeholder="Enter your invite code" autoComplete="off" spellCheck={false} />
+                </div>}
+                {error && <InlineError message={error} />}
+                <ShimmerButton type="submit" disabled={submitting} background="var(--primary)" borderRadius="10px" shimmerSize="1.5px"
+                  className="mt-2 h-12 w-full gap-2 text-[15px] font-semibold text-primary-foreground hover:brightness-105 disabled:opacity-60">
+                  {submitting ? <LoaderCircle className="size-4 motion-safe:animate-spin" /> : <>{register ? "Create account" : "Sign in"}<ArrowRight className="size-4" /></>}
+                </ShimmerButton>
+              </form>
+              {allowRegistration && <p className="mt-7 text-center text-muted-foreground">
+                {register ? "Already have an account?" : "New to Argus?"}{" "}
+                <button className="text-action" disabled={submitting} onClick={() => {
+                  setMode(register ? "login" : "register");
+                  setShowPassword(false);
                   setPassword("");
                   setError(null);
-                }}
-              />
-            ) : (
-              <p className="mt-3 text-sm leading-6 text-neutral-600 dark:text-neutral-400">
-                Registration is disabled on this gateway. Sign in with an existing account.
-              </p>
-            )}
-
-            <form className="mt-6 grid gap-4" onSubmit={handleSubmit} aria-busy={submitting}>
-              <div className="grid gap-2">
-                <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="argus-email">
-                  {mode === "login" ? "Email or Telegram ID" : "Email"}
-                </label>
-                <Input
-                  id="argus-email"
-                  name="email"
-                  size="lg"
-                  type={mode === "login" ? "text" : "email"}
-                  autoComplete={mode === "login" ? "username" : "email"}
-                  value={email}
-                  onValueChange={setEmail}
-                  placeholder={mode === "login" ? "name@example.com or Telegram ID" : "name@example.com"}
-                  spellCheck={false}
-                />
-              </div>
-              <div className="grid gap-2">
-                <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="argus-password">Password</label>
-                <Input
-                  id="argus-password"
-                  name="password"
-                  size="lg"
-                  type="password"
-                  autoComplete={mode === "login" ? "current-password" : "new-password"}
-                  value={password}
-                  onValueChange={setPassword}
-                  placeholder="Password"
-                  spellCheck={false}
-                />
-              </div>
-              {mode === "register" && requireInvite ? (
-                <div className="grid gap-2">
-                  <label className="block text-sm font-medium text-neutral-700 dark:text-neutral-300" htmlFor="argus-invite">Invite code</label>
-                  <Input id="argus-invite" name="invite" size="lg" value={inviteCode} onValueChange={setInviteCode}
-                    clearable={false} placeholder="Invite code" autoComplete="off" spellCheck={false} />
-                </div>
-              ) : null}
-              {error ? <InlineError message={error} /> : null}
-              <Button type="submit" size="lg" className="w-full" disabled={submitting || (mode === "register" && !allowRegistration)}
-                iconPosition="start" icon={mode === "register" ? <AtSign aria-hidden="true" /> : <LockKeyhole aria-hidden="true" />}>
-                {submitting ? "Working…" : mode === "register" ? "Create account" : "Sign in"}
-              </Button>
-            </form>
+                }}>{register ? "Sign in" : "Create account"}</button>
+              </p>}
+            </>}
           </section>
-        </main>
-      </AuthContext.Provider>
-    );
-  }
-
-  return <AuthContext.Provider value={contextValue}>{children}</AuthContext.Provider>;
+        </BlurFade>
+      </div>
+    </main>
+  );
 }

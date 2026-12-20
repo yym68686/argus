@@ -1,6 +1,7 @@
 "use client";
 
-import { GlassToaster, toast as glassToast } from "@/components/liquid-glass/glass-toast";
+import { Toaster, toast as notify } from "sonner";
+import { useDarkTheme } from "./theme-button";
 
 function safeMessage(message: string) {
   return message
@@ -10,10 +11,11 @@ function safeMessage(message: string) {
 }
 
 export const toast = {
-  success: (message: string) => glassToast.success(safeMessage(message)),
-  error: (message: string) => glassToast.error(safeMessage(message)),
+  success: (message: string) => notify.success(safeMessage(message)),
+  error: (message: string) => notify.error(safeMessage(message)),
 };
 
 export function Notifications() {
-  return <GlassToaster gather={false} aria-label="Notifications" />;
+  const dark = useDarkTheme();
+  return <Toaster theme={dark ? "dark" : "light"} position="bottom-right" closeButton richColors />;
 }

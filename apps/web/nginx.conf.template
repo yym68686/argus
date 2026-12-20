@@ -3,6 +3,11 @@ map $http_upgrade $connection_upgrade {
   '' close;
 }
 
+map $uri $export_path {
+  ~^(.+)/$ $1;
+  default $uri;
+}
+
 server {
   listen 80;
   server_name _;
@@ -206,6 +211,7 @@ server {
   # Next.js static export: support both `/route` and `/route/` and both
   # `route.html` and `route/index.html` outputs.
   location / {
-    try_files $uri.html $uri/index.html =404;
+    error_page 404 /404.html;
+    try_files $export_path.html $export_path/index.html =404;
   }
 }

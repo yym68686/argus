@@ -1,16 +1,17 @@
-import { useId, type ReactNode } from "react";
+"use client";
 
-import { GlassBadge } from "@/components/liquid-glass/glass-badge";
+import { useId, type ReactNode } from "react";
+import { CircleAlert, Inbox } from "lucide-react";
+import { useReducedMotion } from "motion/react";
+import { MagicCard } from "@/components/magicui/magic-card";
+import { NumberTicker } from "@/components/magicui/number-ticker";
+import { Ripple } from "@/components/magicui/ripple";
+import { Badge as Label } from "@/components/ui/badge";
+import { Skeleton as Placeholder } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
 export function ContentSection({
-  eyebrow,
-  title,
-  subtitle,
-  action,
-  children,
-  className,
-  contentClassName,
+  eyebrow, title, subtitle, action, children, className, contentClassName, icon,
 }: {
   eyebrow?: string;
   title: string;
@@ -19,17 +20,21 @@ export function ContentSection({
   children: ReactNode;
   className?: string;
   contentClassName?: string;
+  icon?: ReactNode;
 }) {
   const heading = useId();
   return (
-    <section aria-labelledby={heading} className={cn("min-w-0 border-t border-black/10 pt-5 dark:border-white/10", className)}>
-      <header className="mb-4 flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          {eyebrow ? <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">{eyebrow}</p> : null}
-          <h2 id={heading} className="wrap-anywhere text-lg font-semibold">{title}</h2>
-          {subtitle ? <p className="mt-1 max-w-prose text-sm text-neutral-600 dark:text-neutral-400">{subtitle}</p> : null}
+    <section aria-labelledby={heading} className={cn("panel p-5 sm:p-6", className)}>
+      <header className="mb-5 flex min-w-0 flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          {icon && <span className="icon-box">{icon}</span>}
+          <div className="min-w-0">
+            {eyebrow && <p className="kicker mb-1">{eyebrow}</p>}
+            <h2 id={heading} className="text-[17px] leading-snug font-semibold tracking-tight">{title}</h2>
+            {subtitle && <p className="mt-1 max-w-prose text-[13px] leading-relaxed text-muted-foreground">{subtitle}</p>}
+          </div>
         </div>
-        {action ? <div className="min-w-0 max-w-full">{action}</div> : null}
+        {action && <div className="min-w-0 max-w-full">{action}</div>}
       </header>
       <div className={cn("min-w-0", contentClassName)}>{children}</div>
     </section>
@@ -38,103 +43,94 @@ export function ContentSection({
 
 export function MetricsSection({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <ContentSection title={title} contentClassName="grid gap-x-4 gap-y-4 @sm:grid-cols-2 @2xl:grid-cols-4">
+    <section aria-label={title} className="grid min-w-0 grid-cols-2 gap-3 @3xl:grid-cols-4 @3xl:gap-5">
       {children}
-    </ContentSection>
+    </section>
   );
 }
 
-export function Stat({
-  label,
-  value,
-  tone = "default",
-  hint,
-  className,
-}: {
+export function AnimatedValue({ value }: { value: string }) {
+  const reducedMotion = useReducedMotion();
+  const parts = value.match(/^(\$?)([0-9,]+)(\.\d+)?([KMBT]?)$/);
+  if (reducedMotion || !parts || !Number.isFinite(Number(parts[2].replaceAll(",", "")))) return <>{value}</>;
+  const [, prefix, integer, fraction = "", suffix] = parts;
+  return <>
+    <span className="sr-only">{value}</span>
+    <span aria-hidden>{prefix}<NumberTicker className="tracking-[inherit] text-inherit dark:text-inherit"
+      value={Number(integer.replaceAll(",", "") + fraction)} decimalPlaces={Math.max(0, fraction.length - 1)} />{suffix}</span>
+  </>;
+}
+
+export function Stat({ label, value, tone = "default", hint, className, icon }: {
   label: string;
   value: string;
   tone?: "primary" | "default";
   hint?: string;
   className?: string;
+  icon?: ReactNode;
 }) {
   return (
-    <div className={cn("grid min-w-0 content-start gap-1.5 border-l border-black/10 pl-3 dark:border-white/15", className)}>
-      <div className="text-sm font-medium text-neutral-700 dark:text-neutral-300">{label}</div>
-      <div className={cn("break-words font-semibold leading-tight tracking-tight tabular-nums", tone === "primary" ? "text-3xl" : "text-xl")}>{value}</div>
-      {hint ? <p className="text-xs text-neutral-600 dark:text-neutral-400">{hint}</p> : null}
-    </div>
-  );
-}
-
-export function RecordField({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
-  return (
-    <div className="grid min-w-0 gap-1">
-      <dt className="text-xs font-medium text-neutral-600 dark:text-neutral-400">{label}</dt>
-      <dd className={cn("min-w-0 wrap-anywhere", className)}>{children}</dd>
-    </div>
-  );
-}
-
-export function Fact({
-  label,
-  value,
-  mono = false,
-}: {
-  label: string;
-  value: string;
-  mono?: boolean;
-}) {
-  return (
-    <div className="min-w-0 border-b border-black/10 py-2 dark:border-white/10">
-      <div className="block text-sm font-medium text-neutral-700 dark:text-neutral-300">{label}</div>
-      <div
-        className={cn(
-          "mt-2 break-words text-sm font-medium leading-6 text-neutral-900 dark:text-white",
-          mono ? "font-mono text-[12.5px]" : null,
-        )}
-      >
-        {value}
+    <MagicCard className={cn("min-w-0 rounded-2xl p-4 shadow-panel @3xl:p-5", className)}
+      gradientFrom="#ff844c" gradientTo="#ffbd8d" gradientColor="#ff8047" gradientOpacity={.05}>
+      <div className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-muted-foreground [&_svg]:size-4">
+        {icon}{label}
       </div>
+      <div className={cn("mt-3 text-[clamp(1.35rem,3.5cqw,1.8rem)] leading-tight font-semibold tracking-[-.04em] wrap-anywhere tabular-nums",
+        tone === "primary" && "text-highlight")}>
+        <AnimatedValue value={value} />
+      </div>
+      {hint && <p className="mt-2 text-xs text-muted-foreground">{hint}</p>}
+    </MagicCard>
+  );
+}
+
+export function Fact({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+  return (
+    <div className="min-w-0">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className={cn("mt-1 font-medium wrap-anywhere", mono && "font-mono text-[12.5px] leading-5")}>{value}</div>
     </div>
   );
 }
 
-export function EmptyState({ title, body }: { title: string; body?: string }) {
+export function EmptyState({ title, body, icon }: { title: string; body?: string; icon?: ReactNode }) {
   return (
-    <div className="py-4">
-      <p className="text-base font-medium text-neutral-900 dark:text-white">{title}</p>
-      {body ? <p className="mt-1 max-w-prose text-sm text-neutral-600 dark:text-neutral-400">{body}</p> : null}
+    <div className="relative isolate grid min-h-44 place-content-center justify-items-center overflow-hidden px-3 py-6 text-center">
+      <div aria-hidden className="pointer-events-none absolute top-0 -z-10 h-32 w-full overflow-hidden text-muted-foreground opacity-50">
+        <Ripple mainCircleSize={58} mainCircleOpacity={.12} numCircles={4} />
+      </div>
+      <span className="icon-box mb-4 size-11 rounded-2xl bg-background shadow-sm">{icon || <Inbox />}</span>
+      <p className="font-semibold">{title}</p>
+      {body && <p className="mt-1.5 max-w-sm text-[13px] leading-relaxed text-muted-foreground">{body}</p>}
     </div>
   );
 }
 
 export function Skeleton({ className }: { className?: string }) {
-  return <div aria-hidden className={cn("bg-black/10 dark:bg-white/10 rounded-xl", className)} />;
+  return <Placeholder aria-hidden className={cn("max-w-full bg-muted", className)} />;
 }
 
 export function InlineError({ message }: { message: string }) {
-  return (
-    <div role="alert" className="border-l-2 border-red-600 px-3 py-2 text-sm leading-6 text-red-700 dark:border-red-400 dark:text-red-300">
-      <div>{message}</div>
-    </div>
-  );
+  return <div role="alert" className="flex min-w-0 items-start gap-2 rounded-xl border border-destructive/20 bg-destructive/5 p-3 text-sm wrap-anywhere text-destructive">
+    <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" /><span>{message}</span>
+  </div>;
 }
 
-export function Badge({
-  children,
-  tone,
-}: {
+export function Badge({ children, tone }: {
   children: ReactNode;
-  tone: "primary" | "success" | "warning" | "default";
+  tone: "primary" | "success" | "warning" | "danger" | "default";
 }) {
-  const textClass = {
-    primary: "bg-blue-600/10 text-blue-700 dark:text-blue-300",
-    success: "bg-green-600/10 text-green-700 dark:text-green-300",
-    warning: "bg-amber-600/10 text-amber-800 dark:text-amber-300",
-    default: "bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400",
+  const color = {
+    primary: "bg-primary/12 text-highlight",
+    success: "bg-positive/10 text-positive",
+    warning: "bg-warning/10 text-warning",
+    danger: "bg-destructive/10 text-destructive",
+    default: "bg-muted text-muted-foreground",
   }[tone];
-  if (typeof children === "string" && /^(web|tg|beta|new)$/i.test(children)) {
-    return <GlassBadge className={textClass}>{children}</GlassBadge>;
-  }
-  return <span className={cn("inline-flex items-center rounded-md px-2 py-1 text-xs font-semibold", textClass)}>{children}</span>;
+  return (
+    <Label variant="outline" className={cn("max-w-full gap-1.5 rounded-md border-transparent px-2 py-0.5 text-xs font-medium wrap-anywhere", color)}>
+      {["success", "warning", "danger"].includes(tone) && <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />}
+      {children}
+    </Label>
+  );
 }

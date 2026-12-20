@@ -47,12 +47,14 @@ export interface AuthSessionResponse {
 
 function buildAuthHeaders(token?: string | null, extra?: HeadersInit): Headers {
   const headers = new Headers(extra ?? {});
-  const effectiveToken = (token ?? loadGatewayAuthToken()).trim();
+  const effectiveToken = (token === undefined ? loadGatewayAuthToken() : token || "").trim();
   if (effectiveToken && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${effectiveToken}`);
   }
   return headers;
 }
+
+export class SessionExpiredError extends Error {}
 
 async function fetchJson<T>(
   wsUrl: string,
@@ -78,10 +80,16 @@ async function fetchJson<T>(
   } catch {
     payload = null;
   }
+  if (path === "/auth/me" && (resp.status === 401 || resp.status === 403)) {
+    throw new SessionExpiredError("Your session has expired. Sign in again.");
+  }
   if (!resp.ok) {
     throw new Error(summarizeHttpFailure(resp, text, `Request to ${path}`));
   }
-  return (payload as T) ?? ({} as T);
+  if (!payload || typeof payload !== "object" || !("ok" in payload) || payload.ok !== true) {
+    throw new Error("The gateway returned an unexpected response.");
+  }
+  return payload as T;
 }
 
 export function fetchAuthStatus(wsUrl: string): Promise<AuthStatusResponse> {

@@ -1,14 +1,17 @@
 "use client";
 
 import * as React from "react";
-import { Check, Copy, Link2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Bot, Check, Copy, Cpu, Eye, EyeOff, Link2, Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { copyText } from "@/components/argus-ui/clipboard";
 import { toast } from "@/components/argus-ui/notifications";
 
 import { FormDialog } from "@/components/argus-ui/form-dialog";
-import { RecordRow } from "@/components/argus-ui/record-menu";
+import { RecordMenu } from "@/components/argus-ui/record-menu";
+import { MagicCard } from "@/components/magicui/magic-card";
+import { BorderBeam } from "@/components/magicui/border-beam";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { useAuth } from "@/components/admin-gate";
-import { Badge, EmptyState, Fact, InlineError, ContentSection } from "@/components/console-primitives";
+import { Badge, EmptyState, Fact, InlineError, ContentSection, Skeleton } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input } from "@/components/argus-ui/controls";
 import type { AdminAgentEntry } from "@/lib/admin";
@@ -26,45 +29,11 @@ import {
   type SelfAgentConnectionResponse,
   type SelfAgentsResponse,
 } from "@/lib/self";
+import { agentMutationToast, agentProvisioningLabel, agentProvisioningState, agentProvisioningTone } from "@/lib/agents";
 import { cn } from "@/lib/utils";
-
-function agentBadgeTone(agent: { isDefault?: boolean; agentId?: string | null }, currentAgentId?: string | null): "primary" | "success" | "default" {
-  if (agent.agentId && currentAgentId && agent.agentId === currentAgentId) return "primary";
-  if (agent.isDefault) return "success";
-  return "default";
-}
-
-function agentProvisioningState(agent: { provisioningState?: string | null }): "pending" | "ready" | "failed" {
-  const normalized = String(agent.provisioningState || "").trim().toLowerCase();
-  if (normalized === "pending" || normalized === "failed") return normalized;
-  return "ready";
-}
-
-function agentProvisioningTone(agent: { provisioningState?: string | null }): "warning" | "success" | "default" {
-  const state = agentProvisioningState(agent);
-  if (state === "pending") return "warning";
-  if (state === "failed") return "default";
-  return "success";
-}
-
-function agentProvisioningLabel(agent: { provisioningState?: string | null }): string {
-  const state = agentProvisioningState(agent);
-  if (state === "pending") return "provisioning";
-  if (state === "failed") return "failed";
-  return "ready";
-}
 
 function agentIsReady(agent: { provisioningState?: string | null }): boolean {
   return agentProvisioningState(agent) === "ready";
-}
-
-function agentProvisioningToast(state: SelfAgentsResponse, fallback = "Agent updated"): string {
-  const agent = state.agent;
-  if (!agent) return fallback;
-  const status = agentProvisioningState(agent);
-  if (status === "pending") return "Agent provisioning started";
-  if (status === "failed") return "Agent provisioning failed";
-  return state.created === false ? "Agent already exists" : fallback;
 }
 
 export default function AgentsPage() {
@@ -80,7 +49,10 @@ export default function AgentsPage() {
   const [createName, setCreateName] = React.useState("");
   const [renameName, setRenameName] = React.useState("");
   const [modelDraft, setModelDraft] = React.useState("");
-  const [loading, setLoading] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
+  const [query, setQuery] = React.useState("");
+  const [creating, setCreating] = React.useState(false);
+  const createTrigger = React.useRef<HTMLButtonElement>(null);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -118,14 +90,6 @@ export default function AgentsPage() {
     }
   }, [closeAgent, setRenameName, setModelDraft]);
 
-  const copyText = React.useCallback((text: string, label: string) => {
-    if (!text.trim()) return;
-    void navigator.clipboard.writeText(text).then(
-      () => toast.success(`${label} copied`),
-      () => toast.error("Copy failed")
-    );
-  }, []);
-
   const refresh = React.useCallback(async (opts?: { notify?: boolean }) => {
     if (!wsUrl.trim()) return;
     setLoading(true);
@@ -145,7 +109,7 @@ export default function AgentsPage() {
     } finally {
       setLoading(false);
     }
-  }, [applyAgents, wsUrl]);
+  }, [applyAgents, wsUrl, setError]);
 
   React.useEffect(() => {
     if (!wsUrl.trim()) return;
@@ -158,14 +122,14 @@ export default function AgentsPage() {
 
   React.useEffect(() => {
     if (!wsUrl.trim()) return;
-    if (!agents.some((agent) => agentProvisioningState(agent) === "pending")) return;
+    if (saving || loading || !agents.some((agent) => agentProvisioningState(agent) === "pending")) return;
     const timer = window.setTimeout(() => {
       void refresh({ notify: false });
     }, 3000);
     return () => window.clearTimeout(timer);
-  }, [agents, refresh, wsUrl]);
+  }, [agents, refresh, wsUrl, loading, saving]);
 
-  const createAgent = React.useCallback(async () => {
+  async function createAgent() {
     if (!wsUrl.trim()) return;
     if (!createName.trim()) {
       toast.error("Agent name is required");
@@ -177,7 +141,8 @@ export default function AgentsPage() {
       const result = await createMyAgent(wsUrl, { name: createName });
       applyAgents(result);
       setCreateName("");
-      toast.success(agentProvisioningToast(result, "Agent created"));
+      setCreating(false);
+      toast.success(agentMutationToast(result.agent, result.created, "Agent created"));
     } catch (nextError) {
       const message = (nextError as Error)?.message || String(nextError);
       setError(message);
@@ -185,9 +150,9 @@ export default function AgentsPage() {
     } finally {
       setSaving(false);
     }
-  }, [applyAgents, createName, setCreateName, wsUrl]);
+  }
 
-  const retryAgent = React.useCallback(async () => {
+  async function retryAgent() {
     if (!selectedAgent || !wsUrl.trim()) return;
     if (!selectedAgent.isOwner) return;
     setSaving(true);
@@ -196,7 +161,7 @@ export default function AgentsPage() {
       const result = await retryMyAgent(wsUrl, selectedAgent.agentId);
       applyAgents(result, selectedAgent.agentId);
       setConnection((current) => (current?.agentId === selectedAgent.agentId ? null : current));
-      toast.success(agentProvisioningToast(result, "Agent provisioning started"));
+      toast.success(agentMutationToast(result.agent, result.created, "Agent provisioning started"));
     } catch (nextError) {
       const message = (nextError as Error)?.message || String(nextError);
       setError(message);
@@ -204,9 +169,9 @@ export default function AgentsPage() {
     } finally {
       setSaving(false);
     }
-  }, [applyAgents, selectedAgent, wsUrl]);
+  }
 
-  const activateAgent = React.useCallback(async () => {
+  async function activateAgent() {
     if (!selectedAgent || !wsUrl.trim()) return;
     if (selectedAgent.agentId === agentsState?.currentAgentId) return;
     setSaving(true);
@@ -222,9 +187,9 @@ export default function AgentsPage() {
     } finally {
       setSaving(false);
     }
-  }, [agentsState?.currentAgentId, applyAgents, selectedAgent, wsUrl]);
+  }
 
-  const saveRename = React.useCallback(async () => {
+  async function saveRename() {
     if (!selectedAgent || !wsUrl.trim()) return;
     if (!selectedAgent.isOwner) return;
     if (!renameName.trim()) {
@@ -244,9 +209,9 @@ export default function AgentsPage() {
     } finally {
       setSaving(false);
     }
-  }, [applyAgents, renameName, selectedAgent, wsUrl]);
+  }
 
-  const saveModel = React.useCallback(async () => {
+  async function saveModel() {
     if (!selectedAgent || !wsUrl.trim()) return;
     if (!selectedAgent.isOwner) return;
     if (!modelDraft.trim()) {
@@ -266,9 +231,9 @@ export default function AgentsPage() {
     } finally {
       setSaving(false);
     }
-  }, [applyAgents, modelDraft, selectedAgent, wsUrl]);
+  }
 
-  const removeAgent = React.useCallback(async (trigger: HTMLElement) => {
+  async function removeAgent(trigger: HTMLElement) {
     if (!selectedAgent || !wsUrl.trim()) return;
     if (!selectedAgent.isOwner) return;
     const label = selectedAgent.shortName || selectedAgent.agentId;
@@ -293,9 +258,9 @@ export default function AgentsPage() {
     } finally {
       setSaving(false);
     }
-  }, [applyAgents, confirm, selectedAgent, wsUrl]);
+  }
 
-  const loadConnection = React.useCallback(async () => {
+  async function loadConnection() {
     if (!selectedAgent || !wsUrl.trim()) return;
     setSaving(true);
     setError(null);
@@ -313,70 +278,76 @@ export default function AgentsPage() {
     } finally {
       setSaving(false);
     }
-  }, [selectedAgent, wsUrl]);
+  }
 
   if (!user) return null;
 
+  const search = query.trim().toLowerCase();
+  const matches = agents.filter((agent) => !search || [agent.shortName, agent.model, agent.agentId, agent.sessionId]
+    .some((value) => value?.toLowerCase().includes(search)));
+
   return (
-    <ConsoleShell
-      title="Agents"
-      actions={
-        <Button ref={refreshTrigger} type="button" variant="secondary" disabled={loading} onClick={() => void refresh({ notify: true })}>
-          <RefreshCw className={cn("h-4 w-4", loading ? "animate-spin" : null)} />
-          Refresh
+    <ConsoleShell title="Agents" actions={
+      <div className="flex flex-wrap gap-2">
+        <Button ref={refreshTrigger} variant="secondary" disabled={loading || saving} onClick={() => void refresh({ notify: true })}>
+          <RefreshCw className={cn(loading && "motion-safe:animate-spin")} /> Refresh
         </Button>
-      }
-    >
-      {error && !selectedAgent ? <InlineError message={error} /> : null}
-
-      <div className="grid gap-4">
-        <ContentSection title={user.email || user.username || `User ${user.userId}`} >
-          <div className="grid gap-3 min-w-0 @lg:grid-cols-2 @3xl:grid-cols-3">
-            <Fact label="Current" value={agentsState?.currentAgent?.shortName || agentsState?.currentAgentId || "—"} />
-            <Fact label="Session" value={agentsState?.currentSessionId || "—"} mono />
-            <Fact label="Agents" value={String(agents.length)} />
-            <Fact label="Sessions" value={String(agentsState?.counts.sessions ?? 0)} />
-            <Fact label="Limit" value={String(agentsState?.limits.maxAgents ?? "—")} />
-          </div>
-        </ContentSection>
-
-        <div className="grid gap-6">
-          <section className="space-y-4">
-            <ContentSection title="Agents">
-              {agents.length ? (
-                <ul className="grid gap-2">
-                  {agents.map((agent) => {
-                    const current = agentsState?.currentAgentId === agent.agentId;
-                    return (
-                      <RecordRow key={agent.agentId} label={agent.shortName || agent.agentId} id={agent.agentId}
-                        onView={(trigger) => openAgent(agent, trigger)}>
-                          <Badge tone={agentBadgeTone(agent, agentsState?.currentAgentId)}>{current ? "current" : agent.isDefault ? "main" : "agent"}</Badge>
-                            {!agent.isOwner ? <Badge tone="default">shared</Badge> : null}
-                            <Badge tone={agentProvisioningTone(agent)}>{agentProvisioningLabel(agent)}</Badge>
-                          {agent.sessionId ? <Badge tone="default">{agent.sessionId}</Badge> : null}
-                          {agent.model ? <Badge tone="default">{agent.model}</Badge> : null}
-                      </RecordRow>
-                    );
-                  })}
-                </ul>
-              ) : (
-                <EmptyState title="No agents" />
-              )}
-            </ContentSection>
-
-            <ContentSection title="New agent">
-              <div className="grid items-end gap-3 @lg:grid-cols-[minmax(0,1fr)_auto]">
-                <Input value={createName} onValueChange={setCreateName} placeholder="agent name" />
-                <Button type="button" disabled={loading || saving} onClick={() => void createAgent()}>
-                  <Plus className="h-4 w-4" />
-                  Create
-                </Button>
-              </div>
-            </ContentSection>
-          </section>
-
-        </div>
+        <Button ref={createTrigger} aria-haspopup="dialog" onClick={() => { setCreating(true); setError(null); }}><Plus />New agent</Button>
       </div>
+    }>
+      {error && !selectedAgent && !creating && <InlineError message={error} />}
+      <div className="panel flex min-w-0 flex-wrap items-center justify-between gap-5 p-4 @2xl:p-5">
+        <div className="flex min-w-0 flex-wrap gap-x-8 gap-y-3">
+          <Fact label="Current agent" value={agentsState?.currentAgent?.shortName || agentsState?.currentAgentId || "—"} />
+          <Fact label="Current session" value={agentsState?.currentSessionId || "—"} mono />
+          <Fact label="Owned / limit" value={agentsState ? `${agentsState.counts.agents} / ${agentsState.limits.maxAgents ?? "—"}` : "—"} />
+          <Fact label="Sessions" value={String(agentsState?.counts.sessions ?? "—")} />
+        </div>
+        <Input type="search" start={<Search />} aria-label="Search agents" placeholder="Search name, model or ID"
+          value={query} onValueChange={setQuery} clearLabel="Clear agent search" className="@2xl:max-w-64" />
+      </div>
+      {loading && !agentsState ? <Skeleton className="h-48" /> : !matches.length ? (
+        <EmptyState title={search ? "No matching agents" : "No agents"} icon={<Bot />}
+          body={search ? "Try a different name or model." : "Create an agent to provision a dedicated runtime."} />
+      ) : <ul aria-label="Agents" className="grid min-w-0 gap-5 @2xl:grid-cols-2 @5xl:grid-cols-3">
+        {matches.map((agent) => {
+          const label = agent.shortName || agent.agentId;
+          const current = agent.agentId === agentsState?.currentAgentId;
+          return <li key={agent.agentId} className="min-w-0">
+            <MagicCard gradientColor="#ff834c" gradientFrom="#ff8047" gradientTo="#ffac7d" gradientOpacity={.07}
+              className="h-full rounded-2xl p-5 shadow-panel">
+              <div className="flex items-center justify-between gap-2">
+                <span className={cn("icon-box size-11 rounded-2xl [&_svg]:size-6", current && "border-primary/10 bg-primary/15 text-highlight")}><Bot /></span>
+                <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                  {current && <Badge tone="primary">Current</Badge>}
+                  <Badge tone={agentProvisioningTone(agent)}>{agentProvisioningLabel(agent)}</Badge>
+                  <RecordMenu label={label} onView={(trigger) => openAgent(agent, trigger)} />
+                </div>
+              </div>
+              <button type="button" className="mt-5 text-left text-lg font-semibold tracking-tight wrap-anywhere hover:text-highlight"
+                onClick={(event) => openAgent(agent, event.currentTarget)} aria-haspopup="dialog">{label}</button>
+              <p className="mt-1 truncate font-mono text-xs text-muted-foreground" title={agent.agentId}>{agent.agentId}</p>
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t pt-4">
+                <span className="flex min-w-0 items-center gap-2 text-[13px] font-medium wrap-anywhere"><Cpu className="size-4 shrink-0 text-muted-foreground" />{agent.model || "Default model"}</span>
+                <span className="text-xs text-muted-foreground">{agent.isOwner ? agent.isDefault ? "Main agent" : "Owned" : "Shared"}</span>
+              </div>
+              {agent.sessionId && <p className="mt-2 truncate font-mono text-xs text-muted-foreground" title={agent.sessionId}>{agent.sessionId}</p>}
+              {agentProvisioningState(agent) === "pending" && <BorderBeam size={72} duration={5} colorFrom="#ffd09d" colorTo="#ff7433" />}
+            </MagicCard>
+          </li>;
+        })}
+      </ul>}
+
+      <FormDialog title="New agent" open={creating} busy={saving} finalFocus={() => createTrigger.current}
+        onOpenChange={(open) => { setCreating(open); if (!open) { setCreateName(""); setError(null); } }}>
+        <form className="section-stack" onSubmit={(event) => { event.preventDefault(); void createAgent(); }}>
+          <label className="field">Agent name
+            <Input required value={createName} size="lg" onValueChange={setCreateName} placeholder="e.g. Release assistant" />
+          </label>
+          {error && <InlineError message={error} />}
+          <Button type="submit" disabled={loading || saving || !createName.trim()}><Plus />{saving ? "Creating…" : "Create agent"}</Button>
+        </form>
+      </FormDialog>
 
       <FormDialog
         title={selectedAgent?.shortName || selectedAgent?.agentId || "Agent details"}
@@ -434,7 +405,7 @@ export default function AgentsPage() {
                   </div>
 
                   {agentProvisioningState(selectedAgent) === "pending" ? (
-                    <div className="border-l-2 border-amber-500 py-2 pl-3 text-sm text-amber-800 dark:text-amber-300">
+                    <div className="rounded-xl bg-warning/10 p-4 text-sm text-warning">
                       Provisioning is still running. You can wait for the connection endpoint, or refresh again in a few seconds.
                     </div>
                   ) : null}
@@ -445,7 +416,7 @@ export default function AgentsPage() {
 
                   {selectedAgentIsOwner && !selectedAgent.isDefault ? (
                     <div className="grid gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
-                      <Input value={renameName} onValueChange={setRenameName} placeholder="agent name" />
+                      <Input aria-label="Agent name" value={renameName} onValueChange={setRenameName} placeholder="agent name" />
                       <Button
                         type="button"
                         variant="secondary"
@@ -460,7 +431,7 @@ export default function AgentsPage() {
 
                   {selectedAgentIsOwner ? (
                     <div className="grid gap-2 @lg:grid-cols-[minmax(0,1fr)_auto]">
-                      <Input value={modelDraft} onValueChange={setModelDraft} placeholder="model" />
+                      <Input aria-label="Model" value={modelDraft} onValueChange={setModelDraft} placeholder="model" />
                       <Button type="button" variant="secondary" disabled={loading || saving || !modelDraft.trim()} onClick={() => void saveModel()}>
                         Save model
                       </Button>
@@ -472,14 +443,14 @@ export default function AgentsPage() {
                   {agentsState?.availableModels?.length ? (
                     <div className="flex flex-wrap items-center gap-3">
                       {agentsState.availableModels.map((model) => (
-                        <Badge key={model} tone={model === selectedAgent.model ? "primary" : "default"}>
-                          {model}
-                        </Badge>
+                        <Button key={model} size="sm" variant={model === modelDraft ? "default" : "secondary"}
+                          disabled={!selectedAgentIsOwner || saving} aria-pressed={model === modelDraft}
+                          onClick={() => setModelDraft(model)}>{model}</Button>
                       ))}
                     </div>
                   ) : null}
 
-                  <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
+                  <div className="grid min-w-0 gap-4 @lg:grid-cols-2">
                     <Fact label="ID" value={selectedAgent.agentId} mono />
                     <Fact label="Session" value={selectedAgent.sessionId || "—"} mono />
                     <Fact label="Workspace" value={selectedAgent.workspaceHostPath || "—"} mono />
@@ -493,7 +464,7 @@ export default function AgentsPage() {
             <ContentSection title="Connection info">
               {connection?.agentId === selectedAgent.agentId ? (
                 <div className="grid gap-4">
-                  <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
+                  <div className="grid min-w-0 gap-4 @lg:grid-cols-2">
                     <Fact label="Gateway" value={connection.gatewayBaseUrl || "—"} mono />
                     <Fact label="Provider" value={connection.provider || "—"} />
                     <Fact label="Session" value={connection.sessionId} mono />
@@ -515,8 +486,8 @@ export default function AgentsPage() {
                   ) : null}
                 </div>
               ) : (
-                <div className="grid gap-3 min-w-0 @lg:grid-cols-2">
-                  <div className="border-l-2 border-black/10 px-3 py-2 text-sm text-neutral-600 dark:border-white/10 dark:text-neutral-400">
+                <div className="grid min-w-0 gap-4 @lg:grid-cols-2">
+                  <div className="rounded-xl bg-muted p-4 text-sm text-muted-foreground">
                     {agentProvisioningState(selectedAgent) === "failed"
                       ? "Provisioning failed. Retry the agent before generating connection details."
                       : agentProvisioningState(selectedAgent) === "pending"
@@ -539,14 +510,18 @@ export default function AgentsPage() {
 }
 
 function ConnectionRow({ label, value, onCopy }: { label: string; value: string; onCopy: () => void }) {
+  const [revealed, setRevealed] = React.useState(false);
+  const privateValue = label.endsWith("token") || label === "WebSocket";
   return (
-    <div className="grid gap-2 @xl:grid-cols-[8rem_minmax(0,1fr)_auto] @xl:items-center border-b border-black/10 py-3 dark:border-white/10">
-      <div className="text-xs font-medium uppercase tracking-[0.12em] text-neutral-600 dark:text-neutral-400">{label}</div>
-      <code className="break-all font-mono text-xs text-neutral-900 dark:text-white">{value}</code>
-      <Button type="button" size="sm" variant="secondary" onClick={onCopy}>
-        <Copy className="h-4 w-4" />
-        Copy
-      </Button>
+    <div className="grid min-w-0 gap-2 border-t pt-3 @xl:grid-cols-[7rem_minmax(0,1fr)_auto] @xl:items-center">
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
+      <code className="font-mono text-xs break-all">{privateValue && !revealed ? "••••••••••••" : value}</code>
+      <div className="flex items-center gap-2">
+        {privateValue && <Button size="icon" variant="ghost" aria-label={`${revealed ? "Hide" : "Show"} ${label}`} onClick={() => setRevealed(!revealed)}>
+          {revealed ? <EyeOff /> : <Eye />}
+        </Button>}
+        <Button size="sm" variant="secondary" aria-label={`Copy ${label}`} onClick={onCopy}><Copy />Copy</Button>
+      </div>
     </div>
   );
 }

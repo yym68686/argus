@@ -1,0 +1,116 @@
+.access {
+  display: grid;
+  min-height: 100dvh;
+  grid-template-columns: minmax(0, 1.08fr) minmax(29rem, 1fr);
+  background: var(--background);
+}
+.access-art {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: #08090c;
+  color: white;
+  padding: clamp(2rem, 3.4vw, 4.25rem);
+}
+.access .access-brand { font-size: 1.7rem; }
+.access .access-brand svg { width: 2.35rem; height: 2.35rem; }
+.access-caption {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  font-size: 13px;
+  color: #efeff2;
+}
+.access-caption > :first-child {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 10%, transparent);
+}
+.access-caption > :nth-child(2) { white-space: nowrap; }
+.access-caption > :last-child:not(:nth-child(2)) { margin-left: auto; }
+.access-panel {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 6rem clamp(2.5rem, 6vw, 6rem);
+}
+.access-tools { position: absolute; top: 2rem; right: 2rem; }
+.access-panel .control { height: 3rem; border-radius: .625rem; font-weight: 400; }
+.orbit-art {
+  position: absolute;
+  isolation: isolate;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  background: #08090c;
+  overflow: hidden;
+  container-type: size;
+}
+.orbit-art > img {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(121cqw, 115cqh);
+  max-width: none;
+  transform: translate(-50%, -50%);
+  mask-image: radial-gradient(closest-side, black 76%, transparent);
+}
+.orbits {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(121cqw, 115cqh);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%) rotate(-26deg);
+  mask-image: radial-gradient(closest-side, transparent 58.8%, black 59.1%);
+  container-type: inline-size;
+}
+.orbit-line {
+  position: absolute;
+  inset: 7%;
+  display: grid;
+  place-items: center;
+  border: 1px solid #ffe7cf40;
+  border-radius: 50%;
+  transform: scaleY(.48);
+}
+.orbit-line { --orbit-distance: 43cqw; }
+.orbit-line i {
+  width: 85%;
+  height: 85%;
+  border-radius: 50%;
+  background: #ffe4c5;
+  box-shadow: 0 0 10px 1px #ff7639;
+  transform: scaleY(2);
+}
+.orbit-outer { inset: 0; transform: scaleY(.49); border-color: #ffe7cf22; border-style: dashed; }
+.orbit-outer { --orbit-distance: 50cqw; }
+.orbit-outer i { background: #fff4e8; box-shadow: 0 0 8px #aaa8a9; }
+.orbit-art[data-compact=true] { mask-image: linear-gradient(to right,transparent,black 28%); }
+.orbit-art[data-compact=true] > img, .orbit-art[data-compact=true] .orbits { width: min(138cqw, 167cqh); left: 71%; top: 58%; }
+
+@media (max-width: 860px) {
+  .access { grid-template-columns: minmax(0,1fr); grid-template-rows: clamp(10rem,32svh,22rem) 1fr; }
+  .access-art { padding: 1.25rem 1.5rem; }
+  .access .access-brand { font-size: 1.35rem; }
+  .access .access-brand svg { width: 2rem; height: 2rem; }
+  .access-caption { display: none; }
+  .access-tools { top: calc(1.25rem - clamp(10rem,32svh,22rem)); right: 1.25rem; }
+  .access-tools button { color: white; background: #ffffff12; }
+  .access-panel { align-items: start; padding: clamp(2.25rem,6svh,4rem) 1.5rem; }
+  .access-art .orbit-art > img, .access-art .orbits { width: min(145cqw,218cqh); top: 92%; }
+  .access-art .orbit-art { mask-image: linear-gradient(to bottom,black 78%,transparent); }
+}
+@media (max-width: 860px) and (max-height: 630px) {
+  .access { grid-template-rows: 4rem 1fr; }
+  .access-art { justify-content: center; }
+  .access-art .orbit-art { display: none; }
+  .access-tools { top: -3.125rem; }
+  .access-panel { padding-block: 1.5rem; }
+}

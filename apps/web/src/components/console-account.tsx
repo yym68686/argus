@@ -1,29 +1,35 @@
 "use client";
 
 import { LogOut } from "lucide-react";
-
 import { useAuth } from "@/components/admin-gate";
 import { Button } from "@/components/argus-ui/controls";
-import { ThemeButton } from "@/components/argus-ui/theme-button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
-export function ConsoleAccount() {
+export function ConsoleAccount({ compact }: { compact?: boolean }) {
   const { user, logout } = useAuth();
   if (!user) return null;
   const label = user.email || user.username || `User ${user.userId}`;
-
+  const identity = (
+    <div className="min-w-0">
+      <div className="truncate text-sm font-medium" title={label}>{label}</div>
+      <div className="text-xs font-normal text-muted-foreground">{user.isAdmin ? "Administrator" : "Workspace member"}</div>
+    </div>
+  );
+  const avatar = <span aria-hidden="true" className="inline-grid size-8 shrink-0 place-items-center rounded-full border border-primary/25 bg-primary/10 text-[13px] font-semibold text-highlight before:content-[attr(data-initials)]" data-initials={Array.from(label).slice(0, 2).join("").toUpperCase()} />;
+  if (compact) return (
+    <DropdownMenu>
+      <DropdownMenuTrigger aria-label={`Account for ${label}`} className="rounded-full transition-shadow hover:ring-2 hover:ring-primary/50">{avatar}</DropdownMenuTrigger>
+      <DropdownMenuContent align="end" sideOffset={12} className="app-menu w-60">
+        <DropdownMenuLabel>{identity}</DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => void logout()}><LogOut aria-hidden />Sign out</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
   return (
-    <div className="grid justify-items-start gap-3 border-t border-black/10 pt-3 dark:border-white/10">
-      <div className="max-w-full min-w-0">
-        <div className="truncate text-sm font-medium" title={label}>{label}</div>
-        <div className="text-xs text-neutral-600 dark:text-neutral-400">{user.isAdmin ? "Administrator" : "Workspace member"}</div>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <ThemeButton />
-        <Button variant="ghost" onClick={() => void logout()}>
-          <LogOut aria-hidden="true" />
-          Sign out
-        </Button>
-      </div>
+    <div className="flex min-w-0 items-center gap-3 border-t pt-4">
+      {avatar}{identity}
+      <Button variant="ghost" className="ml-auto" size="icon" aria-label="Sign out" onClick={() => void logout()}><LogOut aria-hidden /></Button>
     </div>
   );
 }
