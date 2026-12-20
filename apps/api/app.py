@@ -16924,6 +16924,9 @@ class AutomationManager:
                 dest_path=p,
                 max_bytes=512 * 1024,
             )
+        except FugueWorkspaceOfflineError:
+            # Never wake a stopped runtime from a stale local heartbeat.
+            return False
         except Exception:
             log.exception("Failed to sync HEARTBEAT.md for session %s", session_id)
         try:
@@ -22832,6 +22835,10 @@ class FugueAPIStatusError(RuntimeError):
         self.status_code = status_code
 
 
+class FugueWorkspaceOfflineError(RuntimeError):
+    """The runtime has no pod to serve its workspace. The file may still exist."""
+
+
 def _fugue_request_json_sync(
     cfg: FugueProvisionConfig,
     method: str,
@@ -23950,6 +23957,9 @@ def _fugue_read_workspace_file_result_sync(
     app_id = str(app_data.get("id") or "").strip()
     if not app_id:
         return None, False
+    status = app_data.get("status")
+    if isinstance(status, dict) and str(status.get("phase") or "").strip().lower() == "disabled":
+        raise FugueWorkspaceOfflineError("Fugue session runtime is disabled")
     try:
         payload = _fugue_request_json_sync(
             cfg,
@@ -23962,9 +23972,12 @@ def _fugue_read_workspace_file_result_sync(
             },
             expected_statuses=(200,),
         )
-    except RuntimeError as e:
-        if " 404" in str(e):
+    except FugueAPIStatusError as e:
+        if e.status_code == 404:
             return None, False
+        # The last pod can stop between the app lookup and the file request.
+        if e.status_code == 409 and "no running pod for filesystem access" in str(e).lower():
+            raise FugueWorkspaceOfflineError(str(e)) from e
         raise
     if not isinstance(payload, dict):
         return None, False

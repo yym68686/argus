@@ -868,6 +868,61 @@ class FugueApiHelperTests(unittest.TestCase):
             self.assertEqual((root / "memory" / "2026-06-13.md").read_text(encoding="utf-8"), "memory/2026-06-13.md\n")
 
 
+class FugueHeartbeatTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.file = root / argus_app.HEARTBEAT_FILENAME
+        self.file.write_text("- [ ] cached task", encoding="utf-8")
+        self.manager = mock.Mock(spec=argus_app.AutomationManager)
+        self.manager._workspace_root_for_session.return_value = root
+        self.app = {"id": "app-test", "status": {"phase": "deployed"}}
+        self.cfg = mock.Mock(workspace_mount_path="/workspace")
+        for name, value in (
+            ("_session_uses_remote_workspace", False),
+            ("_fugue_workspace_enabled", True),
+            ("_session_runtime_unrecoverable", False),
+            ("_fugue_cfg", self.cfg),
+            ("_fugue_find_session_app_sync", self.app),
+        ):
+            self.enterContext(mock.patch.object(argus_app, name, return_value=value))
+        self.request = self.enterContext(mock.patch.object(argus_app, "_fugue_request_json_sync"))
+        self.error = self.enterContext(mock.patch.object(argus_app.log, "exception"))
+
+    async def check_heartbeat(self) -> bool:
+        return await argus_app.AutomationManager._heartbeat_has_actionable_content(self.manager, "session-test")
+
+    async def test_disabled_runtime_ignores_cached_tasks_until_resumed(self) -> None:
+        self.app["status"]["phase"] = "disabled"
+        self.assertFalse(await self.check_heartbeat())
+        self.request.assert_not_called()
+        self.assertEqual(self.file.read_text(encoding="utf-8"), "- [ ] cached task")
+
+        self.app["status"]["phase"] = "deployed"
+        self.request.return_value = {"content": "- [ ] live task"}
+        self.assertTrue(await self.check_heartbeat())
+        self.request.assert_called_once()
+        self.assertEqual(self.file.read_text(encoding="utf-8"), "- [ ] live task")
+        self.error.assert_not_called()
+
+    async def test_pod_stops_after_lookup(self) -> None:
+        self.request.side_effect = argus_app.FugueAPIStatusError(409, "app has no running pod for filesystem access")
+        self.assertFalse(await self.check_heartbeat())
+        self.error.assert_not_called()
+
+    def test_workspace_reads_distinguish_offline_conflicts_and_missing_files(self) -> None:
+        def read():
+            return argus_app._fugue_read_workspace_file_result_sync(self.cfg, "session-test", "test.md", max_bytes=128)
+
+        self.request.side_effect = argus_app.FugueAPIStatusError(404, "file missing")
+        self.assertEqual(read(), (None, False))
+        self.request.side_effect = argus_app.FugueAPIStatusError(409, "unrelated conflict")
+        with self.assertRaisesRegex(argus_app.FugueAPIStatusError, "unrelated conflict"):
+            read()
+        self.app["status"]["phase"] = "disabled"
+        with self.assertRaises(argus_app.FugueWorkspaceOfflineError):
+            read()
+
+
 class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()
