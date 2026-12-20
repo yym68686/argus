@@ -155,6 +155,20 @@ test("a gateway timeout reconciles the list and never replays deletion", async (
   expect(deletes).toBe(1);
 });
 
+test("removing the last session leaves no phantom agent or model in the user list", async ({ page }) => {
+  await mockGateway(page);
+  await page.route("**/admin/users", (route) => route.fulfill({ json: { ok: true, users: [{
+    userId: 7, email: "empty@example.test", agentCount: 0, sessionCount: 0, initialized: false,
+    currentAgentId: null, defaultAgentId: "u7-main", currentModel: "old-default", usage24h: { totalTokens: 0 },
+  }] } }));
+  await page.goto("/users");
+  const row = page.getByRole("row").filter({ hasText: "empty@example.test" });
+  await expect(row).toBeVisible();
+  await expect(row).not.toContainText("u7-main");
+  await expect(row).not.toContainText("old-default");
+  await expect(row.getByRole("cell", { name: "—", exact: true }).first()).toBeVisible();
+});
+
 test("usage applies account, all-time and row limits together", async ({ page }) => {
   await mockGateway(page);
   const queries: Record<string, string>[] = [];

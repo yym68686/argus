@@ -62,11 +62,19 @@ function userPrimaryLabel(user: Pick<AdminUserSummary, "userId" | "email" | "use
   return `ID ${user.userId}`;
 }
 
+function currentUserAgent(row: AdminUserSummary) {
+  return row.agentCount ? row.currentAgentId || row.defaultAgentId : null;
+}
+
+function currentUserModel(row: AdminUserSummary) {
+  return currentUserAgent(row) ? row.currentModel : null;
+}
+
 const userColumns = [
   { label: "User", value: userPrimaryLabel, className: "" },
   { label: "Status", value: (row) => userState(row), className: "w-16 @sm:w-24" },
-  { label: "Current agent", value: (row) => row.currentAgentId || row.defaultAgentId, className: "hidden @lg:table-cell @lg:w-[12%]" },
-  { label: "Model", value: (row) => row.currentModel, className: "hidden @lg:table-cell @lg:w-[10%]" },
+  { label: "Current agent", value: currentUserAgent, className: "hidden @lg:table-cell @lg:w-[12%]" },
+  { label: "Model", value: currentUserModel, className: "hidden @lg:table-cell @lg:w-[10%]" },
   { label: "Agents", value: (row) => row.agentCount, className: "hidden text-right @3xl:table-cell @3xl:w-[6%]" },
   { label: "Sessions", value: (row) => row.sessionCount, className: "hidden text-right @4xl:table-cell @4xl:w-[7%]" },
   { label: "24h tokens", value: (row) => row.usage24h.totalTokens, className: "hidden text-right @3xl:table-cell @3xl:w-[8%]" },
@@ -826,7 +834,7 @@ export default function UsersPage() {
   const search = query.trim().toLowerCase().replace(/^@/, "");
   const matches = React.useMemo(() => {
     const filtered = users.filter((row) => (!filter || userState(row) === filter) && (!search || [
-      row.userId, row.email, row.username, row.telegramProfile?.userId, row.currentAgentId, row.currentModel,
+      row.userId, row.email, row.username, row.telegramProfile?.userId, currentUserAgent(row), currentUserModel(row),
       row.telegramProfile?.username, row.telegramProfile?.displayName, row.privateChatKey,
     ].some((value) => String(value ?? "").toLowerCase().includes(search))));
     if (!sort) return filtered;
@@ -1084,9 +1092,9 @@ export default function UsersPage() {
                   <Fact label="24h tokens" value={formatCompact(detail.user.usage24h.totalTokens)} mono />
                   <Fact label="Total tokens" value={formatCompact(detail.user.usageTotal.totalTokens)} mono />
                   <Fact label="Agent limit" value={userAgentLimitDetail(detail.user)} />
-                  <Fact label="Current agent" value={detail.user.currentAgentId || "—"} mono />
+                  <Fact label="Current agent" value={currentUserAgent(detail.user) || "—"} mono />
                   <Fact label="Current channel" value={detail.user.currentChannel?.name || detail.user.currentChannelId || t("gateway")} />
-                  <Fact label="Current model" value={detail.user.currentModel || "—"} mono />
+                  <Fact label="Current model" value={currentUserModel(detail.user) || "—"} mono />
                   <Fact label="Ready channels" value={`${detail.user.readyChannelCount}/${detail.user.channelCount}`} />
                   <Fact label="Sessions" value={formatInt(detail.user.sessionCount)} />
                   <Fact label="Last active" value={formatRelative(detail.user.lastActiveMs)} />
@@ -1619,9 +1627,9 @@ function UserRosterRow({
   onChangeBan: (trigger: HTMLElement) => void;
 }) {
   const label = userPrimaryLabel(user);
-  const agent = user.currentAgentId || user.defaultAgentId || "—";
+  const agent = currentUserAgent(user) || "—";
   const t = useT();
-  const model = user.currentModel || "—";
+  const model = currentUserModel(user) || "—";
   const banLabel = t(user.banned ? "Unban" : "Ban");
   const sources = userSources(user);
   return (

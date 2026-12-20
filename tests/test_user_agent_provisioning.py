@@ -475,6 +475,7 @@ class UserAgentProvisioningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["agentId"] for item in filtered_agents], ["u1-live", "u1-pending"])
         self.assertEqual(summary["agentCount"], 2)
         self.assertEqual(summary["sessionCount"], 2)
+        self.assertIsNone(summary["defaultAgentId"])
         self.assertEqual(summary["currentAgentId"], "u1-live")
         self.assertEqual(summary["currentSessionId"], live_session_id)
 
@@ -525,6 +526,7 @@ class UserAgentProvisioningTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(summary["agentCount"], 1)
+        self.assertEqual(summary["defaultAgentId"], "u1-main")
         self.assertEqual(summary["sessionCount"], 2)
 
     async def test_connection_payload_caps_wait_timeout(self) -> None:
@@ -725,6 +727,13 @@ class UserAgentProvisioningTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("1", st.chat_bindings)
             self.assertNotIn(sid, self.manager._archive_file_counts)
             self.assertEqual(await argus_app._list_managed_sessions(), [])
+            summary = argus_app._admin_user_summary_payload(
+                self.manager, usage_store=object(), user_id=1, usage_24h={}, usage_total={},
+            )
+            self.assertFalse(summary["initialized"])
+            self.assertEqual((summary["agentCount"], summary["sessionCount"]), (0, 0))
+            for key in ("defaultAgentId", "currentAgentId", "currentSessionId", "currentModel"):
+                self.assertIsNone(summary[key], key)
 
     async def test_session_delete_resumes_after_restart_and_preserves_ownership_on_failure(self) -> None:
         sid = "3416ab8781ab"

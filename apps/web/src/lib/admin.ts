@@ -92,7 +92,7 @@ export interface AdminUserSummary {
   privateChatKey: string;
   agentCount: number;
   sessionCount: number;
-  defaultAgentId: string;
+  defaultAgentId: string | null;
   currentAgentId?: string | null;
   currentSessionId?: string | null;
   currentModel?: string | null;
