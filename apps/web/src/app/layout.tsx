@@ -16,7 +16,7 @@ const appearanceInit = `try {
 } catch {}`;
 
 export const metadata: Metadata = {
-  description: "Manage agents, runtime sessions and API access on your Argus gateway.",
+  description: "Run Codex in an isolated, persistent workspace.",
 };
 export const viewport: Viewport = { width: "device-width", initialScale: 1, interactiveWidget: "resizes-content" };
 

@@ -1,0 +1,286 @@
+"""Run the real bridge, a real Codex CLI and the HTTP/WebSocket gateway with fake external edges."""
+
+import contextlib
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+import uvicorn
+from websockets.sync.client import connect
+
+from apps.api import app as g
+
+P = Path(__file__).resolve().parents[1]
+received = []
+
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers["Content-length"])))
+        assert self.headers["Authorization"] == "Bearer fixture-only"
+        received.append(data)
+        item = {
+            "type": "message",
+            "role": "assistant",
+            "id": "msg_01",
+            "content": [{"type": "output_text", "text": "mock model says hello", "annotations": []}],
+            "status": "completed",
+        }
+        output = []
+
+        def event(t, **kwargs):
+            output.append(
+                "event: " + t + "\ndata: " + json.dumps(dict(type=t, sequence_number=len(output), **kwargs)) + "\n\n"
+            )
+
+        event("response.created", response={"id": "resp_01", "status": "in_progress"})
+        event("response.output_item.added", output_index=0, item={**item, "status": "in_progress", "content": []})
+        event(
+            "response.output_text.delta",
+            item_id="msg_01",
+            output_index=0,
+            content_index=0,
+            delta="mock model says hello",
+        )
+        event("response.output_item.done", output_index=0, item=item)
+        event(
+            "response.completed",
+            response={
+                "id": "resp_01",
+                "output": [item],
+                "status": "completed",
+                "usage": {"input_tokens": 5, "output_tokens": 4, "total_tokens": 9},
+            },
+        )
+        body = "".join(output).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def wait(port):
+    for _ in range(100):
+        try:
+            with socket.create_connection(("127.0.0.1", port), 0.2):
+                return
+        except OSError:
+            time.sleep(0.05)
+    raise TimeoutError("bridge/gateway did not start")
+
+
+def rpc(ws, rid, method, params):
+    ws.send_json({"id": rid, "method": method, "params": params})
+    for _ in range(160):
+        msg = ws.receive_json()
+        if msg.get("id") == rid:
+            assert "error" not in msg, (method, msg["error"])
+            print("OK", method, flush=True)
+            return msg["result"]
+    raise RuntimeError("no response for " + method)
+
+
+@contextmanager
+def runtime(runtime_port, user_home, workspace, baseurl, token):
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(user_home),
+        "APP_HOME": str(user_home),
+        "APP_WORKSPACE": str(workspace),
+        "ARGUS_APP_SERVER_RUNNER": str(P / "run_app_server.sh"),
+        "ARGUS_APP_SERVER_TCP_HOST": "127.0.0.1",
+        "ARGUS_APP_SERVER_TCP_PORT": str(runtime_port),
+        "ARGUS_OPENAI_TOKEN": token,
+        "ARGUS_CODEX_OPENAI_PROXY_BASE_URL": baseurl,
+        "ARGUS_CODEX_MODEL": "gpt-5.4",
+        "NO_PROXY": "127.0.0.1,localhost",
+        "RUST_LOG": "error",
+    }
+    proc = subprocess.Popen([sys.executable, "app_server_tcp_bridge.py"], env=env, start_new_session=True)
+    try:
+        wait(runtime_port)
+        yield
+    finally:
+        import signal
+
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=10)
+
+
+def init(ws):
+    assert ws.receive_json()["method"] == "argus/runtime/status"
+    hello = ws.receive_json()
+    assert hello["method"] == "argus/session", hello
+    rpc(ws, 1, "initialize", {"clientInfo": {"name": "fixture", "title": "Test", "version": "1.0.0"}})
+    ws.send_json({"method": "initialized"})
+    return hello["params"]["id"]
+
+
+class Client:
+    def __init__(self, port, url, token):
+        self.connection = connect(
+            f"ws://127.0.0.1:{port}" + url,
+            additional_headers={"Authorization": "Bearer " + token},
+            proxy=None,
+            open_timeout=5,
+        )
+
+    def send_json(self, msg):
+        self.s.send(json.dumps(msg))
+
+    def receive_json(self):
+        return json.loads(self.s.recv(timeout=20))
+
+    def __enter__(self):
+        self.s = self.connection.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.connection.__exit__(*exc)
+
+
+@contextmanager
+def gw(port):
+    server = uvicorn.Server(
+        uvicorn.Config(
+            g.app, host="127.0.0.1", port=port, access_log=False, log_level="warning", ws="websockets-sansio"
+        )
+    )
+    worker = threading.Thread(target=server.run, daemon=True)
+    worker.start()
+    wait(port)
+    try:
+        yield
+    finally:
+        server.should_exit = True
+        worker.join(6)
+        assert not worker.is_alive()
+
+
+def run():
+    import httpx
+
+    received.clear()
+    model = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=model.serve_forever, daemon=True).start()
+    gport = port()
+    rport = port()
+    with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+        root = Path(tmp)
+        workspace = root / "workspace"
+        workspace.mkdir()
+        home = root / "home"
+        base = f"http://127.0.0.1:{gport}"
+        cfg = {
+            "ARGUS_TOKEN": "gateway-only",
+            "OPENAI_API_KEY": "fixture-only",
+            "ARGUS_FUGUE_HOME_PATH": str(root / "gateway"),
+            "ARGUS_FUGUE_BASE_URL": "http://127.0.0.1:1",
+            "ARGUS_FUGUE_PROJECT_ID": "project_test",
+            "ARGUS_FUGUE_TOKEN": "fixture",
+            "ARGUS_FUGUE_GATEWAY_COMPOSE_SERVICE": "gateway",
+            "ARGUS_FUGUE_RUNTIME_COMPOSE_SERVICE": "runtime",
+            "ARGUS_OPENAI_RESPONSES_UPSTREAM_URL": f"http://127.0.0.1:{model.server_port}/v1/responses",
+            "NO_PROXY": "127.0.0.1,localhost",
+            "PATH": os.environ["PATH"],
+        }
+        stack.enter_context(patch.dict(os.environ, cfg, clear=True))
+        apps = []
+
+        def create(cfg, sid):
+            app = {
+                "name": "argus-session-" + sid,
+                "project_id": "project_test",
+                "id": "app_sample",
+                "status": {"phase": "deployed"},
+                "internal_service": {"host": "127.0.0.1", "port": rport},
+            }
+            apps.append(app)
+            env = g._fugue_build_runtime_env(cfg, sid)
+            stack.enter_context(runtime(rport, home, workspace, base + "/openai/v1", env["ARGUS_OPENAI_TOKEN"]))
+            return app
+
+        stack.enter_context(patch.object(g, "_fugue_create_session_app_sync", side_effect=create))
+        stack.enter_context(patch.object(g, "_fugue_list_apps_sync", return_value=apps))
+        stack.enter_context(patch.object(g, "_fugue_get_app_sync", side_effect=lambda cfg, id: apps[0]))
+        user_input = "Verify original wording.\nSecond line."
+        default = g._fugue_cfg()
+        assert default.workspace_storage_mode == "movable_rwo"
+        with gw(gport):
+            token = httpx.post(
+                base + "/auth/register", json={"email": "fixture@example.test", "password": "fixture-local"}
+            ).json()["sessionToken"]
+            with Client(gport, "/ws", token) as ws:
+                sid = init(ws)
+                ws.send_json({"method": "argus/input/enqueue", "id": 9, "params": {}})
+                while True:
+                    reply = ws.receive_json()
+                    if reply.get("id") == 9:
+                        assert reply["error"]["code"] == -32601
+                        break
+                thread = rpc(
+                    ws, 2, "thread/start", {"cwd": str(workspace), "approvalPolicy": "never", "sandbox": "read-only"}
+                )["thread"]["id"]
+                assert not received
+                rpc(ws, 3, "turn/start", {"threadId": thread, "input": [{"type": "text", "text": user_input}]})
+                for _ in range(160):
+                    msg = ws.receive_json()
+                    if msg.get("method") == "error":
+                        print("codex error", msg["params"].get("error"), flush=True)
+                    if msg.get("method") == "turn/completed":
+                        assert msg["params"]["turn"]["status"] == "completed", msg["params"]["turn"]["status"]
+                        break
+                else:
+                    raise AssertionError("turn timed out")
+                assert len(received) == 1, len(received)
+                texts = [
+                    part.get("text")
+                    for item in received[0]["input"]
+                    if item.get("role") == "user"
+                    for part in item.get("content", [])
+                    if part.get("type") == "input_text"
+                ]
+                assert texts[-1] == user_input, texts[-1][:80]
+                assert all("# Project Context" not in t and "TURN_KIND:" not in t for t in texts)
+                assert not (workspace / "AGENTS.md").exists()
+                print("OK 1 user turn -> exactly one request, no prompt rewrite")
+        with gw(gport):
+            with Client(gport, "/ws?session=" + sid, token) as ws:
+                assert init(ws) == sid
+                assert len(apps) == 1
+                assert any(t["id"] == thread for t in rpc(ws, 2, "thread/list", {})["data"])
+                rpc(ws, 3, "thread/resume", {"threadId": thread})
+                turns = rpc(ws, 4, "thread/read", {"threadId": thread, "includeTurns": True})["thread"]["turns"]
+                assert "mock model says hello" in json.dumps(turns)
+                assert len(received) == 1
+                assert (
+                    g.app.state.usage_store.monthly_tokens(g.app.state.manager.get_owner_user_id_for_session(sid), 0)
+                    == 9
+                )
+                print("OK fresh app-server read the original thread with no new model request")
+    model.shutdown()
+    model.server_close()
+
+
+if __name__ == "__main__":
+    run()

@@ -16,13 +16,6 @@ interface ConsoleFrameProps {
   children: ReactNode;
 }
 
-interface ConsoleShellProps extends Omit<ConsoleFrameProps, "history" | "header"> {
-  title: string;
-  subtitle?: string;
-  compactHeader?: boolean;
-  actions?: ReactNode;
-}
-
 function HistoryPane({ children }: { children: ReactNode }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -68,20 +61,5 @@ export function ConsoleFrame({ header, history, wide, fitViewport, children }: C
         ) : children}
       </main>
     </div>
-  );
-}
-
-export function ConsoleShell({ title, subtitle, actions, compactHeader, fitViewport, wide, children }: ConsoleShellProps) {
-  const t = useT();
-  return (
-    <ConsoleFrame wide={wide} fitViewport={fitViewport} header={
-      <div className={cn("flex min-w-0 flex-wrap items-center justify-between gap-4", compactHeader && "gap-y-2")}>
-        <div className="min-w-0">
-          <h1 className={cn("page-title", compactHeader && "[@media(max-height:560px)]:text-xl")}>{t(title)}</h1>
-          {subtitle && <p className="mt-1.5 max-w-prose text-sm text-muted-foreground">{t(subtitle)}</p>}
-        </div>
-        {actions && <div className="min-w-0 max-w-full">{actions}</div>}
-      </div>
-    }>{children}</ConsoleFrame>
   );
 }

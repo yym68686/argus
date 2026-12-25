@@ -1,429 +1,177 @@
 #!/usr/bin/env python3
-"""Seed or reconcile managed Codex settings in $CODEX_HOME/config.toml.
+"""Prepare a Codex home without installing project instructions or tools."""
 
-Preserves existing user or Codex-managed keys and sections (such as [projects],
-[plugins], [marketplaces], and custom model/reasoning choices) while keeping
-Argus gateway MCP and model-provider routing settings up to date.
-"""
-
-from __future__ import annotations
-
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import sys
 import tempfile
 import tomllib
-from typing import Any
+from urllib.parse import urlsplit
 
-
+# SHA-256 of the two historical renderings (shell and gateway) at each
+# revision of docs/templates/AGENTS.default.md. Never match on name alone.
+LEGACY_INSTRUCTIONS = {
+    "00c027c25e35c8ff09f135236d4ca8be7cd397e0166c3e847afac8627a58f357",  # a0d54bb
+    "d89c2d03ed83f3b49b1cd2470c3f574817240a14b8621aa1487b439066da06a1",  # a0d54bb
+    "cad93d23438a45087a8499465fe5ed359088791e3dafcff2775da313f515a12d",  # 873b20d
+    "c52710aa6f54baa87273db40418a558b11fce99e3a7dd8a556ae7c9b1c1734f8",  # 873b20d
+    "a121cf2ac0d6ce37784fa723b989c5e0530789d845589404621d8575a83fc693",  # 64a0db2
+    "80c3d4179091ef17db366148035b9232dda58b50785022afdf1b1c6e602d6732",  # 64a0db2
+    "d331c276325e70b55a5aa47dc1214104961531391a8a1c818f739e8523206602",  # 27171d7
+    "2e899aa3ebdc6136a72644a74ba0370b9776c4416e10c742697f8e1cdb973960",  # 27171d7
+    "c42d622ad6ffba738d1e1cfc6fa5befef1219cbdf1f4bd4c1b03ba8914b6a6a2",  # dca15f9
+    "f9c4ae1c370e5fc89b1462c03d57eb5ca121c5c0554880a2d1f938db53e80517",  # dca15f9
+    "1adbdc4fea31219265c3028f0c7fd7ec9179f81e47e313bd2ab9bbdd81b3278c",  # df7f881
+    "7f218ec6c9fd1022e31bc92abdb5c605e3b32b3532723039b019ff1b17e40962",  # df7f881
+    "c3c5ed06a8d487015a2627b7ff5b2b74caa0153e25f01cbff5d4b6614a60508f",  # 32416fb
+    "6c8b10e6cc3bdc984c264648c7f75d1fa46a84b8df574d1a4c2f6e6c3874da94",  # 32416fb
+    "daa4e9414956ba76e6dae4d3d36982be6f01ab05fa03a411aeba900e84e29977",  # 4a6d1fa
+    "16a06298debae5f7813fd907d486e7a0af96e8474191b26e6d81c6b12cb46fb1",  # 4a6d1fa
+}
 DEFAULT_MODEL = "gpt-5.4"
-DEFAULT_REASONING_EFFORT = "high"
-DEFAULT_MCP_URL = "http://gateway:8080/mcp"
-PROVIDER_ID = "OpenAI"
-MODEL_RE = re.compile(r"^[A-Za-z0-9._:/+-]{1,128}$")
-BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
-HEADER_RE = re.compile(r"^\s*\[(.+)\]\s*(?:#.*)?$")
-KEY_ASSIGN_RE = re.compile(r'^\s*("[^"\\]*(?:\\.[^"\\]*)*"|\'[^\']*\'|[A-Za-z0-9_-]+)\s*=')
 
 
-def normalize_model(raw: str | None) -> str:
-    value = str(raw or "").replace("\r", "").replace("\n", "").strip()
-    if not value or not MODEL_RE.fullmatch(value):
-        return DEFAULT_MODEL
-    return value
+def retire_generated_instructions(workspace: Path) -> None:
+    path = workspace / "AGENTS.md"
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+        return
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if digest not in LEGACY_INSTRUCTIONS:
+        return
+    # Preserve the original on the same volume. Never overwrite an earlier
+    # backup (including a file placed there by the user).
+    backup = workspace / f".argus-legacy-instructions-{digest}.md"
+    try:
+        os.link(path, backup, follow_symlinks=False)
+    except FileExistsError:
+        if backup.is_symlink() or not backup.is_file() or backup.read_bytes() != path.read_bytes():
+            raise RuntimeError("Legacy instruction backup name is already in use")
+    if path.is_file() and not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+        path.unlink()
 
 
-def _toml_quote(value: str) -> str:
-    escaped = (
-        value.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\b", "\\b")
-        .replace("\t", "\\t")
-        .replace("\n", "\\n")
-        .replace("\f", "\\f")
-        .replace("\r", "\\r")
-    )
-    return f'"{escaped}"'
+def remove_legacy_tool(text: str, proxy: str) -> str:
+    data = tomllib.loads(text)
+    tools = data.get("mcp_servers", {})
+    if not isinstance(tools, dict):
+        return text
+    entry = tools.get("argus")
+    endpoints = {"http://gateway:8080/mcp"}
+    if proxy:
+        url = urlsplit(proxy)
+        endpoints.add(f"{url.scheme}://{url.netloc}/mcp")
+    if not any(entry == {"url": url, "bearer_token_env_var": "ARGUS_MCP_TOKEN"} for url in endpoints):
+        return text
+    # Remove only the generated table. A similar string in a multiline
+    # project setting must never be interpreted as a real table header.
+    # Work with the parsed table in place. TOML values can include datetimes.
+    del tools["argus"]
+    if not tools:
+        del data["mcp_servers"]
+    for match in re.finditer(r"(?m)^[ \t]*\[mcp_servers\.argus\][ \t]*\r?$", text):
+        end = re.search(r"(?m)^[ \t]*\[", text[match.end() :])
+        stop = match.end() + end.start() if end else len(text)
+        candidate = text[: match.start()] + text[stop:]
+        try:
+            check = tomllib.loads(candidate)
+        except tomllib.TOMLDecodeError:
+            continue
+        if check.get("mcp_servers") == {}:
+            del check["mcp_servers"]
+        if check == data:
+            return candidate
+    return text
 
 
-def _toml_value(value: Any) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, str):
-        return _toml_quote(value)
-    raise TypeError(f"Unsupported TOML value type: {type(value).__name__}")
+def reconcile_config_text(text: str, *, model: str, proxy_base_url: str, catalog: bool = False) -> str:
+    proxy = proxy_base_url.strip().rstrip("/")
+    text = remove_legacy_tool(text, proxy)
+    data = tomllib.loads(text)
+    defaults = {"model": model, "model_reasoning_effort": "high"}
+    if proxy:
+        defaults["model_provider"] = "OpenAI"
+    prefix = "".join(f"{k} = {json.dumps(v)}\n" for k, v in defaults.items() if k not in data)
+    text = prefix + text
 
-
-def _toml_key_segment(segment: str) -> str:
-    if BARE_KEY_RE.fullmatch(segment):
-        return segment
-    return _toml_quote(segment)
-
-
-def _split_toml_path(raw_path: str) -> tuple[str, ...]:
-    text = raw_path.strip()
-    if text.startswith("[") and text.endswith("]"):
-        return ()
-    parts: list[str] = []
-    idx = 0
-    length = len(text)
-    while idx < length:
-        while idx < length and text[idx].isspace():
-            idx += 1
-        if idx >= length:
-            break
-        ch = text[idx]
-        if ch in {'"', "'"}:
-            quote = ch
-            idx += 1
-            buf: list[str] = []
-            while idx < length:
-                c = text[idx]
-                if c == "\\" and quote == '"' and idx + 1 < length:
-                    idx += 1
-                    buf.append(text[idx])
-                    idx += 1
+    if proxy and data.get("model_provider", "OpenAI") == "OpenAI":
+        catalog_line = f"model_catalog_url = {json.dumps(proxy + '/models')}\n" if catalog else ""
+        providers = data.get("model_providers", {})
+        existing = providers.get("OpenAI")
+        if existing is None:
+            text += (
+                '\n[model_providers.OpenAI]\nname = "OpenAI"\n'
+                f"base_url = {json.dumps(proxy)}\n"
+                f"{catalog_line}"
+                'wire_api = "responses"\nenv_key = "ARGUS_OPENAI_TOKEN"\n'
+                "requires_openai_auth = false\nsupports_websockets = false\n"
+            )
+        elif existing.get("env_key") == "ARGUS_OPENAI_TOKEN":
+            # Older managed providers have no model catalog. Update just
+            # managed URLs, checking the full parse before committing.
+            for key, value in (("base_url", proxy), ("model_catalog_url", proxy + "/models")):
+                if key == "model_catalog_url" and not catalog:
+                    # Remove only the default URL that Argus previously set.
+                    if existing.get(key) != str(existing.get("base_url", "")).rstrip("/") + "/models":
+                        continue
+                    value = None
+                if existing.get(key) == value:
                     continue
-                if c == quote:
-                    idx += 1
-                    break
-                buf.append(c)
-                idx += 1
-            parts.append("".join(buf))
-        else:
-            start = idx
-            while idx < length and text[idx] not in ". \t":
-                idx += 1
-            parts.append(text[start:idx])
-        while idx < length and text[idx].isspace():
-            idx += 1
-        if idx < length and text[idx] == ".":
-            idx += 1
-    return tuple(parts)
+                expected = tomllib.loads(text)
+                if value is None:
+                    del expected["model_providers"]["OpenAI"][key]
+                else:
+                    expected["model_providers"]["OpenAI"][key] = value
+                header = re.search(r"(?m)^\[model_providers\.OpenAI\][ \t]*\r?$", text)
+                if header is None:
+                    continue
+                start = header.end()
+                match = re.search(r"(?m)^\s*" + key + r"\s*=.*$", text[start:])
+                line = f"{key} = {json.dumps(value)}" if value is not None else ""
+                if key not in existing:
+                    changed = text[:start] + "\n" + line + text[start:]
+                elif match:
+                    changed = text[: start + match.start()] + "\n" + line + text[start + match.end() :]
+                else:
+                    continue
+                if tomllib.loads(changed) == expected:
+                    text = changed
+    tomllib.loads(text)
+    return text
 
 
-def _unquote_key(token: str) -> str:
-    token = token.strip()
-    if len(token) >= 2 and token[0] == '"' and token[-1] == '"':
-        return bytes(token[1:-1], "utf-8").decode("unicode_escape")
-    if len(token) >= 2 and token[0] == "'" and token[-1] == "'":
-        return token[1:-1]
-    return token
-
-
-def _split_sections(text: str) -> tuple[list[str], list[tuple[tuple[str, ...], str, list[str]]]]:
-    top_lines: list[str] = []
-    sections: list[tuple[tuple[str, ...], str, list[str]]] = []
-    current_path: tuple[str, ...] | None = None
-    current_header = ""
-    current_lines: list[str] = []
-
-    for line in text.splitlines():
-        match = HEADER_RE.match(line)
-        if match and not line.lstrip().startswith("[["):
-            if current_path is not None:
-                sections.append((current_path, current_header, current_lines))
-            current_path = _split_toml_path(match.group(1))
-            current_header = line
-            current_lines = []
-            continue
-        if current_path is None:
-            top_lines.append(line)
-        else:
-            current_lines.append(line)
-
-    if current_path is not None:
-        sections.append((current_path, current_header, current_lines))
-    return top_lines, sections
-
-
-def _trim_trailing_blank_lines(lines: list[str]) -> list[str]:
-    out = list(lines)
-    while out and not out[-1].strip():
-        out.pop()
-    return out
-
-
-def _upsert_keys_in_block(lines: list[str], updates: list[tuple[str, Any, bool]]) -> list[str]:
-    """Update keys in a single TOML block (top-level or one table body).
-
-    Each item in `updates` is `(key, value, overwrite_existing)`.
-    """
-    out = list(lines)
-    key_indices: dict[str, list[int]] = {}
-    for idx, line in enumerate(out):
-        match = KEY_ASSIGN_RE.match(line)
-        if not match:
-            continue
-        key = _unquote_key(match.group(1))
-        key_indices.setdefault(key, []).append(idx)
-
-    append_lines: list[str] = []
-    remove_indices: set[int] = set()
-    for key, value, overwrite_existing in updates:
-        rendered = f"{_toml_key_segment(key)} = {_toml_value(value)}"
-        indices = key_indices.get(key)
-        if indices:
-            if overwrite_existing:
-                out[indices[0]] = rendered
-                remove_indices.update(indices[1:])
-        else:
-            append_lines.append(rendered)
-
-    if remove_indices:
-        out = [line for idx, line in enumerate(out) if idx not in remove_indices]
-    if append_lines:
-        out = _trim_trailing_blank_lines(out)
-        out.extend(append_lines)
-    return out
-
-
-def _render_fresh_config(
-    *,
-    model: str,
-    mcp_url: str,
-    proxy_base_url: str,
-) -> str:
-    lines = [
-        "# Generated by Argus runtime (no secrets).",
-        f"model = {_toml_value(model)}",
-        f"model_reasoning_effort = {_toml_value(DEFAULT_REASONING_EFFORT)}",
-    ]
-    if proxy_base_url:
-        lines.extend(["", f"model_provider = {_toml_value(PROVIDER_ID)}"])
-    lines.extend(
-        [
-            "",
-            "[mcp_servers.argus]",
-            f"url = {_toml_value(mcp_url)}",
-            'bearer_token_env_var = "ARGUS_MCP_TOKEN"',
-        ]
-    )
-    if proxy_base_url:
-        catalog_url = f"{proxy_base_url.rstrip('/')}/models"
-        lines.extend(
-            [
-                "",
-                f"[model_providers.{PROVIDER_ID}]",
-                f"name = {_toml_value(PROVIDER_ID)}",
-                f"base_url = {_toml_value(proxy_base_url)}",
-                f"model_catalog_url = {_toml_value(catalog_url)}",
-                'wire_api = "responses"',
-                'env_key = "ARGUS_OPENAI_TOKEN"',
-                "requires_openai_auth = false",
-                "supports_websockets = false",
-            ]
-        )
-    return "\n".join(lines) + "\n"
-
-
-def reconcile_config_text(
-    existing_text: str | None,
-    *,
-    model: str,
-    mcp_url: str,
-    proxy_base_url: str,
-    overwrite_model: bool = False,
-) -> str:
-    if not existing_text or not existing_text.strip():
-        return _render_fresh_config(
-            model=model,
-            mcp_url=mcp_url,
-            proxy_base_url=proxy_base_url,
-        )
-
-    try:
-        tomllib.loads(existing_text)
-    except Exception:
-        return _render_fresh_config(
-            model=model,
-            mcp_url=mcp_url,
-            proxy_base_url=proxy_base_url,
-        )
-
-    top_lines, sections = _split_sections(existing_text)
-
-    top_updates: list[tuple[str, Any, bool]] = [
-        ("model", model, overwrite_model),
-        ("model_reasoning_effort", DEFAULT_REASONING_EFFORT, False),
-    ]
-    if proxy_base_url:
-        top_updates.append(("model_provider", PROVIDER_ID, True))
-    top_lines = _upsert_keys_in_block(top_lines, top_updates)
-
-    mcp_path = ("mcp_servers", "argus")
-    mcp_updates: list[tuple[str, Any, bool]] = [
-        ("url", mcp_url, True),
-        ("bearer_token_env_var", "ARGUS_MCP_TOKEN", True),
-    ]
-
-    provider_path = ("model_providers", PROVIDER_ID)
-    provider_updates: list[tuple[str, Any, bool]] = []
-    if proxy_base_url:
-        catalog_url = f"{proxy_base_url.rstrip('/')}/models"
-        provider_updates = [
-            ("name", PROVIDER_ID, True),
-            ("base_url", proxy_base_url, True),
-            ("model_catalog_url", catalog_url, True),
-            ("wire_api", "responses", True),
-            ("env_key", "ARGUS_OPENAI_TOKEN", True),
-            ("requires_openai_auth", False, True),
-            ("supports_websockets", False, True),
-        ]
-
-    updated_sections: list[tuple[tuple[str, ...], str, list[str]]] = []
-    seen_mcp = False
-    seen_provider = False
-    for path, header, body in sections:
-        if path == mcp_path:
-            if seen_mcp:
-                continue
-            seen_mcp = True
-            body = _upsert_keys_in_block(body, mcp_updates)
-        elif path == provider_path and provider_updates:
-            if seen_provider:
-                continue
-            seen_provider = True
-            body = _upsert_keys_in_block(body, provider_updates)
-        updated_sections.append((path, header, body))
-
-    if not seen_mcp:
-        updated_sections.append(
-            (
-                mcp_path,
-                "[mcp_servers.argus]",
-                _upsert_keys_in_block([], mcp_updates),
-            )
-        )
-    if provider_updates and not seen_provider:
-        updated_sections.append(
-            (
-                provider_path,
-                f"[model_providers.{PROVIDER_ID}]",
-                _upsert_keys_in_block([], provider_updates),
-            )
-        )
-
-    blocks: list[str] = []
-    clean_top = _trim_trailing_blank_lines(top_lines)
-    if clean_top:
-        blocks.append("\n".join(clean_top))
-    for _path, header, body in updated_sections:
-        clean_body = _trim_trailing_blank_lines(body)
-        if clean_body:
-            blocks.append("\n".join([header, *clean_body]))
-        else:
-            blocks.append(header)
-
-    rendered = "\n\n".join(blocks) + "\n"
-    tomllib.loads(rendered)
-    return rendered
-
-
-def resolve_model(codex_home: Path, *, env_model: str | None = None, model_file: Path | None = None) -> tuple[str, Path]:
-    resolved_model_file = model_file or (codex_home / "argus-agent-model")
-    raw = env_model or ""
-    if resolved_model_file.is_file():
+def seed_codex_config(home: Path, *, env_model: str = "", proxy_base_url: str = "", catalog: bool = False) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / "config.toml"
+    if path.is_symlink():
+        raise ValueError("Refusing to rewrite a linked config.toml")
+    original = path.read_bytes().decode() if path.exists() else ""
+    legacy = home / "argus-agent-model"
+    model = (legacy.read_text() if legacy.is_file() and not legacy.is_symlink() else env_model).strip()
+    if not re.fullmatch(r"[A-Za-z0-9._:/+-]{1,128}", model):
+        model = DEFAULT_MODEL
+    rendered = reconcile_config_text(original, model=model, proxy_base_url=proxy_base_url, catalog=catalog)
+    if original == rendered:
+        return
+    with tempfile.NamedTemporaryFile(dir=home, delete=False) as handle:
+        tmp = Path(handle.name)
         try:
-            raw = resolved_model_file.read_text(encoding="utf-8")
-        except OSError:
-            pass
-    return normalize_model(raw), resolved_model_file
-
-
-def seed_codex_config(
-    codex_home: Path,
-    *,
-    env_model: str | None = None,
-    model_file: Path | None = None,
-    mcp_url: str | None = None,
-    proxy_base_url: str | None = None,
-    overwrite_model: bool = False,
-) -> Path:
-    codex_home.mkdir(parents=True, exist_ok=True)
-    model, resolved_model_file = resolve_model(
-        codex_home,
-        env_model=env_model,
-        model_file=model_file,
-    )
-    resolved_model_file.parent.mkdir(parents=True, exist_ok=True)
-    if not resolved_model_file.exists() or overwrite_model:
-        _atomic_write_text(resolved_model_file, f"{model}\n")
-
-    config_path = codex_home / "config.toml"
-    existing_text: str | None = None
-    existing_mode: int | None = None
-    if config_path.is_file():
-        try:
-            existing_mode = config_path.stat().st_mode & 0o777
-            existing_text = config_path.read_text(encoding="utf-8")
-        except OSError:
-            existing_text = None
-
-    rendered = reconcile_config_text(
-        existing_text,
-        model=model,
-        mcp_url=(mcp_url or DEFAULT_MCP_URL).strip() or DEFAULT_MCP_URL,
-        proxy_base_url=(proxy_base_url or "").strip(),
-        overwrite_model=overwrite_model,
-    )
-    if existing_text != rendered:
-        _atomic_write_text(config_path, rendered, mode=existing_mode)
-    return config_path
-
-
-def _atomic_write_text(path: Path, content: str, *, mode: int | None = None) -> None:
-    fd, tmp_name = tempfile.mkstemp(prefix=f"{path.name}.", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(content)
-        if mode is not None:
-            try:
-                os.chmod(tmp_path, mode)
-            except OSError:
-                pass
-        os.replace(tmp_path, path)
-    except Exception:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
-
-
-def main(argv: list[str] | None = None) -> int:
-    args = list(sys.argv[1:] if argv is None else argv)
-    overwrite_model = False
-    positional: list[str] = []
-    for arg in args:
-        if arg == "--overwrite-model":
-            overwrite_model = True
-        else:
-            positional.append(arg)
-
-    workspace_dir = Path(os.getenv("APP_WORKSPACE") or "/workspace")
-    codex_home = Path(
-        positional[0]
-        if positional
-        else (os.getenv("CODEX_HOME") or str(workspace_dir / ".codex"))
-    )
-    model_file_raw = os.getenv("ARGUS_CODEX_MODEL_FILE")
-    model_file = Path(model_file_raw) if model_file_raw else None
-
-    seed_codex_config(
-        codex_home,
-        env_model=os.getenv("ARGUS_CODEX_MODEL"),
-        model_file=model_file,
-        mcp_url=os.getenv("ARGUS_CODEX_MCP_URL"),
-        proxy_base_url=os.getenv("ARGUS_CODEX_OPENAI_PROXY_BASE_URL"),
-        overwrite_model=overwrite_model,
-    )
-    return 0
+            handle.write(rendered.encode())
+            handle.close()
+            if path.exists():
+                tmp.chmod(path.stat().st_mode & 0o777)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    seed_codex_config(
+        Path(sys.argv[1]),
+        catalog=os.getenv("ARGUS_CODEX_MODEL_CATALOG") == "1",
+        env_model=os.getenv("ARGUS_CODEX_MODEL", ""),
+        proxy_base_url=os.getenv("ARGUS_CODEX_OPENAI_PROXY_BASE_URL", ""),
+    )
+    retire_generated_instructions(Path(os.getenv("APP_WORKSPACE", "/workspace")))

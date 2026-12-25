@@ -5,7 +5,7 @@ import { useState } from "react";
 import { Globe, RotateCcw } from "lucide-react";
 import { Button, Input } from "./controls";
 import { useConfirmDialog } from "@/components/confirm-dialog";
-import { clearGatewayAuthToken, defaultWsUrl, httpBaseFromWsUrl, sanitizeGatewayWsUrl, storeGatewayWsUrl, storeJustIssuedDeveloperKey } from "@/lib/gateway";
+import { clearGatewayAuthToken, defaultWsUrl, httpBaseFromWsUrl, sanitizeGatewayWsUrl, storeGatewayWsUrl } from "@/lib/gateway";
 
 // Keep edits local. An incomplete endpoint must never receive a request.
 export function GatewayField({ value }: { value: string }) {
@@ -36,7 +36,6 @@ export function GatewayField({ value }: { value: string }) {
     });
     if (!accepted) return;
     if (switching) {
-      storeJustIssuedDeveloperKey(null);
       clearGatewayAuthToken();
     }
     storeGatewayWsUrl(endpoint);

@@ -25,7 +25,9 @@ class AppServerTcpBridgeTests(unittest.TestCase):
         self.home = tmp / "home"
         self.workspace = tmp / "workspace"
         self.runner = tmp / "runner.sh"
-        self.runner.write_text(f"#!/usr/bin/env sh\nexec sh {RUN_APP_SERVER}\n", encoding="utf-8")
+        self.runner.write_text(
+            f"#!/usr/bin/env sh\ntouch {tmp}/started\necho diagnostic >&2\nexec cat\n", encoding="utf-8"
+        )
         self.runner.chmod(0o755)
         self.port = free_tcp_port()
         env = dict(os.environ)
@@ -33,7 +35,6 @@ class AppServerTcpBridgeTests(unittest.TestCase):
             {
                 "APP_HOME": str(self.home),
                 "APP_WORKSPACE": str(self.workspace),
-                "APP_SERVER_CMD": "cat",
                 "ARGUS_APP_SERVER_RUNNER": str(self.runner),
                 "ARGUS_APP_SERVER_TCP_HOST": "127.0.0.1",
                 "ARGUS_APP_SERVER_TCP_PORT": str(self.port),
@@ -42,8 +43,8 @@ class AppServerTcpBridgeTests(unittest.TestCase):
         )
         self.proc = subprocess.Popen(
             ["python3", str(BRIDGE)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             env=env,
             text=False,
         )
@@ -75,7 +76,7 @@ class AppServerTcpBridgeTests(unittest.TestCase):
             pass
         time.sleep(0.3)
 
-        self.assertFalse((self.workspace / "AGENTS.md").exists())
+        self.assertFalse((self.runner.parent / "started").exists())
 
     def test_non_json_first_line_does_not_start_runner(self) -> None:
         with socket.create_connection(("127.0.0.1", self.port), timeout=1) as sock:
@@ -87,7 +88,22 @@ class AppServerTcpBridgeTests(unittest.TestCase):
                 pass
         time.sleep(0.1)
 
-        self.assertFalse((self.workspace / "AGENTS.md").exists())
+        self.assertFalse((self.runner.parent / "started").exists())
+
+    def test_partial_and_long_frames_are_not_truncated(self):
+        payload = b'{"id":"request","params":{"content":"' + b"x" * 300000 + b'"}}\n' + b'{"next":true}\n'
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+            sock.sendall(payload[:4])
+            sock.sendall(payload[4:])
+            sock.shutdown(socket.SHUT_WR)
+            with sock.makefile("rb") as reader:
+                self.assertEqual(reader.read(), payload)
+
+    def test_invalid_json_does_not_start_codex(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=2) as sock:
+            sock.sendall(b"{not valid}\n")
+            self.assertEqual(sock.recv(32), b"")
+        self.assertFalse((self.runner.parent / "started").exists())
 
     def test_jsonl_connection_replays_first_line_and_remaining_input(self) -> None:
         payload = b'{"id":1,"method":"initialize"}\n{"method":"initialized"}\n'
@@ -102,7 +118,8 @@ class AppServerTcpBridgeTests(unittest.TestCase):
                 chunks.append(data)
 
         self.assertEqual(b"".join(chunks), payload)
-        self.assertTrue((self.workspace / "AGENTS.md").exists())
+        self.assertTrue((self.runner.parent / "started").exists())
+        self.assertFalse((self.workspace / "AGENTS.md").exists())
 
 
 if __name__ == "__main__":

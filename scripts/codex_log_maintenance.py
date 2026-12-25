@@ -14,6 +14,7 @@ import os
 import sqlite3
 import sys
 import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -166,7 +167,7 @@ def _vacuum_into_replacement(
     temporary_path = path.parent / f".{path.name}.argus-vacuum-{uuid.uuid4().hex}"
     try:
         conn.execute("VACUUM INTO ?", (str(temporary_path),))
-        with sqlite3.connect(temporary_path, timeout=5.0) as candidate:
+        with closing(sqlite3.connect(temporary_path, timeout=5.0)) as candidate:
             if candidate.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise sqlite3.DatabaseError("VACUUM INTO produced a database that failed integrity_check")
         return temporary_path
@@ -224,7 +225,7 @@ def maintain_log_database(path: Path, settings: Settings) -> Result:
                 except FileNotFoundError:
                     pass
             os.replace(replacement_path, path)
-            with sqlite3.connect(path, timeout=5.0) as compacted:
+            with closing(sqlite3.connect(path, timeout=5.0)) as compacted:
                 page_count_after_vacuum = int(compacted.execute("PRAGMA page_count").fetchone()[0])
             compaction = "vacuum-into"
         else:

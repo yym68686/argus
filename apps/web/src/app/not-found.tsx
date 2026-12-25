@@ -17,7 +17,7 @@ export default function NotFound() {
       <Brand />
       <p className="mt-4 font-mono text-6xl font-semibold tracking-tighter text-highlight">404</p>
       <h1 className="text-3xl font-semibold tracking-tight">{t("Page not found")}</h1>
-      <Link className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2.5 font-semibold text-primary-foreground hover:brightness-105" href="/dashboard" prefetch={false}><ArrowLeft className="size-4" />{t("Back to dashboard")}</Link>
+      <Link className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2.5 font-semibold text-primary-foreground hover:brightness-105" href="/workbench" prefetch={false}><ArrowLeft className="size-4" />{t("Workbench")}</Link>
     </main>
   );
 }

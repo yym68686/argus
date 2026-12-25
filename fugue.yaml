@@ -1,6 +1,8 @@
 version: 1
 primary_service: web
-env_file: .env.fugue
+# Prevent the CLI from loading a local Docker .env into every service.
+# Supply private gateway settings via --service-env-file gateway=.env.fugue.
+env_file: .env.fugue.example
 
 services:
   gateway:
@@ -11,19 +13,14 @@ services:
       context: .
       dockerfile: apps/api/Dockerfile
     env:
-      ARGUS_PROVISION_MODE: fugue
       ARGUS_FUGUE_BASE_URL: http://fugue-fugue.fugue-system.svc.cluster.local
       ARGUS_FUGUE_HOME_PATH: /data/argus
       ARGUS_FUGUE_WORKSPACE_STORAGE_SIZE: 1Gi
-      ARGUS_PUBLIC_BASE_URL: https://argus.fugue.pro
       ARGUS_FUGUE_GATEWAY_COMPOSE_SERVICE: gateway
       ARGUS_FUGUE_RUNTIME_COMPOSE_SERVICE: runtime
       ARGUS_FUGUE_RUNTIME_NETWORK_POLICY: required
       ARGUS_FUGUE_RUNTIME_ALLOW_PUBLIC_EGRESS: "true"
       ARGUS_FUGUE_WORKSPACE_STORAGE_MODE: movable_rwo
-      ARGUS_FUGUE_WORKSPACE_STORAGE_CLASS: fugue-workspace-rwo
-      ARGUS_FUGUE_WORKSPACE_SHARED_SUBPATH_PREFIX: argus/sessions
-      ARGUS_RUNTIME_CMD: codex app-server
     generated_env:
       ARGUS_TOKEN:
         generate: random
@@ -51,9 +48,6 @@ services:
       strategy: dockerfile
       context: .
       dockerfile: Dockerfile
-    env:
-      APP_SERVER_CMD: codex app-server
-      ARGUS_CODEX_MCP_URL: http://gateway:8080/mcp
 
   web:
     public: true
@@ -64,21 +58,5 @@ services:
       dockerfile: Dockerfile
     env:
       ARGUS_GATEWAY_HTTP_URL: http://gateway:8080
-    depends_on:
-      - gateway
-
-  telegram-bot:
-    public: true
-    port: 8080
-    build:
-      strategy: dockerfile
-      context: .
-      dockerfile: apps/telegram-bot/Dockerfile
-    env:
-      ARGUS_GATEWAY_HTTP_URL: http://gateway:8080
-      ARGUS_GATEWAY_WS_URL: ws://gateway:8080/ws
-      ARGUS_PUBLIC_BASE_URL: https://argus.fugue.pro
-      ARGUS_CWD: /workspace
-      TELEGRAM_DELIVERY_MODE: webhook
     depends_on:
       - gateway

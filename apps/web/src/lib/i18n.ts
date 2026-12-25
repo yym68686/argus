@@ -65,10 +65,6 @@ function translator(locale: Locale): Translate {
 
 const translators = { en: translator("en"), "zh-CN": translator("zh-CN") };
 
-export function searchKeywords(label: string) {
-  return [label, translators["zh-CN"](label)];
-}
-
 export function useT(): Translate {
   return translators[useLocale()];
 }

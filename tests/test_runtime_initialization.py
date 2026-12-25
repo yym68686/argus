@@ -7,7 +7,6 @@ import sys
 import unittest
 from collections import deque
 from unittest import mock
-from types import SimpleNamespace
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -52,6 +51,9 @@ class Socket:
             raise gateway.WebSocketDisconnect()
         return json.dumps(message)
 
+    async def send_json(self, obj):
+        self.outgoing.put_nowait(obj)
+
     async def send_text(self, raw):
         self.outgoing.put_nowait(json.loads(raw))
 
@@ -75,7 +77,7 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
         ]:
             with self.subTest(failure=type(failure).__name__):
                 ws = Socket()
-                with mock.patch.object(gateway, "_ensure_live_session", new=mock.AsyncMock(side_effect=failure)):
+                with mock.patch.object(gateway, "_ensure_live_fugue_session", new=mock.AsyncMock(side_effect=failure)):
                     await gateway.ws_proxy(ws)
                 frames = []
                 while not ws.outgoing.empty():
@@ -91,7 +93,9 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(gateway.log, level="WARNING") as logs:
             await self.live.pump_task
         self.assertIsInstance(self.live.startup_error, gateway.RuntimeStorageFullError)
-        self.assertTrue(any("gw.runtime.startup_failed" in line and self.live.session_id in line for line in logs.output))
+        self.assertTrue(
+            any("gw.runtime.startup_failed" in line and self.live.session_id in line for line in logs.output)
+        )
 
     async def test_startup_close_before_attach_reports_same_cause(self):
         self.reader.feed_data(b"cat: write error: No space left on device\n")
@@ -120,7 +124,9 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
         request = asyncio.create_task(self.manager._rpc(self.live, "initialize", {}))
         while not self.writer.messages:
             await asyncio.sleep(0)
-        self.reader.feed_data(b'awk: write failure (No space left on device)\ncat: write error: No space left on device\n')
+        self.reader.feed_data(
+            b"awk: write failure (No space left on device)\ncat: write error: No space left on device\n"
+        )
         self.reader.feed_eof()
         with self.assertRaises(gateway.RuntimeStorageFullError):
             await request
@@ -146,7 +152,11 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
         ws.close.assert_awaited_once_with(code=1011, reason="Upstream session closed")
 
     async def test_valid_json_text_does_not_classify_storage_failure(self):
-        self.reader.feed_data((json.dumps({"method": "notice", "params": {"text": "cat: write error: No space left on device"}}) + "\n").encode())
+        self.reader.feed_data(
+            (
+                json.dumps({"method": "notice", "params": {"text": "cat: write error: No space left on device"}}) + "\n"
+            ).encode()
+        )
         self.reader.feed_eof()
         await self.live.pump_task
         self.assertIsNone(self.live.startup_error)
@@ -161,7 +171,7 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
     async def test_provision_failure_reports_storage_cause_before_initialize(self):
         ws = Socket()
         failure = RuntimeError("Unschedulable: 1 node(s) did not have enough free storage")
-        with mock.patch.object(gateway, "_ensure_live_session", new=mock.AsyncMock(side_effect=failure)):
+        with mock.patch.object(gateway, "_ensure_live_fugue_session", new=mock.AsyncMock(side_effect=failure)):
             await gateway.ws_proxy(ws)
         status = ws.outgoing.get_nowait()
         error = ws.outgoing.get_nowait()
@@ -177,37 +187,19 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
         ws.send_text = mock.AsyncMock(side_effect=gateway.WebSocketDisconnect())
         await gateway._send_runtime_provision_failure(ws, self.live.session_id, RuntimeError("private detail"))
 
-    async def test_main_thread_resume_failure_does_not_replace_history(self):
-        persisted = SimpleNamespace(main_thread_id="thread-main")
-        self.manager._store.state = SimpleNamespace(sessions={self.live.session_id: persisted})
-        self.manager._ensure_initialized = mock.AsyncMock()
-        self.manager._ensure_thread_loaded_or_resumed = mock.AsyncMock(side_effect=RuntimeError("thread-main already has an active writer"))
-        self.manager._rpc = mock.AsyncMock(return_value={"thread": {"id": "replacement"}})
-        with self.assertRaisesRegex(RuntimeError, "active writer"):
-            await self.manager.ensure_main_thread(self.live.session_id)
-        self.assertEqual(persisted.main_thread_id, "thread-main")
-        self.manager._rpc.assert_not_awaited()
-
-    async def test_resume_does_not_request_unused_conversation_history(self):
-        self.manager._rpc = mock.AsyncMock(side_effect=[{"data": []}, {"thread": {"id": "thread-main"}}])
-        await self.manager._ensure_thread_loaded_or_resumed(self.live, "thread-main")
-        self.manager._rpc.assert_has_awaits([
-            mock.call(self.live, "thread/loaded/list", {"limit": 200}),
-            mock.call(self.live, "thread/resume", {"threadId": "thread-main", "excludeTurns": True}),
-        ])
-
-    async def test_loaded_thread_skips_resume(self):
-        self.manager._rpc = mock.AsyncMock(return_value={"data": ["thread-main"]})
-        await self.manager._ensure_thread_loaded_or_resumed(self.live, "thread-main")
-        self.manager._rpc.assert_awaited_once_with(self.live, "thread/loaded/list", {"limit": 200})
-
     async def test_rpc_timing_does_not_log_prompts_or_responses(self):
         with self.assertLogs(gateway.latency_log, level="INFO") as logs:
-            task = asyncio.create_task(self.manager._rpc(self.live, "turn/start", {"threadId": "thread-main", "input": [{"text": "private input"}]}))
+            task = asyncio.create_task(
+                self.manager._rpc(
+                    self.live, "turn/start", {"threadId": "thread-main", "input": [{"text": "private input"}]}
+                )
+            )
             while not self.writer.messages:
                 await asyncio.sleep(0)
             rid = self.writer.messages[-1]["id"]
-            self.reader.feed_data((json.dumps({"id": rid, "result": {"privateResponse": "private output"}}) + "\n").encode())
+            self.reader.feed_data(
+                (json.dumps({"id": rid, "result": {"privateResponse": "private output"}}) + "\n").encode()
+            )
             await task
         event = json.loads(logs.records[-1].getMessage())
         self.assertEqual(event["method"], "turn/start")
@@ -220,26 +212,47 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
         self.writer = Writer()
         self.reader = asyncio.StreamReader()
         self.live = gateway.LiveRuntimeSession(
-            session_id="012345abcdef", provider="static", runtime_id="runtime-test",
-            runtime_name="test", workspace_runtime_path="/workspace", jsonl_line_limit_bytes=1048576,
-            upstream_host="127.0.0.1", upstream_port=7777, reader=self.reader, writer=self.writer,
-            pump_task=None, attach_lock=asyncio.Lock(), attached_wss=set(), request_handler_ws=None,
-            initialized_result=None, handshake_done=False, pending_initialize_ids=set(),
-            initialize_waiters=[], pending_client_requests={}, pending_internal_requests={},
-            next_upstream_id=1000000000, pending_server_requests={}, outbox=deque(),
-            pending_client_turn_starts={}, turn_owners_by_thread={},
+            session_id="012345abcdef",
+            provider="fugue",
+            runtime_id="runtime-test",
+            runtime_name="test",
+            workspace_runtime_path="/workspace",
+            jsonl_line_limit_bytes=1048576,
+            upstream_host="127.0.0.1",
+            upstream_port=7777,
+            reader=self.reader,
+            writer=self.writer,
+            pump_task=None,
+            attach_lock=asyncio.Lock(),
+            attached_wss=set(),
+            request_handler_ws=None,
+            initialized_result=None,
+            handshake_done=False,
+            pending_initialize_ids=set(),
+            initialize_waiters=[],
+            pending_client_requests={},
+            pending_internal_requests={},
+            next_upstream_id=1000000000,
+            pending_server_requests={},
+            outbox=deque(),
+            pending_client_turn_starts={},
+            turn_owners_by_thread={},
         )
-        self.manager = gateway.AutomationManager(state_store=mock.Mock(), home_host_path=None, workspace_host_path=None)
+        self.manager = gateway.SessionManager(gateway.SessionStore(pathlib.Path("unused")))
         self.patchers = [
             mock.patch.object(gateway.app.state, "sessions_lock", asyncio.Lock(), create=True),
             mock.patch.object(gateway.app.state, "sessions", {}, create=True),
-            mock.patch.object(gateway.app.state, "automation", None, create=True),
+            mock.patch.object(gateway.app.state, "manager", self.manager, create=True),
             mock.patch.object(gateway, "_extract_token", return_value="test"),
-            mock.patch.object(gateway, "_requested_session_placement_from_query", return_value=None),
-            mock.patch.object(gateway, "_ws_request_uses_managed_session", return_value=True),
-            mock.patch.object(gateway, "_resolve_auth_principal_from_token", return_value=SimpleNamespace(kind="admin_token")),
+            mock.patch.object(
+                gateway,
+                "_resolve_auth_principal_from_token",
+                return_value=gateway.RequestAuthPrincipal(kind="admin_token"),
+            ),
             mock.patch.object(gateway, "_principal_can_access_session", return_value=True),
-            mock.patch.object(gateway, "_ensure_live_session", new=mock.AsyncMock(return_value=(self.live, False))),
+            mock.patch.object(
+                gateway, "_ensure_live_fugue_session", new=mock.AsyncMock(return_value=(self.live, False))
+            ),
         ]
         self.sockets = []
         for p in self.patchers:
@@ -279,20 +292,24 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
         # cannot make this regression pass.
         opted_in = initialize_request["params"].get("capabilities", {}).get("experimentalApi") is True
         self.respond(initialize_request, result={"userAgent": "test/1"})
-        resume = asyncio.create_task(self.manager._ensure_thread_loaded_or_resumed(self.live, "thread-main"))
-        await self.wait_for_requests(3)  # initialize, initialized, loaded/list
-        self.respond(self.writer.messages[-1], result={"data": []})
-        await self.wait_for_requests(4)
+        await self.manager._ensure_initialized(self.live)
+        resume = asyncio.create_task(
+            self.manager._rpc(self.live, "thread/resume", {"threadId": "thread-main", "excludeTurns": True})
+        )
+        await self.wait_for_requests(3)
         request = self.writer.messages[-1]
         self.assertEqual(request["method"], "thread/resume")
         self.assertTrue(request["params"]["excludeTurns"])
         if opted_in:
             self.respond(request, result={"thread": {"id": "thread-main", "turns": []}})
         else:
-            self.respond(request, error={"code": -32600, "message": "thread/resume.excludeTurns requires experimentalApi capability"})
+            self.respond(
+                request,
+                error={"code": -32600, "message": "thread/resume.excludeTurns requires experimentalApi capability"},
+            )
         await resume
 
-    async def test_automation_first_negotiates_experimental_resume(self):
+    async def test_internal_rpc_first_negotiates_experimental_resume(self):
         initialize = asyncio.create_task(self.manager._ensure_initialized(self.live))
         await self.wait_for_requests(1)
         try:
@@ -303,6 +320,46 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("result", await ws.response(61))
         self.assertEqual(sum(m["method"] == "initialize" for m in self.writer.messages), 1)
 
+    async def test_native_turn_and_single_approval_owner_across_two_clients(self):
+        first = self.connect()
+        second = self.connect()
+        await self.wait_for_requests(1)
+        self.respond(self.writer.messages[0], result={"userAgent": "test"})
+        for socket in (first, second):
+            self.assertIn("result", await socket.response(1))
+        self.assertEqual([r["method"] for r in self.writer.messages], ["initialize", "initialized"])
+        first.incoming.put_nowait({"id": 2, "method": "argus/input/enqueue", "params": {"text": "no"}})
+        self.assertEqual((await first.response(2))["error"]["code"], -32601)
+        params = {"threadId": "thread", "input": [{"type": "text", "text": "  hello\n\n  world "}]}
+        second.incoming.put_nowait({"id": 3, "method": "turn/start", "params": params})
+        await self.wait_for_requests(3)
+        start = self.writer.messages[-1]
+        self.assertEqual(start["params"], params)
+        self.respond(start, result={"turn": {"id": "turn"}})
+        self.assertEqual((await second.response(3))["result"]["turn"]["id"], "turn")
+        prompt = {"method": "item/commandExecution/requestApproval", "id": "r", "params": {"threadId": "thread"}}
+        self.reader.feed_data((json.dumps(prompt) + "\n").encode())
+        self.assertEqual(await second.response("r"), prompt)
+        self.assertTrue(first.outgoing.empty())
+        # A second authorized connection cannot claim an approval it never received.
+        first.incoming.put_nowait({"id": "r", "result": {"decision": "accept"}})
+        first.incoming.put_nowait({"id": 4, "method": "thread/list", "params": {}})
+        await self.wait_for_requests(4)
+        self.assertEqual(self.writer.messages[-1]["method"], "thread/list")
+        await second.close()
+        self.assertEqual(await first.response("r"), prompt)
+        first.incoming.put_nowait({"id": "r", "result": {"decision": "decline"}})
+        first.incoming.put_nowait({"id": "r", "result": {"decision": "accept"}})
+        first.incoming.put_nowait(
+            {"id": 5, "method": "turn/interrupt", "params": {"threadId": "thread", "turnId": "turn"}}
+        )
+        await self.wait_for_requests(6)
+        self.assertEqual(
+            [m.get("result") for m in self.writer.messages if m.get("id") == "r"], [{"decision": "decline"}]
+        )
+        self.assertEqual(self.writer.messages[-1]["method"], "turn/interrupt")
+        self.assertEqual(self.live.pending_server_requests, {})
+
     async def test_websocket_first_negotiates_gateway_capabilities(self):
         ws = self.connect(62)
         await self.wait_for_requests(1)
@@ -312,7 +369,10 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(m["method"] == "initialize" for m in self.writer.messages), 1)
 
     async def test_gateway_opt_in_preserves_other_client_parameters(self):
-        params = {"clientInfo": {"name": "stable-client", "version": "1"}, "capabilities": {"experimentalApi": False, "optOutNotificationMethods": ["item/agentMessage/delta"]}}
+        params = {
+            "clientInfo": {"name": "stable-client", "version": "1"},
+            "capabilities": {"experimentalApi": False, "optOutNotificationMethods": ["item/agentMessage/delta"]},
+        }
         original = json.loads(json.dumps(params))
         ws = self.connect(63, params=params)
         await self.wait_for_requests(1)
@@ -320,7 +380,10 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
         await self.check_experimental_resume(request)
         self.assertIn("result", await ws.response(63))
         self.assertEqual(request["params"]["clientInfo"], original["clientInfo"])
-        self.assertEqual(request["params"]["capabilities"]["optOutNotificationMethods"], original["capabilities"]["optOutNotificationMethods"])
+        self.assertEqual(
+            request["params"]["capabilities"]["optOutNotificationMethods"],
+            original["capabilities"]["optOutNotificationMethods"],
+        )
         self.assertEqual(params, original)
 
     async def test_late_internal_initialize_success_survives_caller_timeout(self):
@@ -361,7 +424,7 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.live.initialized_result)
         self.assertEqual(len(self.writer.messages), 1)
 
-    async def test_websocket_first_shares_handshake_with_automation(self):
+    async def test_websocket_first_shares_handshake_with_internal_rpc(self):
         ws = self.connect(7)
         await self.wait_for_requests(1)
         internal = asyncio.create_task(self.manager._ensure_initialized(self.live))
@@ -435,22 +498,3 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-class ShutdownRuntimeSessionTests(unittest.IsolatedAsyncioTestCase):
-    async def test_shutdown_closes_all_upstream_sessions(self):
-        live = SimpleNamespace()
-        with mock.patch.object(gateway.app.state, "sessions", {"sess-a": live}, create=True), mock.patch.object(gateway.app.state, "automation", None, create=True), mock.patch.object(gateway, "_close_live_session", new=mock.AsyncMock()) as close:
-            await gateway._shutdown()
-        close.assert_awaited_once_with("sess-a")
-
-class ActiveWriterRetryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_resume_retries_transient_active_writer(self):
-        store = SimpleNamespace(state=SimpleNamespace(sessions={}), update=mock.AsyncMock())
-        manager = gateway.AutomationManager(state_store=store, home_host_path=None, workspace_host_path=None)
-        live = SimpleNamespace()
-        manager._is_thread_loaded = mock.AsyncMock(return_value=False)
-        manager._rpc = mock.AsyncMock(side_effect=[RuntimeError("thread abc already has an active writer"), {"thread": {"id": "abc"}}])
-        with mock.patch.object(gateway.asyncio, "sleep", new=mock.AsyncMock()) as sleep:
-            await manager._ensure_thread_loaded_or_resumed(live, "abc")
-        self.assertEqual(manager._rpc.await_count, 2)
-        sleep.assert_awaited_once()

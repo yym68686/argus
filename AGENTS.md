@@ -27,14 +27,13 @@ A skill is a set of local instructions to follow that is stored in a `SKILL.md` 
 
 ## 项目目标
 
-这个仓库的根目录现在是 **Argus 网关项目**（面向“app-server / agent server”一类的 JSONL over stdio 协议）：
+Argus 通过 Fugue 托管 Codex。每个 Session 对应一个 Pod 和一个持久化工作区，支持多个 Codex Thread。
 
-- `Dockerfile`: app-server runtime → TCP JSONL bridge（用 `socat` 暴露 `7777`）
-- `apps/api/`: FastAPI 网关（HTTP + WebSocket `/ws`）
-  - `ARGUS_PROVISION_MODE=docker` 时：每个 WebSocket 连接自动创建一个 runtime 容器；断开后默认保留（由客户端调用 `GET /sessions` / `DELETE /sessions/<id>` 管理）
-- `apps/web/`: React 前端（Next.js + Tailwind v4），可选启动（用于验证/调试后端）
-- `docker-compose.yml`: 一键启动网关（并提前 build runtime 镜像）
-- `REMOTE_CLIENT_GUIDE.md`: 给外部客户端接入的详细文档
+- `Dockerfile` 构建 Codex app-server 和 TCP JSONL 桥接器，端口为 `7777`。
+- `apps/api/` 提供鉴权、Session 管理、模型代理和 WebSocket 转发。通过 Fugue 供应 Pod，断开连接后保留工作区。
+- `apps/web/` 提供 Next.js 工作台。客户端使用 Codex 原生协议，消息由用户发起。
+- `docker-compose.yml` 用于本地调试网关和工作台。工作区供应仍走隔离的 Fugue 开发项目。
+- `REMOTE_CLIENT_GUIDE.md` 记录外部客户端接入协议。
 
 ## 文档职责（避免重复）
 
@@ -51,8 +50,7 @@ A skill is a set of local instructions to follow that is stored in a `SKILL.md` 
   - 排查或修复 Fugue 线上配置时，默认以 `.env.fugue` 为准，不要把 `.env` 里的本地部署变量写回 Fugue 线上 app。
 - runtime 容器内默认以 `root` 用户运行（UID `0`）
   - 挂载目录通常不会再遇到 “UID `1000` 不可写” 的问题，但会产生 root-owned 文件；如果你希望宿主机的非 root 用户可直接读写，建议改成宿主机同 UID/GID 或显式调整权限。
-- 网关的“自动创建容器”模式需要挂载宿主机 `docker.sock`
-  - 这在公网环境是高危能力（等价宿主机 root 权限），必须配合认证/授权/限流/审计。
+- Fugue 源码部署使用 `--service-env-file gateway=.env.fugue`。共享模板 `.env.fugue.example` 只保留注释，Session Pod 只接收自身的模型代理令牌。
 
 ## Argus Web 前端开发
 

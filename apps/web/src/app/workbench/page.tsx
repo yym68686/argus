@@ -20,12 +20,11 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useT, translateNow } from "@/lib/i18n";
 import { Status, stateInfo } from "@/components/argus-ui/status";
 import { Fact, ContentSection, Skeleton } from "@/components/console-primitives";
-import { ChatComposer, WorkbenchHistory, type SessionRow, type ThreadRow } from "./workbench-view";
+import { canConnectSession, ChatComposer, WorkbenchHistory, type SessionRow, type ThreadRow } from "./workbench-view";
 import { useSessionDeletion } from "@/components/argus-ui/use-session-deletion";
-import { gatewayFetchJson, stripSessionFromWsUrl, useGatewayWsUrlState, withGatewayAdminToken } from "@/lib/gateway";
+import { gatewayFetchJson, stripSessionFromWsUrl, useGatewayWsUrlState, withGatewayAuthToken } from "@/lib/gateway";
 
 const ARGUS_WEB_VERSION = process.env.NEXT_PUBLIC_ARGUS_VERSION || "0.0.0";
-const USER_NO_TEXT_TOKEN = "NO_TEXT";
 
 type JsonValue =
   | null
@@ -36,13 +35,13 @@ type JsonValue =
   | { [key: string]: JsonValue };
 
 interface RpcRequest {
-  id?: number;
+  id?: number | string;
   method: string;
   params?: JsonValue;
 }
 
 interface RpcResponse {
-  id: number;
+  id: number | string;
   result?: JsonValue;
   error?: { code?: number; message?: string };
 }
@@ -471,89 +470,12 @@ function extractTaggedBlock(text: string, tag: string): string | null {
   return m ? m[1] : null;
 }
 
-function turnKindFromText(text: string): string | null {
-  const block = extractTaggedBlock(text, "TURN");
-  if (!block) return null;
-  const m = /^TURN_KIND:\s*([A-Za-z0-9_.-]+)\s*$/m.exec(block);
-  return m ? m[1] : null;
-}
-
-function userMessageToUiText(rawText: string): string {
-  const trimmed = rawText.trim();
-  if (!trimmed) return "";
-
-  // Heuristic: Gateway-assembled prompts start with "# Project Context" and end with an "Instructions:" block.
-  // For the chat UI we want the user's actual message, not the full injected context/instructions.
-  if (!trimmed.startsWith("# Project Context")) return trimmed;
-
-  const turnKind = turnKindFromText(trimmed);
-  const isHeartbeat = trimmed.includes(
-    "HEARTBEAT: You are running a background heartbeat. Read and follow HEARTBEAT.md in # Project Context."
-  ) || turnKind === "heartbeat";
-
-  let main = trimmed;
-  const instructionsIdx = main.lastIndexOf("\n\nInstructions:");
-  if (instructionsIdx !== -1) {
-    main = main.slice(0, instructionsIdx).trimEnd();
+function userMessageToUiText(text: string): string {
+  // Display pre-upgrade history without its gateway instructions.
+  if (text.startsWith("# Project Context") && text.includes("[TURN]")) {
+    return extractTaggedBlock(text, "USER_TEXT") ?? text;
   }
-
-  if (isHeartbeat) {
-    // For heartbeat turns, keep any batched systemEvent text visible in the UI so it's obvious what triggered it.
-    // But strip the heartbeat-only contract block to avoid clutter.
-    const contractIdx = main.lastIndexOf("\n\nHeartbeat response contract:");
-    if (contractIdx !== -1) {
-      main = main.slice(0, contractIdx).trimEnd();
-    }
-  } else {
-    const systemEventsIdx = Math.max(
-      main.lastIndexOf("\n\nSystem events (batched):"),
-      main.lastIndexOf("\n\nSystem events (batched, highest priority):")
-    );
-    if (systemEventsIdx !== -1) {
-      main = main.slice(0, systemEventsIdx).trimEnd();
-    }
-  }
-
-  const userText = extractTaggedBlock(main, "USER_TEXT");
-  if (!isHeartbeat && userText !== null) {
-    return userText.trim();
-  }
-
-  const lines = main.split(/\r?\n/);
-  let lastClose = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (/^\[\/[A-Za-z0-9_.-]+\]$/.test(lines[i].trim())) lastClose = i;
-  }
-  if (lastClose === -1) return trimmed;
-
-  const extracted = lines.slice(lastClose + 1).join("\n").trim();
-  if (!isHeartbeat) return extracted || trimmed;
-
-  const prefix = turnKind ? `TURN_KIND: ${turnKind}\n\n` : "";
-
-  // Heartbeat turns may have no system events; show that explicitly to help debugging.
-  const hasSystemEvents =
-    extracted.includes("\n\nSystem events (batched):") ||
-    extracted.includes("\n\nSystem events (batched, highest priority):");
-  if (!hasSystemEvents) {
-    return prefix + (extracted ? extracted + "\n\n" : "") + "System events (batched):\n(none)";
-  }
-  return prefix + (extracted || trimmed);
-}
-
-function stripAckTokenMarkup(rawText: string): string {
-  return rawText
-    .trim()
-    .replace(/<[^>]*>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/^[*`~_]+/, "")
-    .replace(/[*`~_]+$/, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function isUserNoTextToken(rawText: string): boolean {
-  return stripAckTokenMarkup(rawText) === USER_NO_TEXT_TOKEN;
+  return text;
 }
 
 function turnsToChatMessages(turns: unknown): ChatMessage[] {
@@ -618,7 +540,6 @@ function turnsToChatMessages(turns: unknown): ChatMessage[] {
         flushReasoning();
         const text = getString(rawItem["text"]) ?? "";
         if (!text.trim()) continue;
-        if (isUserNoTextToken(text)) continue;
         messages.push({ id, role: "assistant", text, turnId });
         continue;
       }
@@ -702,7 +623,6 @@ export default function Page() {
     pending: Map<number, { resolve: (v: JsonValue) => void; reject: (e: Error) => void }>;
     initialized: boolean;
     initializing?: Promise<void>;
-    gatewayEnqueueSupported: boolean | null;
     ready: boolean;
   }
 
@@ -714,8 +634,6 @@ export default function Page() {
 
   const mounted = React.useRef(true);
   const chatScrollRef = React.useRef<HTMLDivElement | null>(null);
-  const followupQueuesRef = React.useRef<Map<string, string[]>>(new Map());
-  const followupStartInFlightRef = React.useRef<Set<string>>(new Set());
 
   const activeThreadKey =
     activeSessionId && activeThreadId ? `${activeSessionId}:${activeThreadId}` : null;
@@ -815,15 +733,12 @@ export default function Page() {
     try {
       const list = await refreshSessions({ silent: true, throwOnError: true });
       if (!mounted.current) return;
-      const existing = list.find((s) => s.status !== "deleting" && isNonEmptyString(s.sessionId))?.sessionId ?? null;
+      const existing = list.find(canConnectSession)?.sessionId ?? null;
       if (existing) {
         // Expanding this session loads history and owns the initial connection.
         // A separate connection here could retry a fast failure before rendering it.
         setActiveSessionId(existing);
-        return;
       }
-
-      if (!list.length) await startForUi();
     } catch (e) {
       const msg = (e as Error)?.message || String(e);
       if (!mounted.current) return;
@@ -879,7 +794,6 @@ export default function Page() {
       nextId: 1,
       pending: new Map(),
       initialized: false,
-      gatewayEnqueueSupported: null,
       ready: false,
     };
     runtimesRef.current.set(sessionId, rt);
@@ -917,8 +831,6 @@ export default function Page() {
     const req: RpcRequest = { method, id };
     if (params !== undefined) req.params = params;
 
-    sendWire(sessionId, req);
-
     return new Promise<JsonValue>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         const pending = rt.pending.get(id);
@@ -930,16 +842,14 @@ export default function Page() {
         resolve: (value) => { window.clearTimeout(timer); resolve(value); },
         reject: (error) => { window.clearTimeout(timer); reject(error); },
       });
+      try {
+        sendWire(sessionId, req);
+      } catch (error) {
+        window.clearTimeout(timer);
+        rt.pending.delete(id);
+        reject(error);
+      }
     });
-  }
-
-  function isArgusEnqueueUnsupportedError(err: unknown): boolean {
-    const msg = (err as Error)?.message || String(err);
-    return (
-      msg.includes("unknown variant `argus/input/enqueue`") ||
-      msg.includes("Method not found: argus/input/enqueue") ||
-      msg.includes("Automation is not available")
-    );
   }
 
   async function startTurnDirect(sessionId: string, threadId: string, text: string): Promise<string | null> {
@@ -954,123 +864,16 @@ export default function Page() {
     return isNonEmptyString(tid) ? tid : null;
   }
 
-  async function sendOrQueueUserInput(
-    sessionId: string,
-    threadId: string,
-    text: string,
-    opts: { wasBusy: boolean }
-  ): Promise<string | null> {
-    const rt = runtimesRef.current.get(sessionId);
-    if (!rt) throw new Error("Not connected");
-
-    if (rt.gatewayEnqueueSupported !== false) {
-      try {
-        const result = await rpc(sessionId, "argus/input/enqueue", { threadId, text });
-        rt.gatewayEnqueueSupported = true;
-        const turnId = (result as { turnId?: string | null })?.turnId;
-        return isNonEmptyString(turnId) ? turnId : null;
-      } catch (e) {
-        if (!isArgusEnqueueUnsupportedError(e)) throw e;
-        rt.gatewayEnqueueSupported = false;
-      }
-    }
-
-    if (opts.wasBusy) {
-      const key = threadKey(sessionId, threadId);
-      const q = followupQueuesRef.current.get(key) ?? [];
-      q.push(text);
-      followupQueuesRef.current.set(key, q);
-      return null;
-    }
-
-    return await startTurnDirect(sessionId, threadId, text);
-  }
-
-  async function maybeStartQueuedFollowupTurn(sessionId: string, threadId: string): Promise<void> {
-    const rt = runtimesRef.current.get(sessionId);
-    if (!rt || rt.gatewayEnqueueSupported !== false) return;
-
-    const key = threadKey(sessionId, threadId);
-    if (followupStartInFlightRef.current.has(key)) return;
-
-    const queued = followupQueuesRef.current.get(key);
-    if (!queued || queued.length === 0) return;
-
-    const merged = queued.join("\n\n").trim();
-    followupQueuesRef.current.delete(key);
-    if (!merged) return;
-
-    followupStartInFlightRef.current.add(key);
-
-    setChatByThreadKey((prev) => {
-      const current = prev[key] ?? emptyThreadChatState();
-      return {
-        ...prev,
-        [key]: {
-          ...current,
-          turnInProgress: true,
-          upstreamTurnId: null,
-          turnId: null,
-          reasoningSummary: "",
-          reasoningSummaryIndex: null,
-          hydrated: true
-        }
-      };
-    });
-
-    try {
-      const turnId = await startTurnDirect(sessionId, threadId, merged);
-      if (isNonEmptyString(turnId)) {
-        setChatByThreadKey((prev) => {
-          const current = prev[key] ?? { ...emptyThreadChatState(), turnInProgress: true };
-          const uiTurnId = nextUiTurnId(current.messages, turnId);
-          return {
-            ...prev,
-            [key]: { ...current, upstreamTurnId: turnId, turnId: uiTurnId }
-          };
-        });
-      }
-    } catch (e) {
-      setChatByThreadKey((prev) => {
-        const current = prev[key] ?? emptyThreadChatState();
-        return { ...prev, [key]: { ...current, turnInProgress: false, upstreamTurnId: null, turnId: null } };
-      });
-      toast.error((e as Error)?.message || String(e));
-    } finally {
-      followupStartInFlightRef.current.delete(key);
-    }
-  }
-
   async function cancelActiveTurn(sessionId: string, threadId: string): Promise<void> {
     const key = threadKey(sessionId, threadId);
     if (cancelBusyByThreadKey[key]) return;
 
     setCancelBusyByThreadKey((prev) => ({ ...prev, [key]: true }));
     try {
-      const result = await rpc(sessionId, "argus/turn/cancel", { threadId });
-      const payload = isRecord(result) ? result : {};
-      const cancelRequested = payload["cancelRequested"] === true;
-      const alreadyRequested = payload["alreadyRequested"] === true;
-      const reason = getTrimmedString(payload["reason"]);
-      const activeKind = getTrimmedString(payload["activeKind"]);
-
-      if (cancelRequested) {
-        toast.success(alreadyRequested ? "Stop already requested" : "Stopping current turn…");
-        return;
-      }
-      if (reason === "TURN_NOT_READY") {
-        toast.error("Current turn is still starting; try again in a moment");
-        return;
-      }
-      if (reason === "NON_USER_TURN") {
-        toast.error(
-          activeKind === "heartbeat"
-            ? "Heartbeat turns can't be stopped from chat"
-            : "Current run isn't a user turn"
-        );
-        return;
-      }
-      toast.error("No active user turn to stop");
+      const turnId = chatByThreadKey[key]?.upstreamTurnId;
+      if (!turnId) return;
+      await rpc(sessionId, "turn/interrupt", { threadId, turnId });
+      toast.success("Stopping current turn…");
     } catch (e) {
       toast.error((e as Error)?.message || String(e));
     } finally {
@@ -1099,17 +902,25 @@ export default function Page() {
     }
   }
 
-  function handleServerRequest(sessionId: string, msg: AnyWireMessage): void {
-    if (typeof msg.id !== "number" || !isNonEmptyString(msg.method)) return;
-    const id = msg.id;
-    const method = msg.method;
-
-    if (method === "item/commandExecution/requestApproval") {
-      sendWire(sessionId, { id, result: { decision: "decline" } });
-      return;
-    }
-    if (method === "item/fileChange/requestApproval") {
-      sendWire(sessionId, { id, result: { decision: "decline" } });
+  async function handleServerRequest(sessionId: string, msg: AnyWireMessage): Promise<void> {
+    const { id, method } = msg;
+    const ws = runtimesRef.current.get(sessionId)?.ws;
+    if (id === undefined || !method || !ws) return;
+    if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
+      const params = isRecord(msg.params) ? msg.params : {};
+      const thread = getTrimmedString(params.threadId);
+      const action = getTrimmedString(params.command) || getTrimmedString(params.grantRoot) || getTrimmedString(params.reason);
+      const accepted = await confirm({
+        title: method === "item/commandExecution/requestApproval" ? "Allow this command?" : "Allow these file changes?",
+        body: [sessionId, thread, action].filter(Boolean).join(" · "),
+        confirmLabel: "Allow once",
+        cancelLabel: "Decline",
+        tone: "default",
+      });
+      // Never send an approval from a previous connection to a replacement.
+      if (ws === runtimesRef.current.get(sessionId)?.ws && ws.readyState === WebSocket.OPEN) {
+        sendWire(sessionId, { id, result: { decision: accepted ? "accept" : "decline" } });
+      }
       return;
     }
 
@@ -1159,7 +970,6 @@ export default function Page() {
   }
 
   function appendAssistantDelta(sessionId: string, incomingThreadId: string, incomingTurnId: string | null, delta: string): void {
-    if (isUserNoTextToken(delta)) return;
     const key = threadKey(sessionId, incomingThreadId);
     setChatByThreadKey((prev) => {
       const current = prev[key] ?? emptyThreadChatState();
@@ -1275,23 +1085,6 @@ export default function Page() {
       })();
 
       let nextMessages = msgs;
-      if (isUserNoTextToken(fullText)) {
-        nextMessages =
-          idx >= 0 && msgs[idx]?.role === "assistant"
-            ? [...msgs.slice(0, idx), ...msgs.slice(idx + 1)]
-            : msgs;
-        return {
-          ...prev,
-          [key]: {
-            ...current,
-            messages: nextMessages,
-            turnId: nextTurnId ?? null,
-            upstreamTurnId: nextUpstreamTurnId ?? null,
-            hydrated: true
-          }
-        };
-      }
-
       if (idx >= 0 && msgs[idx]?.role === "assistant") {
         const existing = msgs[idx] as Extract<ChatMessage, { role: "assistant" }>;
         nextMessages = [
@@ -1804,15 +1597,14 @@ export default function Page() {
       const incomingTurnId = turnIdFromParams(params);
       setThreadTurnCompleted(sessionId, incomingThreadId, incomingTurnId);
       void refreshThreadsForSession(sessionId, { silent: true });
-      void maybeStartQueuedFollowupTurn(sessionId, incomingThreadId);
       return;
     }
   }
 
   function handleWireMessage(sessionId: string, msg: AnyWireMessage): void {
 
-    if (typeof msg.id === "number" && isNonEmptyString(msg.method)) {
-      handleServerRequest(sessionId, msg);
+    if ((typeof msg.id === "number" || typeof msg.id === "string") && isNonEmptyString(msg.method)) {
+      void handleServerRequest(sessionId, msg);
       return;
     }
 
@@ -1845,7 +1637,6 @@ export default function Page() {
       rt.initialized = false;
       rt.initializing = undefined;
       rt.ready = false;
-      rt.gatewayEnqueueSupported = null;
       rt.ws?.close(1000, "Reconnecting");
       const ws = new WebSocket(targetUrl);
       rt.ws = ws;
@@ -1942,7 +1733,7 @@ export default function Page() {
 
   async function ensureSessionReady(sessionId: string): Promise<void> {
     if (!mounted.current) throw new Error("Workbench closed");
-    const base = withGatewayAdminToken(stripSessionFromWsUrl(wsUrl));
+    const base = withGatewayAuthToken(stripSessionFromWsUrl(wsUrl));
     if (!base.trim()) throw new Error("WebSocket URL is required");
     const rt = getOrCreateRuntime(sessionId);
     const ws = rt.ws;
@@ -1953,7 +1744,7 @@ export default function Page() {
   }
 
   async function connectNewSession(request: number) {
-    const base = withGatewayAdminToken(stripSessionFromWsUrl(wsUrl));
+    const base = withGatewayAuthToken(stripSessionFromWsUrl(wsUrl));
     if (!base.trim()) throw new Error("WebSocket URL is required");
     const pendingId = `__pending__${nowId("session")}`;
     const rt = getOrCreateRuntime(pendingId);
@@ -2049,21 +1840,21 @@ export default function Page() {
 
   async function connectOrCreateForUi(): Promise<void> {
     const list = sessions ?? (await refreshSessions({ silent: true, throwOnError: true }));
-    const existing = activeSessionId ?? list.find((s) => s.status !== "deleting" && isNonEmptyString(s.sessionId))?.sessionId;
+    const existing = activeSessionId ?? list.find(canConnectSession)?.sessionId;
     if (!existing) return startForUi();
     setActiveSessionId(existing);
     await ensureSessionReady(existing);
   }
 
   async function sendTurn(): Promise<void> {
-    const text = prompt.trim();
-    if (!text || sendingRef.current || openingThread || starting.current || !sessions) return;
+    const text = prompt;
+    if (!text.trim() || activeChat?.turnInProgress || sendingRef.current || openingThread || starting.current || !sessions) return;
     const request = selection.current;
     sendingRef.current = true;
     setSending(true);
     setPrompt("");
     try {
-      const existing = activeSessionId ?? sessions.find((s) => isNonEmptyString(s.sessionId))?.sessionId;
+      const existing = activeSessionId ?? sessions.find(canConnectSession)?.sessionId;
       const { sessionId, threadId } = existing
         ? { sessionId: existing, threadId: currentThreadBySession[existing] ?? await startThreadInSession(existing, request) }
         : await connectNewSession(request);
@@ -2075,20 +1866,19 @@ export default function Page() {
         setActiveSessionId(sessionId);
       }
       const key = threadKey(sessionId, threadId);
-      const wasBusy = chatByThreadKey[key]?.turnInProgress ?? false;
       const userMsg: ChatMessage = { id: nowId("u"), role: "user", text };
       setChatByThreadKey((prev) => {
         const current = prev[key] ?? emptyThreadChatState();
         return { ...prev, [key]: {
           ...current,
-          ...(!wasBusy && { upstreamTurnId: null, turnId: null, reasoningSummary: "", reasoningSummaryIndex: null }),
+          upstreamTurnId: null, turnId: null, reasoningSummary: "", reasoningSummaryIndex: null,
           messages: [...current.messages, userMsg],
           turnInProgress: true,
           hydrated: true,
         } };
       });
       try {
-        const turnId = await sendOrQueueUserInput(sessionId, threadId, text, { wasBusy });
+        const turnId = await startTurnDirect(sessionId, threadId, text);
         if (isNonEmptyString(turnId)) {
           setChatByThreadKey((prev) => {
             const current = prev[key];
@@ -2112,7 +1902,7 @@ export default function Page() {
           return { ...prev, [key]: {
             ...current,
             messages: current.messages.filter((message) => message.id !== userMsg.id),
-            turnInProgress: wasBusy && current.turnInProgress,
+            turnInProgress: false,
           } };
         });
         throw error;
@@ -2551,11 +2341,11 @@ export default function Page() {
           </div>
         </div>
 
-        <ChatComposer disabled={openingThread || sending || !hasEndpoint || !sessionsLoaded} prompt={prompt} onPromptChange={setPrompt} onSend={() => void sendTurn()}
+        <ChatComposer disabled={activeChat?.turnInProgress || openingThread || sending || !hasEndpoint || !sessionsLoaded} prompt={prompt} onPromptChange={setPrompt} onSend={() => void sendTurn()}
           onStop={activeChat?.turnInProgress ? () => {
             if (activeSessionId && activeThreadId) void cancelActiveTurn(activeSessionId, activeThreadId);
           } : undefined}
-          stopDisabled={!activeSessionId || !activeThreadId || Boolean(activeThreadKey && cancelBusyByThreadKey[activeThreadKey])}
+          stopDisabled={!activeChat?.upstreamTurnId || !activeSessionId || !activeThreadId || Boolean(activeThreadKey && cancelBusyByThreadKey[activeThreadKey])}
         />
       </section>
       {confirmDialog}

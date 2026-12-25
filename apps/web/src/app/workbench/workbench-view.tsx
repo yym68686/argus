@@ -23,6 +23,10 @@ export interface SessionRow {
   status?: string;
 }
 
+export function canConnectSession(session: SessionRow) {
+  return !!session.sessionId?.trim() && session.status !== "deleting" && session.status !== "disabled";
+}
+
 export interface ThreadRow {
   id: string;
   preview: string;
@@ -95,16 +99,20 @@ export function WorkbenchHistory(props: HistoryProps) {
               const sid = session.sessionId ?? "";
               const current = sid === props.activeSessionId;
               const deleting = session.status === "deleting";
-              const expanded = !deleting && Boolean(props.expanded[sid]);
+              const connectable = canConnectSession(session);
+              const expanded = connectable && Boolean(props.expanded[sid]);
               const threads = props.threadsBySession[sid];
-              const status = deleting ? t("Deleting") : session.status === "delete_failed" ? t("Deletion failed") : t(props.connections[sid]?.text || "Disconnected");
+              const status = deleting ? t("Deleting")
+                : session.status === "disabled" ? t("Disabled")
+                : session.status === "delete_failed" ? t("Deletion failed")
+                : t(props.connections[sid]?.text || "Disconnected");
               const name = session.name?.trim() || sid || t("Unknown session");
               const subtree = `${id}-session-${index}`;
               return (
                 <li key={sid || session.containerId || index} className={cn("grid min-w-0 gap-1 rounded-xl p-1", current && "bg-muted/60")}>
                   <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
                     <Button className="w-full justify-start! px-1! font-semibold text-foreground" variant="ghost"
-                      disabled={!sid || deleting} aria-expanded={expanded} aria-controls={subtree} onClick={() => props.onToggleSession(sid)}
+                      disabled={!connectable} aria-expanded={expanded} aria-controls={subtree} onClick={() => props.onToggleSession(sid)}
                       title={name} icon={expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />} iconPosition="start">
                       <span className="truncate">{name}</span>
                     </Button>
@@ -114,14 +122,14 @@ export function WorkbenchHistory(props: HistoryProps) {
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="app-menu">
                         <DropdownMenuItem onClick={() => props.onCopy(sid)}><Copy aria-hidden="true" /> {t("Copy session ID")}</DropdownMenuItem>
-                        <DropdownMenuItem disabled={deleting || !props.hasEndpoint || props.busy} data-open-chat onSelect={() => props.onNewThread(sid)}><SquarePen aria-hidden="true" /> {t("New thread")}</DropdownMenuItem>
+                        <DropdownMenuItem disabled={!connectable || !props.hasEndpoint || props.busy} data-open-chat onSelect={() => props.onNewThread(sid)}><SquarePen aria-hidden="true" /> {t("New thread")}</DropdownMenuItem>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem disabled={props.busy || deleting} variant="destructive" onSelect={() => props.onDeleteSession(sid)}><Trash2 aria-hidden="true" /> {t("Delete session")}</DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </div>
                   <p className="flex min-w-0 items-center gap-1.5 pl-2 text-[11px] text-muted-foreground">
-                    <span className={cn("size-1.5 shrink-0 rounded-full", !deleting && props.connections[sid]?.ok ? "bg-positive" : "bg-muted-foreground")} />
+                    <span className={cn("size-1.5 shrink-0 rounded-full", connectable && props.connections[sid]?.ok ? "bg-positive" : "bg-muted-foreground")} />
                     {status}
                   </p>
                   <div id={subtree} hidden={!expanded} className="mt-2">

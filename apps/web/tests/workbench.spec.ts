@@ -18,14 +18,15 @@ async function interactiveGateway(page: Page, { fresh = false, unavailable = fal
       const { id, method, params } = JSON.parse(String(wire));
       if (typeof id !== "number") return;
       calls.push(method);
+      if (method === "turn/interrupt") expect(params).toEqual({ threadId: fresh ? "new-thread" : "second", turnId: "turn-1" });
       const fail = (message: string) => socket.send(JSON.stringify({ id, error: { code: 500, message } }));
       const reply = (result: unknown) => socket.send(JSON.stringify({ id, result }));
       const first = calls.indexOf(method) === calls.length - 1;
-      if (method === "argus/input/enqueue") inputs.push(params);
+      if (method === "turn/start") inputs.push({threadId: params.threadId, text: params.input[0].text});
       if (unavailable && first) {
         if (method === "thread/list") return fail("History unavailable");
         if (method === "thread/resume") return fail("Cannot resume thread");
-        if (method === "argus/input/enqueue") return fail("Message rejected");
+        if (method === "turn/start") return fail("Message rejected");
       }
       if (method === "thread/list") return reply({ data: fresh ? [] : [
         { id: "first", preview: "First conversation" },
@@ -37,8 +38,8 @@ async function interactiveGateway(page: Page, { fresh = false, unavailable = fal
       }
       if (method === "thread/read") return reply({ thread: { id: params.threadId, turns: [] } });
       if (method.startsWith("thread/")) return reply({ thread: { id: params.threadId || "new-thread" } });
-      if (method === "argus/input/enqueue") {
-        reply({ turnId: "turn-1" });
+      if (method === "turn/start") {
+        reply({ turn: { id: "turn-1" } });
         socket.send(JSON.stringify({ method: "item/agentMessage/delta", params: {
           threadId: params.threadId, turnId: "turn-1", delta: "Message received",
         } }));
@@ -51,18 +52,37 @@ async function interactiveGateway(page: Page, { fresh = false, unavailable = fal
   return { calls, inputs, connections: () => connections, release: () => release() };
 }
 
+test("a disabled Pod remains visible without opening a socket on login", async ({ page }) => {
+  await mockGateway(page);
+  await page.route("**/sessions", (route) => route.fulfill({ json: {
+    sessions: [{ sessionId: "inactive", name: "Offline machine", status: "disabled" }],
+  } }));
+  let connections = 0;
+  await page.routeWebSocket(/\/ws(?:\?|$)/, () => { connections++; });
+  await page.goto("/workbench");
+  await expect(page.getByRole("button", { name: "Offline machine", exact: true })).toBeDisabled();
+  await expect(page.getByText("Disabled", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "New conversation" })).toBeVisible();
+  expect(connections).toBe(0);
+});
+
 test("a fresh Workbench provisions just one socket, initialization and thread", async ({ page }) => {
   const gateway = await interactiveGateway(page, { fresh: true });
   const editor = page.getByRole("textbox", { name: "Message Argus" });
-  await expect(page.getByText("Start a conversation")).toBeVisible();
-  await editor.fill("Hello");
+  await expect(page.getByRole("heading", { name: "New conversation" })).toBeVisible();
+  expect(gateway.connections()).toBe(0);
+  await editor.fill("  Hello\n  world");
   await editor.press("Enter");
   await expect(page.getByText("Message received")).toBeVisible();
   expect(gateway.connections()).toBe(1);
-  for (const name of ["initialize", "thread/start", "argus/input/enqueue"]) {
+  for (const name of ["initialize", "thread/start", "turn/start"]) {
     expect(gateway.calls.filter((method) => method === name)).toHaveLength(1);
   }
-  expect(gateway.inputs).toEqual([{ threadId: "new-thread", text: "Hello" }]);
+  expect(gateway.calls.some((name) => name.startsWith("argus/"))).toBe(false);
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect.poll(() => gateway.calls.includes("turn/interrupt")).toBe(true);
+  expect(gateway.inputs).toEqual([{ threadId: "new-thread", text: "  Hello\n  world" }]);
 });
 
 test("failed history and message requests are recoverable without changing threads", async ({ page }) => {
@@ -103,6 +123,10 @@ test("a slow thread response cannot take focus from the new selection", async ({
   await editor.fill("For the second conversation");
   await editor.press("Enter");
   await expect(page.getByText("Message received")).toBeVisible();
+  expect(gateway.calls.some((name) => name.startsWith("argus/"))).toBe(false);
+  await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect.poll(() => gateway.calls.includes("turn/interrupt")).toBe(true);
   expect(gateway.inputs).toEqual([{ threadId: "second", text: "For the second conversation" }]);
   expect(gateway.calls.filter((method) => method === "thread/read")).toHaveLength(1);
 });
@@ -151,4 +175,63 @@ test("workbench leaves a deleting session disconnected without creating another"
   await page.getByRole("button", { name: "Session menu for Deleting runtime" }).click();
   await expect(page.getByRole("menuitem", { name: "Delete session" })).toHaveAttribute("aria-disabled", "true");
   expect(gateway.calls).toEqual([]);
+});
+
+test("a Codex approval belongs to its originating connection and requires an explicit choice", async ({ page }) => {
+  await mockGateway(page);
+  const replies: unknown[] = [];
+  await page.routeWebSocket(/\/ws(?:\?|$)/, (socket) => {
+    const send = (frame: unknown) => socket.send(JSON.stringify(frame));
+    send({ method: "argus/session", params: { id: "session-a" } });
+    socket.onMessage((raw) => {
+      const frame = JSON.parse(String(raw));
+      if (!frame.method) return void replies.push(frame);
+      if (frame.method === "initialize") send({ id: frame.id, result: {} });
+      if (frame.method === "thread/list") {
+        send({ id: frame.id, result: { data: [] } });
+        send({ id: "command-1", method: "item/commandExecution/requestApproval", params: {
+          threadId: "thread-1", command: "git status",
+        } });
+      }
+    });
+  });
+  await page.goto("/workbench");
+  const prompt = page.getByRole("alertdialog");
+  await expect(prompt).toContainText("git status");
+  expect(replies).toEqual([]);
+  await prompt.getByRole("button", { name: "Allow once" }).click();
+  await expect.poll(() => replies).toEqual([{ id: "command-1", result: { decision: "accept" } }]);
+});
+
+test("the workbench checks the app identity, confirms deletion and polls without replay", async ({ page }) => {
+  await mockGateway(page);
+  const removed: string[] = [];
+  let deleting = false;
+  await page.route("**/sessions", (route) => route.fulfill({ json: { ok: true, sessions: deleting ? [] : [
+    { sessionId: "session-a", name: "Demo session", status: "deployed", containerId: "app-a" },
+  ] } }));
+  await page.route("**/sessions/session-a?*", (route) => {
+    removed.push(route.request().method() + " " + new URL(route.request().url()).search);
+    deleting = true;
+    return route.fulfill({ status: 202, json: { ok: true, status: "deleting" } });
+  });
+  await page.routeWebSocket(/\/ws(?:\?|$)/, (socket) => {
+    socket.send(JSON.stringify({ method: "argus/session", params: { id: "session-a" } }));
+    socket.onMessage((raw) => {
+      const { id, method } = JSON.parse(String(raw));
+      if (id) socket.send(JSON.stringify({id, result: method === "thread/list" ? { data: [] } : {} }));
+    });
+  });
+  await page.goto("/workbench");
+  const menu = page.getByRole("button", { name: "Session menu for Demo session" });
+  const confirm = page.getByRole("alertdialog");
+  for (const action of ["Cancel", "Delete session"]) {
+    await menu.click();
+    await page.getByRole("menuitem", { name: "Delete session" }).click();
+    await expect(confirm).toContainText("session-a");
+    expect(removed).toEqual([]);
+    await confirm.getByRole("button", { name: action }).click();
+  }
+  await expect(page.getByText("No sessions.", { exact: true })).toBeVisible({ timeout: 8000 });
+  expect(removed).toEqual(["DELETE ?expectedContainerId=app-a"]);
 });

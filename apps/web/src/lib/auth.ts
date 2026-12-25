@@ -10,19 +10,6 @@ export interface ConsoleUser {
   createdAtMs: number;
   updatedAtMs: number;
   lastLoginAtMs?: number | null;
-  hasTelegramBootstrapPassword?: boolean;
-  developerApiKeyCount?: number;
-}
-
-export interface IssuedDeveloperApiKey {
-  keyId: string;
-  name: string;
-  token: string;
-  tokenPreview?: string | null;
-  createdAtMs?: number | null;
-  expiresAtMs?: number | null;
-  revokedAtMs?: number | null;
-  active?: boolean;
 }
 
 export interface AuthStatusResponse {
@@ -42,7 +29,6 @@ export interface AuthSessionResponse {
   ok: true;
   user: ConsoleUser;
   sessionToken: string;
-  issuedDeveloperApiKey?: IssuedDeveloperApiKey | null;
 }
 
 function buildAuthHeaders(token?: string | null, extra?: HeadersInit): Headers {

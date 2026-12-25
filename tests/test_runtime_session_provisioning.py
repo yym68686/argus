@@ -80,76 +80,6 @@ class DatabaseConfigTests(unittest.TestCase):
                 argus_app._configured_database_url()
 
 
-class WorkspacePathTests(unittest.TestCase):
-    def test_default_native_workspace_path_uses_argus_home_native_workspaces(self) -> None:
-        with mock.patch.dict(os.environ, {"ARGUS_HOME_HOST_PATH": "/root/.argus"}, clear=True):
-            self.assertEqual(
-                argus_app._default_native_workspace_path("abc123abc123"),
-                "/root/.argus/native-workspaces/sess-abc123abc123",
-            )
-
-    def test_default_native_workspace_path_prefers_native_base_override(self) -> None:
-        with mock.patch.dict(
-            os.environ,
-            {
-                "ARGUS_HOME_HOST_PATH": "/root/.argus",
-                "ARGUS_NATIVE_WORKSPACE_BASE_PATH": "/srv/native",
-            },
-            clear=True,
-        ):
-            self.assertEqual(
-                argus_app._default_native_workspace_path("abc123abc123"),
-                "/srv/native/sess-abc123abc123",
-            )
-
-    def test_docker_user_agent_workspace_uses_argus_home_not_native_fallback(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            manager = argus_app.AutomationManager(
-                state_store=mock.Mock(),
-                home_host_path=tmpdir,
-                workspace_host_path=None,
-            )
-            placement = argus_app.SessionPlacement(kind=argus_app.SESSION_PLACEMENT_KIND_DOCKER).normalized(
-                session_id="abc123abc123"
-            )
-            with mock.patch.dict(os.environ, {"ARGUS_NATIVE_WORKSPACE_BASE_PATH": "/tmp/argus-native"}, clear=True):
-                self.assertEqual(
-                    manager._user_agent_workspace_host_path(
-                        session_id="abc123abc123",
-                        user_id=42,
-                        short_name="main",
-                        placement=placement,
-                    ),
-                    str((pathlib.Path(tmpdir) / "workspace-42-main").resolve()),
-                )
-
-    def test_docker_workspace_visibility_rejects_outside_configured_roots(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            home = pathlib.Path(tmpdir) / "home"
-            outside = pathlib.Path(tmpdir) / "argus-native" / "sess-abc123abc123"
-            with self.assertRaisesRegex(RuntimeError, "outside configured gateway-visible roots"):
-                argus_app._validate_docker_workspace_host_path_visible(
-                    str(outside),
-                    home_host_path=str(home),
-                    workspace_base_host_path=None,
-                    session_id="abc123abc123",
-                    gateway_containerized=True,
-                )
-
-    def test_docker_workspace_visibility_accepts_custom_workspace_base(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            home = pathlib.Path(tmpdir) / "home"
-            workspace_base = pathlib.Path(tmpdir) / "custom-workspaces"
-            workspace = workspace_base / "sess-abc123abc123"
-            argus_app._validate_docker_workspace_host_path_visible(
-                str(workspace),
-                home_host_path=str(home),
-                workspace_base_host_path=str(workspace_base),
-                session_id="abc123abc123",
-                gateway_containerized=True,
-            )
-
-
 class FugueApiHelperTests(unittest.TestCase):
     def _base_fugue_env(self, **overrides):
         env = {
@@ -169,7 +99,6 @@ class FugueApiHelperTests(unittest.TestCase):
             project_id="project_123",
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         retryable = make_response(502, {"error": "bad gateway"})
@@ -192,7 +121,6 @@ class FugueApiHelperTests(unittest.TestCase):
             project_id="project_123",
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         retryable = make_response(502, {"error": "bad gateway"})
@@ -274,7 +202,6 @@ class FugueApiHelperTests(unittest.TestCase):
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
             runtime_compose_service="runtime",
-            runtime_cmd="codex serve",
             workspace_storage_mode="movable_rwo",
             workspace_storage_class_name="fugue-local-rwo",
             connect_timeout_s=1.0,
@@ -330,7 +257,6 @@ class FugueApiHelperTests(unittest.TestCase):
             gateway_compose_service="gateway",
             runtime_compose_service="runtime",
             runtime_network_policy="required",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         captured_body: dict[str, object] = {}
@@ -388,7 +314,6 @@ class FugueApiHelperTests(unittest.TestCase):
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
             runtime_compose_service="runtime",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         initial_resolution = argus_app.FugueRuntimeImageResolution(
@@ -456,7 +381,6 @@ class FugueApiHelperTests(unittest.TestCase):
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
             runtime_compose_service="runtime",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         app_data = {
@@ -500,7 +424,6 @@ class FugueApiHelperTests(unittest.TestCase):
             project_id="project_123",
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         image_ref = "registry.fugue.internal:5000/runtime:git-abc123"
@@ -530,7 +453,6 @@ class FugueApiHelperTests(unittest.TestCase):
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
             runtime_compose_service="runtime",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         app_data = {
@@ -571,7 +493,6 @@ class FugueApiHelperTests(unittest.TestCase):
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
             runtime_compose_service="runtime",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         app_data = {
@@ -615,7 +536,6 @@ class FugueApiHelperTests(unittest.TestCase):
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
             runtime_compose_service="runtime",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         app_data = {
@@ -655,7 +575,6 @@ class FugueApiHelperTests(unittest.TestCase):
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
             runtime_compose_service="runtime",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         app_data = {
@@ -699,7 +618,6 @@ class FugueApiHelperTests(unittest.TestCase):
             gateway_internal_host="gateway.internal",
             image="registry.invalid/runtime@sha256:missing",
             runtime_image_mode="static",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         resolution = argus_app.FugueRuntimeImageResolution(
@@ -756,7 +674,6 @@ class FugueApiHelperTests(unittest.TestCase):
             project_id="project_123",
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         calls: list[tuple[str, int]] = []
@@ -804,7 +721,6 @@ class FugueApiHelperTests(unittest.TestCase):
             project_id="project_123",
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
 
@@ -830,7 +746,6 @@ class FugueApiHelperTests(unittest.TestCase):
             project_id="project_123",
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         tree_entries = {
@@ -870,61 +785,6 @@ class FugueApiHelperTests(unittest.TestCase):
             self.assertEqual((root / "memory" / "2026-06-13.md").read_text(encoding="utf-8"), "memory/2026-06-13.md\n")
 
 
-class FugueHeartbeatTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self) -> None:
-        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.file = root / argus_app.HEARTBEAT_FILENAME
-        self.file.write_text("- [ ] cached task", encoding="utf-8")
-        self.manager = mock.Mock(spec=argus_app.AutomationManager)
-        self.manager._workspace_root_for_session.return_value = root
-        self.app = {"id": "app-test", "status": {"phase": "deployed"}}
-        self.cfg = mock.Mock(workspace_mount_path="/workspace")
-        for name, value in (
-            ("_session_uses_remote_workspace", False),
-            ("_fugue_workspace_enabled", True),
-            ("_session_runtime_unrecoverable", False),
-            ("_fugue_cfg", self.cfg),
-            ("_fugue_find_session_app_sync", self.app),
-        ):
-            self.enterContext(mock.patch.object(argus_app, name, return_value=value))
-        self.request = self.enterContext(mock.patch.object(argus_app, "_fugue_request_json_sync"))
-        self.error = self.enterContext(mock.patch.object(argus_app.log, "exception"))
-
-    async def check_heartbeat(self) -> bool:
-        return await argus_app.AutomationManager._heartbeat_has_actionable_content(self.manager, "session-test")
-
-    async def test_disabled_runtime_ignores_cached_tasks_until_resumed(self) -> None:
-        self.app["status"]["phase"] = "disabled"
-        self.assertFalse(await self.check_heartbeat())
-        self.request.assert_not_called()
-        self.assertEqual(self.file.read_text(encoding="utf-8"), "- [ ] cached task")
-
-        self.app["status"]["phase"] = "deployed"
-        self.request.return_value = {"content": "- [ ] live task"}
-        self.assertTrue(await self.check_heartbeat())
-        self.request.assert_called_once()
-        self.assertEqual(self.file.read_text(encoding="utf-8"), "- [ ] live task")
-        self.error.assert_not_called()
-
-    async def test_pod_stops_after_lookup(self) -> None:
-        self.request.side_effect = argus_app.FugueAPIStatusError(409, "app has no running pod for filesystem access")
-        self.assertFalse(await self.check_heartbeat())
-        self.error.assert_not_called()
-
-    def test_workspace_reads_distinguish_offline_conflicts_and_missing_files(self) -> None:
-        def read():
-            return argus_app._fugue_read_workspace_file_result_sync(self.cfg, "session-test", "test.md", max_bytes=128)
-
-        self.request.side_effect = argus_app.FugueAPIStatusError(404, "file missing")
-        self.assertEqual(read(), (None, False))
-        self.request.side_effect = argus_app.FugueAPIStatusError(409, "unrelated conflict")
-        with self.assertRaisesRegex(argus_app.FugueAPIStatusError, "unrelated conflict"):
-            read()
-        self.app["status"]["phase"] = "disabled"
-        with self.assertRaises(argus_app.FugueWorkspaceOfflineError):
-            read()
-
-
 class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()
@@ -949,7 +809,6 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             project_id="project_123",
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         provision_started = threading.Event()
@@ -990,7 +849,6 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(argus_app, "_fugue_push_workspace_snapshot_sync", return_value=None) as push_snapshot,
             mock.patch.object(argus_app, "_wait_for_tcp", side_effect=fake_wait_for_tcp),
             mock.patch.object(argus_app, "_activate_live_session", side_effect=fake_activate_live_session),
-            mock.patch.object(argus_app, "_sync_remote_workspace_templates", new=mock.AsyncMock()),
         ):
             first_task = asyncio.create_task(argus_app._ensure_live_fugue_session(session_id, allow_create=True))
             self.assertTrue(await asyncio.to_thread(provision_started.wait, 2.0))
@@ -1051,7 +909,6 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             project_id="project_123",
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         events: list[str] = []
@@ -1090,7 +947,6 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(argus_app, "_fugue_push_workspace_snapshot_sync", side_effect=fake_push_workspace_snapshot_sync),
             mock.patch.object(argus_app, "_wait_for_tcp", side_effect=fake_wait_for_tcp),
             mock.patch.object(argus_app, "_activate_live_session", side_effect=fake_activate_live_session),
-            mock.patch.object(argus_app, "_sync_remote_workspace_templates", new=mock.AsyncMock()),
         ):
             live, created = await argus_app._ensure_live_fugue_session(session_id, allow_create=True)
 
@@ -1105,7 +961,6 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             project_id="project_123",
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         apps = [
@@ -1332,7 +1187,6 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             project_id="project_123",
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         app_data = {
@@ -1356,6 +1210,15 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError, "Unschedulable: 0/5 nodes are available"):
                 argus_app._fugue_wait_for_app_ready_sync(cfg, "app_123")
 
+    async def test_fugue_wait_rejects_disabled_session_without_polling(self) -> None:
+        cfg = mock.Mock(connect_timeout_s=1.0)
+        with mock.patch.object(argus_app, "_fugue_get_app_sync", return_value={"status": {"phase": "disabled"}}) as get:
+            with self.assertRaisesRegex(argus_app.FugueSessionDisabledError, "disabled") as disabled:
+                argus_app._fugue_wait_for_app_ready_sync(cfg, "app_123")
+            get.assert_called_once_with(cfg, "app_123")
+            notification = argus_app._runtime_failure_notification("session", disabled.exception)
+            self.assertEqual(notification["params"]["errorClass"], "runtime_disabled")
+
     async def test_fugue_wait_for_app_ready_prefers_current_ready_state(self) -> None:
         cfg = argus_app.FugueProvisionConfig(
             base_url="https://fugue.invalid",
@@ -1363,7 +1226,6 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             project_id="project_123",
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve",
             connect_timeout_s=1.0,
         )
         app_data = {
@@ -1387,7 +1249,6 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
         cfg = argus_app.FugueProvisionConfig(
             base_url="https://fugue.invalid", token="workload-token", project_id="project_test",
             runtime_id="runtime_test", gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve", connect_timeout_s=1.0,
         )
         blocked = {
             "id": "app_test",
@@ -1413,7 +1274,6 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
         cfg = argus_app.FugueProvisionConfig(
             base_url="https://fugue.invalid", token="workload-token", project_id="project_test",
             runtime_id="runtime_test", gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve", connect_timeout_s=1.0,
         )
         pending = {"status": {"phase": "deploying", "last_operation_id": "op_new",
                    "last_failed_operation": {"id": "op_old", "error_message": "old failure"}}}
@@ -1432,7 +1292,6 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             project_id="project_123",
             runtime_id="runtime_123",
             gateway_internal_host="gateway.internal",
-            runtime_cmd="codex serve",
             connect_timeout_s=10.0,
         )
         app_data = {

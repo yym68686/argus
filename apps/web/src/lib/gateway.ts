@@ -3,7 +3,6 @@ import * as React from "react";
 export const GATEWAY_WS_STORAGE_KEY = "argus.gateway.wsUrl";
 export const GATEWAY_ADMIN_TOKEN_STORAGE_KEY = "argus.gateway.adminToken";
 export const GATEWAY_AUTH_TOKEN_STORAGE_KEY = "argus.auth.sessionToken";
-export const JUST_ISSUED_DEVELOPER_KEY_STORAGE_KEY = "argus.developer.justIssued";
 
 export function sanitizeGatewayWsUrl(url: string): string {
   try {
@@ -127,42 +126,6 @@ export function storeGatewayAuthToken(token: string): void {
   window.dispatchEvent(new Event("argus-auth-token"));
 }
 
-export function storeJustIssuedDeveloperKey(payload: unknown): void {
-  if (typeof window === "undefined") return;
-  try {
-    if (payload == null) {
-      window.sessionStorage.removeItem(JUST_ISSUED_DEVELOPER_KEY_STORAGE_KEY);
-      return;
-    }
-    window.sessionStorage.setItem(JUST_ISSUED_DEVELOPER_KEY_STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    // ignore
-  }
-}
-
-export function loadJustIssuedDeveloperKey<T>(): T | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(JUST_ISSUED_DEVELOPER_KEY_STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
-}
-
-export function consumeJustIssuedDeveloperKey<T>(): T | null {
-  const payload = loadJustIssuedDeveloperKey<T>();
-  if (typeof window !== "undefined") {
-    try {
-      window.sessionStorage.removeItem(JUST_ISSUED_DEVELOPER_KEY_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
-  }
-  return payload;
-}
-
 export function clearGatewayAuthToken(): void {
   if (typeof window === "undefined") return;
   try {
@@ -195,26 +158,6 @@ export function useStoredGatewayAuthToken(): string {
   return React.useSyncExternalStore(subscribeGatewayAuthToken, loadGatewayAuthToken, () => "");
 }
 
-export function useGatewayAuthTokenState(): [string, (value: string) => void] {
-  const stored = useStoredGatewayAuthToken();
-  const [override, setOverride] = React.useState<string | null>(null);
-
-  const value = override ?? stored;
-
-  const setValue = React.useCallback((nextValue: string) => {
-    setOverride(nextValue);
-    storeGatewayAuthToken(nextValue);
-  }, []);
-
-  return [value, setValue];
-}
-
-export const loadGatewayAdminToken = loadGatewayAuthToken;
-export const storeGatewayAdminToken = storeGatewayAuthToken;
-export const clearGatewayAdminToken = clearGatewayAuthToken;
-export const useStoredGatewayAdminToken = useStoredGatewayAuthToken;
-export const useGatewayAdminTokenState = useGatewayAuthTokenState;
-
 export function extractTokenFromWsUrl(url: string): string | null {
   try {
     const u = new URL(url);
@@ -237,7 +180,7 @@ export function withGatewayAuthToken(wsUrl: string, token?: string | null): stri
   }
 }
 
-export const withGatewayAdminToken = withGatewayAuthToken;
+
 
 export function httpBaseFromWsUrl(url: string): string | null {
   try {
@@ -256,16 +199,6 @@ export function buildGatewayHeaders(wsUrl: string, extra?: HeadersInit): Headers
     headers.set("Authorization", `Bearer ${token}`);
   }
   return headers;
-}
-
-export async function verifyGatewayAdminAccess(wsUrl: string, token: string): Promise<void> {
-  const base = httpBaseFromWsUrl(wsUrl);
-  if (!base) throw new Error("Gateway URL is not configured");
-  const headers = new Headers({ Authorization: `Bearer ${token.trim()}` });
-  const resp = await fetch(`${base}/admin/overview`, { headers, cache: "no-store" });
-  const text = await resp.text();
-  if (resp.ok) return;
-  throw new Error(summarizeHttpFailure(resp, text));
 }
 
 export async function gatewayFetchJson<T>(wsUrl: string, path: string, init?: RequestInit): Promise<T> {

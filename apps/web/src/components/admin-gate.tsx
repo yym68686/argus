@@ -4,7 +4,7 @@ import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { ArrowRight, Eye, EyeOff, LoaderCircle, LockKeyhole, Mail, Ticket } from "lucide-react";
 
-import type { ConsoleUser, IssuedDeveloperApiKey } from "@/lib/auth";
+import type { ConsoleUser } from "@/lib/auth";
 import { SessionExpiredError, fetchAuthMe, fetchAuthStatus, loginWithPassword, logoutSession, registerWithPassword } from "@/lib/auth";
 import {
   clearGatewayAuthToken,
@@ -12,7 +12,6 @@ import {
   sanitizeGatewayWsUrl,
   storeGatewayWsUrl,
   storeGatewayAuthToken,
-  storeJustIssuedDeveloperKey,
   useStoredGatewayAuthToken,
   useStoredGatewayWsUrl,
 } from "@/lib/gateway";
@@ -23,10 +22,8 @@ import { useReducedMotion } from "motion/react";
 import { OrbitArt } from "@/components/argus-ui/orbit-art";
 import { Brand } from "@/components/argus-ui/brand";
 import { LanguageButton } from "@/components/argus-ui/language";
-import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n";
 import { ThemeButton } from "@/components/argus-ui/theme-button";
-import { administration, pages } from "@/lib/pages";
 import { InlineError, Skeleton } from "@/components/console-primitives";
 
 interface AdminGateProps {
@@ -79,7 +76,6 @@ export function AdminGate({ children }: AdminGateProps) {
   const [inviteCode, setInviteCode] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
 
-  const adminRouteRequested = administration.some(({ href }) => pathname === href || pathname.startsWith(`${href}/`));
 
   const refresh = React.useCallback(async () => {
     const id = ++checkId.current;
@@ -113,7 +109,6 @@ export function AdminGate({ children }: AdminGateProps) {
       setUser(null);
       setCheckedToken("");
       if (nextError instanceof SessionExpiredError) {
-        storeJustIssuedDeveloperKey(null);
         setError(nextError.message);
         clearGatewayAuthToken();
         setMode("login");
@@ -136,16 +131,8 @@ export function AdminGate({ children }: AdminGateProps) {
   React.useEffect(() => {
     if (!hydrated) return;
     if (pathname !== "/") return;
-    router.replace("/dashboard");
+    router.replace("/workbench");
   }, [hydrated, pathname, router]);
-
-  React.useEffect(() => {
-    if (loading) return;
-    if (!user) return;
-    if (user.isAdmin) return;
-    if (!adminRouteRequested) return;
-    router.replace("/dashboard");
-  }, [adminRouteRequested, loading, router, user]);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -161,16 +148,11 @@ export function AdminGate({ children }: AdminGateProps) {
           ? await registerWithPassword(wsUrl, { email: email.trim(), password, inviteCode: inviteCode.trim() })
           : await loginWithPassword(wsUrl, { identity: email.trim(), password });
       if (!result.sessionToken?.trim()) throw new Error("The gateway returned no session. Please try again.");
-      storeJustIssuedDeveloperKey(null);
       storeGatewayAuthToken(result.sessionToken);
       setShowPassword(false);
       setInviteCode("");
       setHasUsers(true);
       setPassword("");
-      if (mode === "register" && result.issuedDeveloperApiKey) {
-        storeJustIssuedDeveloperKey(result.issuedDeveloperApiKey as IssuedDeveloperApiKey);
-        router.replace("/api-keys");
-      }
     } catch (nextError) {
       setError((nextError as Error)?.message || String(nextError));
     } finally {
@@ -189,13 +171,12 @@ export function AdminGate({ children }: AdminGateProps) {
     } finally {
       checkId.current += 1;
       clearGatewayAuthToken();
-      storeJustIssuedDeveloperKey(null);
       setUser(null);
       setEmail("");
       setShowPassword(false);
       setPassword("");
       setMode(hasUsers || !allowRegistration ? "login" : "register");
-      router.replace("/dashboard");
+      router.replace("/workbench");
     }
   }, [allowRegistration, hasUsers, router, storedToken, wsUrl]);
 
@@ -212,15 +193,13 @@ export function AdminGate({ children }: AdminGateProps) {
     [allowRegistration, hasUsers, hydrated, loading, logout, refresh, storedToken, user]
   );
 
-  const redirecting = adminRouteRequested && user && !user.isAdmin;
-  if (!hydrated || loading || redirecting || (!unavailable && storedToken !== checkedToken)) {
-    return <AccessPending account={hydrated ? Boolean(storedToken) : undefined} page={pathname} />;
+  if (!hydrated || loading || (!unavailable && storedToken !== checkedToken)) {
+    return <AccessPending account={hydrated ? Boolean(storedToken) : undefined} />;
   }
 
   if (user) {
-    const page = pages.find(({ href }) => href === pathname);
     return <AuthContext.Provider value={contextValue}>
-      <title>{`${t(page?.label || "Page not found")} · Argus`}</title>
+      <title>{`${t("Workbench")} · Argus`}</title>
       {children}
     </AuthContext.Provider>;
   }
@@ -247,7 +226,6 @@ export function AdminGate({ children }: AdminGateProps) {
                 <Button onClick={() => void refresh()}>{t("Try again")}</Button>
                 {wsUrl !== sanitizeGatewayWsUrl(defaultWsUrl()) && (
                   <Button variant="secondary" onClick={() => {
-                    storeJustIssuedDeveloperKey(null);
                     clearGatewayAuthToken();
                     storeGatewayWsUrl(defaultWsUrl());
                     window.location.reload();
@@ -261,10 +239,10 @@ export function AdminGate({ children }: AdminGateProps) {
               </div>
               <form className="mt-8 grid gap-5" onSubmit={handleSubmit} aria-busy={submitting}>
                 <div className="field">
-                  <label htmlFor="argus-email">{register ? t("Email") : t("Email or Telegram ID")}</label>
+                  <label htmlFor="argus-email">{register ? t("Email") : t("Email or username")}</label>
                   <Input id="argus-email" name="email" size="lg" required start={<Mail aria-hidden />}
                     type={register ? "email" : "text"} autoComplete={register ? "email" : "username"}
-                    value={email} onValueChange={setEmail} placeholder={register ? "name@example.com" : t("Email address or Telegram ID")}
+                    value={email} onValueChange={setEmail} placeholder={register ? "name@example.com" : t("Email or username")}
                     autoCapitalize="none" spellCheck={false} />
                 </div>
                 <div className="field">
@@ -303,41 +281,11 @@ export function AdminGate({ children }: AdminGateProps) {
   );
 }
 
-function AccessPending({ account, page }: { account?: boolean; page: string }) {
+function AccessPending({ account }: { account?: boolean }) {
   const t = useT();
-  const chat = page === "/workbench";
-  const overview = ["/", "/dashboard", "/usage"].includes(page);
-  const directory = ["/agents", "/my-sessions", "/session-fleet"].includes(page);
-  const cards = overview || chat || page === "/settings" || page === "/devices";
-  const fitted = chat || page === "/users";
-  const pending = t("Loading workspace…");
-  return <main id="argus-main" tabIndex={-1} aria-busy="true" aria-label={pending}>
-    <title>{pending + " · Argus"}</title>
-    {account !== false && <div data-initial-shell={account === undefined ? "account" : undefined}>
-      <div className="mx-auto flex h-[4.25rem] max-w-[100rem] items-center gap-8 border-b bg-background px-5 md:px-8 xl:px-10 [@media(max-height:560px)]:h-12">
-        <Brand /><Skeleton className="hidden h-5 w-[36%] md:block" /><Skeleton className="ml-auto size-8 rounded-full" />
-      </div>
-      <div className={cn("@container mx-auto grid w-full min-w-0 gap-6 px-5 py-7 md:px-8 md:py-9 xl:px-12", fitted ? "max-w-[100rem] gap-4 py-4 md:py-6" : "max-w-[86rem]")}>
-        <div className="flex h-10 items-center justify-between gap-6"><Skeleton className="h-8 w-36" /><Skeleton className="h-9 w-24" /></div>
-        {page === "/usage" && <div className="panel grid grid-cols-2 gap-3 p-5 @3xl:grid-cols-4">{[0,1,2,3].map((key) =>
-          <div className="grid gap-2" key={key}><Skeleton className="h-4 w-24" /><Skeleton className="h-11" /></div>)}</div>}
-        {directory && <div className="summary-strip panel">{[0,1,2,3].map((key) =>
-          <div key={key}><Skeleton className="h-5 w-24" /><Skeleton className="h-7 w-14" /></div>)}</div>}
-        {overview && <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-4 @3xl:gap-5">{[0, 1, 2, 3].map((index) =>
-          <div className="panel grid gap-4 p-5" key={index}><Skeleton className="h-4 w-24" /><Skeleton className="h-8 w-20" /></div>)}</div>}
-        <div className={cn("grid min-w-0 gap-5", fitted && "min-h-[max(15rem,calc(100dvh-11rem))]", chat ? "lg:grid-cols-[18rem_1fr] xl:grid-cols-[20rem_1fr]" : cards && "@4xl:grid-cols-[1.4fr_1fr]")}>
-          <div className="panel grid content-start gap-4 p-5">
-            <Skeleton className="h-9 w-56" />
-            {directory && <Skeleton className="h-11" />}
-            {Array.from({ length: page === "/users" ? 8 : 4 }, (_, key) => <div key={key} className="flex h-10 items-center justify-between gap-5">
-              <Skeleton className="h-4 w-2/5" /><Skeleton className="h-5 w-1/4" />
-              {!chat && <Skeleton className="h-5 w-1/6" />}</div>)}
-          </div>
-          {cards && <div className="panel grid min-h-48 content-between gap-10 p-5">
-            <Skeleton className="h-6 w-36" /><Skeleton className="h-14" />
-          </div>}
-        </div>
-      </div>
+  return <div role="status" aria-label={t("Loading workspace…")}>
+    {account !== false && <div data-initial-shell={account === undefined ? "account" : undefined} className="mx-auto grid h-dvh w-full max-w-[100rem] content-start gap-5 p-6">
+      <Brand /><Skeleton className="h-12" /><Skeleton className="h-[65dvh]" />
     </div>}
     {account !== true && <div className="access" data-initial-shell={account === undefined ? "guest" : undefined}>
       <div className="access-art"><OrbitArt /><Brand className="access-brand" /></div>
@@ -350,6 +298,5 @@ function AccessPending({ account, page }: { account?: boolean; page: string }) {
         </div>
       </div>
     </div>}
-    <span className="sr-only" role="status">{pending}</span>
-  </main>;
+  </div>;
 }

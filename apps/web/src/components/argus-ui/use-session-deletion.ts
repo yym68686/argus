@@ -2,26 +2,33 @@
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ConfirmOptions } from "@/components/confirm-dialog";
-import { deleteAdminSession, fetchAdminSessions, type AdminSessionRow } from "@/lib/admin";
-import { deleteMySession, fetchMySessions } from "@/lib/self";
+import type { SessionRow } from "@/app/workbench/workbench-view";
+import { gatewayFetchJson } from "@/lib/gateway";
 import { translateNow } from "@/lib/i18n";
 import { toast } from "./notifications";
 
+function list(wsUrl: string, signal?: AbortSignal) {
+  return gatewayFetchJson<{ sessions: SessionRow[] }>(wsUrl, "/sessions", { signal });
+}
+
+function remove(wsUrl: string, id: string, expected?: string) {
+  const path = "/sessions/" + encodeURIComponent(id);
+  return gatewayFetchJson<{ ok: boolean; status?: string }>(
+    wsUrl, expected ? path + "?expectedContainerId=" + encodeURIComponent(expected) : path, { method: "DELETE" }
+  );
+}
+
 interface SessionDeletionOptions {
   wsUrl: string;
-  admin?: boolean;
-  sessions: AdminSessionRow[] | null;
-  setSessions: Dispatch<SetStateAction<AdminSessionRow[] | null>>;
+  sessions: SessionRow[] | null;
+  setSessions: Dispatch<SetStateAction<SessionRow[] | null>>;
   confirm: (options: ConfirmOptions, trigger?: HTMLElement) => Promise<boolean>;
   loading: boolean;
 }
 
-export function useSessionDeletion({ wsUrl, admin = false, sessions, setSessions, confirm, loading }: SessionDeletionOptions) {
+export function useSessionDeletion({ wsUrl, sessions, setSessions, confirm, loading }: SessionDeletionOptions) {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const pending = useRef(new Set<string>());
-  const list = admin ? fetchAdminSessions : fetchMySessions;
-  const remove = admin ? deleteAdminSession : deleteMySession;
-
   useEffect(() => {
     if (!sessions) return;
     const byId = new Map(sessions.map((row) => [row.sessionId, row]));
@@ -53,16 +60,14 @@ export function useSessionDeletion({ wsUrl, admin = false, sessions, setSessions
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [sessions, wsUrl, setSessions, list, loading, deletingId]);
+  }, [sessions, wsUrl, setSessions, loading, deletingId]);
 
-  async function handleDelete(session: AdminSessionRow, trigger?: HTMLElement) {
+  async function handleDelete(session: SessionRow, trigger?: HTMLElement) {
     const id = session.sessionId?.trim();
     if (!id || !wsUrl.trim() || deletingId || session.status === "deleting") return false;
     const confirmed = await confirm({
       title: "Delete session?",
-      body: session.agentId
-        ? translateNow("Delete session {0} and its linked agent {1}? This cannot be undone.", id, session.agentId)
-        : translateNow("Delete session {0}? This cannot be undone.", id),
+      body: translateNow("Delete session {0}? This cannot be undone.", id),
       confirmLabel: "Delete session",
       tone: "destructive",
     }, trigger);
@@ -70,7 +75,7 @@ export function useSessionDeletion({ wsUrl, admin = false, sessions, setSessions
 
     setDeletingId(id);
     try {
-      const result = await remove(wsUrl, id, session.provider === "fugue" ? session.containerId : undefined);
+      const result = await remove(wsUrl, id, session.containerId);
       if (result.ok !== true) throw new Error("The gateway returned an unexpected response.");
       if (result.status === "deleting") {
         setSessions((rows) => rows?.map((row) => row.sessionId === id ? { ...row, status: "deleting" } : row) ?? null);
