@@ -4,7 +4,7 @@ Argus 是一个托管持久化 Codex 工作区的轻量网关。
 
 用户创建一个 Session 后，Fugue 为它提供一个独立 Pod 和持久化工作区。Argus 只负责鉴权、Session 归属、WebSocket 转发和模型代理。Codex 负责 Thread、历史、文件、Shell 和工具调用。Fugue 负责 Pod 生命周期、CPU、内存、容量、迁移和网络隔离。
 
-Argus 不再运行 Agent 调度器，不包含 heartbeat、cron、system event、记忆同步、人格注入、MCP 服务、Telegram、Node Host、SSH 或 Docker runtime 调度器。
+Argus 不再运行 Agent 调度器，不包含 heartbeat、cron、system event、记忆同步、人格注入、MCP 服务、Telegram、Node Host、内置 SSH 服务或 Docker runtime 调度器。
 
 ## 架构
 
@@ -31,6 +31,10 @@ Argus 不再运行 Agent 调度器，不包含 heartbeat、cron、system event�
 - `ARGUS_FUGUE_HOME_PATH=/data/argus`
 
 `ARGUS_OPENAI_TOKEN` 或 `ARGUS_TOKEN` 用于派生 Session 级模型代理令牌，真实模型密钥只绑定到网关。对外开放共享模型前，建议设置邀请码或关闭注册。
+
+## 通过托管 SSH 连接 Codex
+
+对于已在 Fugue 开通托管 SSH 的 Session，在 Codex 桌面端选择对应的 SSH 主机即可。运行时将登录主目录设为 `/workspace`，在首次 WebSocket 连接前准备好模型配置。SSH 与网关共用 `/workspace/.codex` 中的配置和历史。Pod 只监听内网网关端口 7777，升级镜像不会自动开通 SSH 权限。
 
 ## 存量升级
 

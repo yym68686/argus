@@ -4,11 +4,12 @@ import socket
 import subprocess
 import tempfile
 import time
+import tomllib
 import unittest
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-BRIDGE = ROOT / "app_server_tcp_bridge.py"
+PROXY = "http://gateway.example.test/v1"
 RUN_APP_SERVER = ROOT / "run_app_server.sh"
 
 
@@ -30,19 +31,18 @@ class AppServerTcpBridgeTests(unittest.TestCase):
         )
         self.runner.chmod(0o755)
         self.port = free_tcp_port()
-        env = dict(os.environ)
-        env.update(
-            {
-                "APP_HOME": str(self.home),
-                "APP_WORKSPACE": str(self.workspace),
-                "ARGUS_APP_SERVER_RUNNER": str(self.runner),
-                "ARGUS_APP_SERVER_TCP_HOST": "127.0.0.1",
-                "ARGUS_APP_SERVER_TCP_PORT": str(self.port),
-                "ARGUS_APP_SERVER_FIRST_LINE_TIMEOUT": "0.2s",
-            }
-        )
+        env = {
+            "PATH": os.environ["PATH"],
+            "ARGUS_CODEX_OPENAI_PROXY_BASE_URL": PROXY,
+            "APP_HOME": str(self.home),
+            "APP_WORKSPACE": str(self.workspace),
+            "ARGUS_APP_SERVER_RUNNER": str(self.runner),
+            "ARGUS_APP_SERVER_TCP_HOST": "127.0.0.1",
+            "ARGUS_APP_SERVER_TCP_PORT": str(self.port),
+            "ARGUS_APP_SERVER_FIRST_LINE_TIMEOUT": "0.2s",
+        }
         self.proc = subprocess.Popen(
-            ["python3", str(BRIDGE)],
+            ["sh", str(RUN_APP_SERVER), "--listen"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             env=env,
@@ -70,6 +70,15 @@ class AppServerTcpBridgeTests(unittest.TestCase):
                 last_error = exc
                 time.sleep(0.05)
         raise AssertionError(f"bridge did not start: {last_error}")
+
+    def test_managed_ssh_can_read_the_provider_before_the_first_gateway_message(self) -> None:
+        data = tomllib.loads((self.workspace / ".codex" / "config.toml").read_text())
+        provider = data["model_providers"][data["model_provider"]]
+        self.assertFalse(provider["requires_openai_auth"])
+        self.assertEqual(provider["base_url"], PROXY)
+        self.assertEqual(provider["env_key"], "ARGUS_OPENAI_TOKEN")
+        self.assertFalse((self.workspace / ".codex" / "auth.json").exists())
+        self.assertFalse((self.runner.parent / "started").exists())
 
     def test_empty_probe_does_not_start_runner(self) -> None:
         with socket.create_connection(("127.0.0.1", self.port), timeout=1):

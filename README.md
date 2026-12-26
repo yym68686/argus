@@ -32,6 +32,10 @@ The gateway needs these values from the deployment environment.
 
 `ARGUS_OPENAI_TOKEN` or `ARGUS_TOKEN` is used to derive a Session-scoped model proxy token. Bind the upstream model key only to the gateway. Set an invitation code or disable registration before making a shared model channel public.
 
+## Codex over managed SSH
+
+For a Session with a Fugue managed SSH endpoint, use the SSH host configured by Fugue in Codex Desktop. The runtime uses `/workspace` as the login home and prepares the model provider before the first WebSocket connection. SSH and the gateway both use `/workspace/.codex` for configuration and history. The Pod only listens for the internal gateway connection on port 7777. Updating the runtime image does not enable SSH access for a Session.
+
 ## Upgrades
 
 Keep the current database, state directory, signing keys and encryption key. Existing account, Session, workspace and model bindings are read in place. Legacy automation data stays inert. Unmapped apps are left alone. The gateway only continues explicit pending deletions with a pinned identity. Review old integrations, global environment bindings and the images of existing Pods separately. A new build source affects newly provisioned Pods.
