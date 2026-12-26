@@ -20,7 +20,6 @@ services:
       ARGUS_FUGUE_RUNTIME_COMPOSE_SERVICE: runtime
       ARGUS_FUGUE_RUNTIME_NETWORK_POLICY: required
       ARGUS_FUGUE_RUNTIME_ALLOW_PUBLIC_EGRESS: "true"
-      ARGUS_FUGUE_WORKSPACE_STORAGE_MODE: movable_rwo
     generated_env:
       ARGUS_TOKEN:
         generate: random

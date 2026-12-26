@@ -68,4 +68,4 @@ npm run test:e2e
 
 ## Fugue Sandbox
 
-从 App 或 Compose 运行时模板创建会话时，网关使用稳定的会话键调用 POST /v1/sandboxes。网关需要本项目的 app.read、app.write、app.deploy 以及原有的文件和删除权限。使用 movable_rwo 等独立工作区。返回的工作区 ID 与底层 App ID 相同，重连时使用已绑定的 ID。断线保留工作区。已有 App 会话和显式配置的静态镜像仍受支持。Sandbox 创建失败时不会另起导入或重建模板。
+从 App 或 Compose 运行时模板创建会话时，网关使用稳定的会话键调用 POST /v1/sandboxes。网关需要本项目的 app.read、app.write、app.deploy 以及原有的文件和删除权限。新工作区只声明容量和挂载目录。Fugue 按项目默认运行时和存储策略分配独立卷。可用 ARGUS_FUGUE_RUNTIME_ID 显式选择运行时。旧的存储类、模式和共享子目录变量已停用。返回的工作区 ID 与底层 App ID 相同，重连时使用已绑定的 ID。断线保留工作区。已有 App 会话和显式配置的静态镜像仍受支持。Sandbox 创建失败时不会另起导入或重建模板。

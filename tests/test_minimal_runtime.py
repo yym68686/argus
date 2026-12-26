@@ -30,7 +30,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(services["runtime"]["network_mode"], "internal")
         self.assertEqual(services["runtime"]["port"], 7777)
         self.assertEqual(services["gateway"]["env"]["ARGUS_FUGUE_RUNTIME_NETWORK_POLICY"], "required")
-        self.assertNotIn("ARGUS_FUGUE_WORKSPACE_STORAGE_CLASS", services["gateway"]["env"])
+        for suffix in ("WORKSPACE_STORAGE_CLASS", "WORKSPACE_STORAGE_MODE", "RUNTIME_ID"):
+            self.assertNotIn("ARGUS_FUGUE_" + suffix, services["gateway"]["env"])
         for key in ("runtime", "web", "gateway"):
             build = services[key]["build"]
             recipe = (ROOT / build["context"] / build["dockerfile"]).read_text()

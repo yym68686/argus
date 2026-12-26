@@ -171,7 +171,7 @@ class FugueApiHelperTests(unittest.TestCase):
         )
         with mock.patch.dict(os.environ, env, clear=True):
             cfg = argus_app._fugue_cfg()
-        self.assertEqual(cfg.runtime_id, "runtime_managed_shared")
+        self.assertEqual(cfg.runtime_id, "")
 
     def test_fugue_cfg_accepts_explicit_argus_runtime_id(self) -> None:
         env = self._base_fugue_env(
@@ -183,29 +183,18 @@ class FugueApiHelperTests(unittest.TestCase):
             cfg = argus_app._fugue_cfg()
         self.assertEqual(cfg.runtime_id, "runtime_target_sessions")
 
-    def test_fugue_cfg_accepts_movable_rwo_workspace_storage_mode(self) -> None:
+    def test_fugue_decides_placement_and_storage_despite_obsolete_settings(self) -> None:
         env = self._base_fugue_env(
             ARGUS_FUGUE_RUNTIME_COMPOSE_SERVICE="runtime",
-            ARGUS_FUGUE_WORKSPACE_STORAGE_MODE="movable_rwo",
-            ARGUS_FUGUE_WORKSPACE_STORAGE_CLASS="fugue-local-rwo",
+            ARGUS_FUGUE_WORKSPACE_STORAGE_MODE="shared_project_rwx",
+            ARGUS_FUGUE_WORKSPACE_STORAGE_CLASS="old-driver",
+            ARGUS_FUGUE_PERSISTENT_STORAGE_MODE="dedicated_pvc",
+            ARGUS_FUGUE_WORKSPACE_SHARED_SUBPATH_PREFIX="/obsolete",
+            ARGUS_FUGUE_WORKSPACE_STORAGE_SIZE="4Gi",
+            ARGUS_FUGUE_WORKSPACE_MOUNT_PATH="/work",
         )
         with mock.patch.dict(os.environ, env, clear=True):
             cfg = argus_app._fugue_cfg()
-        self.assertEqual(cfg.workspace_storage_mode, "movable_rwo")
-        self.assertEqual(cfg.workspace_storage_class_name, "fugue-local-rwo")
-
-    def test_fugue_create_session_posts_movable_rwo_persistent_storage(self) -> None:
-        cfg = argus_app.FugueProvisionConfig(
-            base_url="https://fugue.invalid",
-            token="token",
-            project_id="project_123",
-            runtime_id="runtime_123",
-            gateway_internal_host="gateway.internal",
-            runtime_compose_service="runtime",
-            workspace_storage_mode="movable_rwo",
-            workspace_storage_class_name="fugue-local-rwo",
-            connect_timeout_s=1.0,
-        )
         captured_body: dict[str, object] = {}
 
         def fake_request_json_sync(patched_cfg, method, path, **kwargs):
@@ -249,9 +238,30 @@ class FugueApiHelperTests(unittest.TestCase):
         self.assertEqual(app_data["id"], "app_session")
         persistent_storage = captured_body["persistent_storage"]
         self.assertIsInstance(persistent_storage, dict)
-        self.assertEqual(persistent_storage["mode"], "movable_rwo")
-        self.assertEqual(persistent_storage["storage_class_name"], "fugue-local-rwo")
-        self.assertNotIn("shared_sub_path", persistent_storage)
+        self.assertEqual(persistent_storage, {
+            "storage_size": "4Gi", "mounts": [{"kind": "directory", "path": "/work"}],
+        })
+        self.assertNotIn("runtime_id", captured_body)
+
+    def test_static_session_delegates_storage_and_placement(self) -> None:
+        cfg = argus_app.FugueProvisionConfig(
+            base_url="https://fugue.invalid", token="token", project_id="project", runtime_id="",
+            gateway_internal_host="gateway.internal", runtime_network_policy="off",
+        )
+        image = argus_app.FugueRuntimeImageResolution(image_ref="example/runtime:stable", source="static")
+        with (
+            mock.patch.object(argus_app, "_fugue_resolve_runtime_image_source_sync", return_value=image),
+            mock.patch.object(argus_app, "_fugue_preflight_runtime_image_sync", return_value=image),
+            mock.patch.object(argus_app, "_fugue_request_json_sync", return_value={"app": {"id": "app_static"}}) as post,
+        ):
+            result = argus_app._fugue_create_session_app_sync(cfg, "3416ab8781ab")
+        self.assertEqual(result["id"], "app_static")
+        self.assertEqual(post.call_args.args[1:], ("POST", "/v1/apps/import-image"))
+        body = post.call_args.kwargs["body"]
+        self.assertNotIn("runtime_id", body)
+        self.assertEqual(body["persistent_storage"], {
+            "storage_size": "1Gi", "mounts": [{"kind": "directory", "path": "/workspace"}],
+        })
 
     def test_fugue_create_session_posts_runtime_network_policy(self) -> None:
         cfg = argus_app.FugueProvisionConfig(
@@ -311,6 +321,10 @@ class FugueApiHelperTests(unittest.TestCase):
 
         self.assertEqual(app_data["id"], "app_session")
         find_gateway.assert_called_once_with(cfg, "gateway")
+        self.assertEqual(captured_body["runtime_id"], cfg.runtime_id)
+        self.assertEqual(captured_body["persistent_storage"], {
+            "storage_size": "1Gi", "mounts": [{"kind": "directory", "path": "/workspace"}],
+        })
         network_policy = captured_body["network_policy"]
         self.assertIsInstance(network_policy, dict)
         self.assertEqual(network_policy["egress"]["mode"], "restricted")

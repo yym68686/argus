@@ -225,7 +225,7 @@ def run():
         stack.enter_context(patch.object(g, "_fugue_get_app_sync", side_effect=lambda cfg, id: apps[0]))
         user_input = "Verify original wording.\nSecond line."
         default = g._fugue_cfg()
-        assert default.workspace_storage_mode == "movable_rwo"
+        assert default.workspace_storage_size == "1Gi" and not default.runtime_id
         with gw(gport):
             token = httpx.post(
                 base + "/auth/register", json={"email": "fixture@example.test", "password": "fixture-local"}

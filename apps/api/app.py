@@ -232,9 +232,6 @@ class FugueProvisionConfig:
     connect_timeout_s: float = 30.0
     jsonl_line_limit_bytes: int = 8 * 1024 * 1024
     workspace_storage_size: str = "1Gi"
-    workspace_storage_class_name: Optional[str] = None
-    workspace_storage_mode: str = "movable_rwo"
-    workspace_shared_sub_path_prefix: str = "argus/sessions"
     service_port: int = 7777
     app_name_prefix: str = "argus-session"
 
@@ -4729,7 +4726,7 @@ def _fugue_cfg() -> FugueProvisionConfig:
     runtime_app_id = (os.getenv("ARGUS_FUGUE_RUNTIME_APP_ID") or "").strip() or None
     runtime_app_name = (os.getenv("ARGUS_FUGUE_RUNTIME_APP_NAME") or "").strip() or None
     runtime_compose_service = (os.getenv("ARGUS_FUGUE_RUNTIME_COMPOSE_SERVICE") or "").strip() or None
-    runtime_id = (os.getenv("ARGUS_FUGUE_RUNTIME_ID") or "runtime_managed_shared").strip() or "runtime_managed_shared"
+    runtime_id = (os.getenv("ARGUS_FUGUE_RUNTIME_ID") or "").strip()
     gateway_internal_host = (
         os.getenv("ARGUS_GATEWAY_INTERNAL_HOST") or os.getenv("ARGUS_FUGUE_GATEWAY_INTERNAL_HOST") or ""
     ).strip()
@@ -4740,15 +4737,6 @@ def _fugue_cfg() -> FugueProvisionConfig:
     ).strip().lower() not in ("0", "false", "no", "off")
     workspace_mount_path = (os.getenv("ARGUS_FUGUE_WORKSPACE_MOUNT_PATH") or "/workspace").strip() or "/workspace"
     workspace_storage_size = (os.getenv("ARGUS_FUGUE_WORKSPACE_STORAGE_SIZE") or "1Gi").strip() or "1Gi"
-    workspace_storage_class_name = (os.getenv("ARGUS_FUGUE_WORKSPACE_STORAGE_CLASS") or "").strip() or None
-    workspace_storage_mode = (
-        os.getenv("ARGUS_FUGUE_WORKSPACE_STORAGE_MODE")
-        or os.getenv("ARGUS_FUGUE_PERSISTENT_STORAGE_MODE")
-        or "movable_rwo"
-    ).strip().lower() or "movable_rwo"
-    workspace_shared_sub_path_prefix = (
-        os.getenv("ARGUS_FUGUE_WORKSPACE_SHARED_SUBPATH_PREFIX") or "argus/sessions"
-    ).strip()
     app_name_prefix = (os.getenv("ARGUS_FUGUE_APP_NAME_PREFIX") or "argus-session").strip().lower() or "argus-session"
     connect_timeout_s = float(os.getenv("ARGUS_CONNECT_TIMEOUT_S", "30"))
     try:
@@ -4807,13 +4795,6 @@ def _fugue_cfg() -> FugueProvisionConfig:
         raise RuntimeError("ARGUS_FUGUE_RUNTIME_NETWORK_POLICY must be off, auto, or required")
     if not workspace_mount_path.startswith("/"):
         raise RuntimeError("ARGUS_FUGUE_WORKSPACE_MOUNT_PATH must be an absolute container path")
-    if workspace_storage_mode not in ("dedicated_pvc", "movable_rwo", "shared_project_rwx"):
-        raise RuntimeError(
-            "ARGUS_FUGUE_WORKSPACE_STORAGE_MODE must be dedicated_pvc, movable_rwo, or shared_project_rwx"
-        )
-    if _normalize_workspace_relative_path(workspace_shared_sub_path_prefix) is None:
-        raise RuntimeError("ARGUS_FUGUE_WORKSPACE_SHARED_SUBPATH_PREFIX must be a relative path")
-
     return FugueProvisionConfig(
         base_url=base_url,
         token=token,
@@ -4833,9 +4814,6 @@ def _fugue_cfg() -> FugueProvisionConfig:
         connect_timeout_s=connect_timeout_s,
         jsonl_line_limit_bytes=jsonl_line_limit_bytes,
         workspace_storage_size=workspace_storage_size,
-        workspace_storage_class_name=workspace_storage_class_name,
-        workspace_storage_mode=workspace_storage_mode,
-        workspace_shared_sub_path_prefix=workspace_shared_sub_path_prefix,
         service_port=service_port,
         app_name_prefix=app_name_prefix,
     )
@@ -4847,14 +4825,6 @@ def _session_app_name(prefix: str, session_id: str) -> str:
         raise RuntimeError("Invalid session id")
     prefix_norm = re.sub(r"[^a-z0-9-]+", "-", (prefix or "").strip().lower()).strip("-") or "argus-session"
     return f"{prefix_norm}-{sid}"
-
-
-def _fugue_workspace_shared_sub_path(cfg: FugueProvisionConfig, session_id: str) -> str:
-    prefix = _normalize_workspace_relative_path(cfg.workspace_shared_sub_path_prefix) or "argus/sessions"
-    sid = _normalize_runtime_session_id(session_id)
-    if not sid:
-        raise RuntimeError("Invalid session id")
-    return f"{prefix.rstrip('/')}/{sid}"
 
 
 def _fugue_slugify(value: str) -> str:
@@ -5867,16 +5837,12 @@ def _fugue_create_session_app_sync(cfg: FugueProvisionConfig, session_id: str) -
         image_resolution = _fugue_preflight_runtime_image_sync(cfg, image_resolution)
     elif not image_resolution.runtime_app_id:
         raise RuntimeError("Fugue sandbox requires a runtime template identity")
-    elif cfg.workspace_storage_mode == "shared_project_rwx":
-        raise RuntimeError("Fugue sandbox requires an isolated workspace")
     request_body: dict[str, Any] = {
         "project_id": cfg.project_id,
         "name": _fugue_app_name(cfg, session_id),
-        "runtime_id": cfg.runtime_id,
         "service_port": cfg.service_port,
         "env": _fugue_build_runtime_env(cfg, session_id),
         "persistent_storage": {
-            "mode": cfg.workspace_storage_mode,
             "storage_size": cfg.workspace_storage_size,
             "mounts": [
                 {
@@ -5886,15 +5852,14 @@ def _fugue_create_session_app_sync(cfg: FugueProvisionConfig, session_id: str) -
             ],
         },
     }
+    # Omission keeps project placement and storage selection with Fugue.
+    if cfg.runtime_id:
+        request_body["runtime_id"] = cfg.runtime_id
     network_policy = _fugue_runtime_network_policy_sync(cfg)
     if network_policy is not None:
         request_body["network_policy"] = network_policy
     if cfg.tenant_id:
         request_body["tenant_id"] = cfg.tenant_id
-    if cfg.workspace_storage_class_name:
-        request_body["persistent_storage"]["storage_class_name"] = cfg.workspace_storage_class_name
-    if cfg.workspace_storage_mode == "shared_project_rwx":
-        request_body["persistent_storage"]["shared_sub_path"] = _fugue_workspace_shared_sub_path(cfg, session_id)
     if static:
         request_body.update(image_ref=image_resolution.image_ref, replicas=1, network_mode="internal")
         payload = _fugue_request_json_sync(
