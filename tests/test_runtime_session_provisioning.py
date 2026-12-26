@@ -211,9 +211,15 @@ class FugueApiHelperTests(unittest.TestCase):
         def fake_request_json_sync(patched_cfg, method, path, **kwargs):
             self.assertIs(patched_cfg, cfg)
             self.assertEqual(method, "POST")
-            self.assertEqual(path, "/v1/apps/import-image")
             captured_body.update(kwargs["body"])
-            return {"app": {"id": "app_session"}}
+            self.assertEqual(path, "/v1/sandboxes")
+            self.assertEqual(kwargs["idempotency_key"], "session-3416ab8781ab")
+            self.assertEqual(captured_body["template_app_id"], "app_template")
+            self.assertNotIn("image_ref", captured_body)
+            return {"operation_id": "op", "sandbox": {
+                "id": "app_session", "workspace_id": "app_session", "project_id": cfg.project_id,
+                "name": captured_body["name"], "template_app_id": "app_template",
+            }}
 
         with (
             mock.patch.object(
@@ -264,7 +270,14 @@ class FugueApiHelperTests(unittest.TestCase):
         def fake_request_json_sync(patched_cfg, method, path, **kwargs):
             self.assertIs(patched_cfg, cfg)
             captured_body.update(kwargs["body"])
-            return {"app": {"id": "app_session"}}
+            self.assertEqual(path, "/v1/sandboxes")
+            self.assertEqual(kwargs["idempotency_key"], "session-3416ab8781ab")
+            self.assertEqual(captured_body["template_app_id"], "app_template")
+            self.assertNotIn("image_ref", captured_body)
+            return {"operation_id": "op", "sandbox": {
+                "id": "app_session", "workspace_id": "app_session", "project_id": cfg.project_id,
+                "name": captured_body["name"], "template_app_id": "app_template",
+            }}
 
         with (
             mock.patch.object(
@@ -306,7 +319,7 @@ class FugueApiHelperTests(unittest.TestCase):
         self.assertEqual(network_policy["egress"]["allow_apps"], [{"app_id": "app_gateway", "ports": [8080]}])
         self.assertEqual(network_policy["ingress"]["allow_apps"], [{"app_id": "app_gateway", "ports": [7777]}])
 
-    def test_fugue_create_session_rebuilds_missing_runtime_image_before_import(self) -> None:
+    def test_fugue_create_session_rejects_unexpected_workspace_without_retry(self) -> None:
         cfg = argus_app.FugueProvisionConfig(
             base_url="https://fugue.invalid",
             token="token",
@@ -322,44 +335,16 @@ class FugueApiHelperTests(unittest.TestCase):
             runtime_app_id="app_template",
             runtime_app_name="runtime",
         )
-        rebuilt_resolution = argus_app.FugueRuntimeImageResolution(
-            image_ref="registry.invalid/runtime@sha256:available",
-            source="runtime_compose_service",
-            runtime_app_id="app_template",
-            runtime_app_name="runtime",
-        )
-        captured_body: dict[str, object] = {}
-
-        def fake_request_json_sync(patched_cfg, method, path, **kwargs):
-            self.assertIs(patched_cfg, cfg)
-            self.assertEqual(method, "POST")
-            self.assertEqual(path, "/v1/apps/import-image")
-            captured_body.update(kwargs["body"])
-            return {"app": {"id": "app_session"}}
-
         with (
             mock.patch.object(argus_app, "_fugue_resolve_runtime_image_source_sync", return_value=initial_resolution),
-            mock.patch.object(
-                argus_app,
-                "_fugue_preflight_runtime_image_sync",
-                side_effect=argus_app.FugueRuntimeImageMissingError(
-                    "configured runtime image digest is missing: registry.invalid/runtime@sha256:missing",
-                    image_ref=initial_resolution.image_ref,
-                    runtime_app_id=initial_resolution.runtime_app_id,
-                ),
-            ),
-            mock.patch.object(
-                argus_app,
-                "_fugue_rebuild_runtime_app_sync",
-                return_value=rebuilt_resolution,
-            ) as rebuild,
-            mock.patch.object(argus_app, "_fugue_request_json_sync", side_effect=fake_request_json_sync),
+            mock.patch.object(argus_app, "_fugue_request_json_sync", return_value={
+                "operation_id": "op", "sandbox": {"id": "session", "workspace_id": "other"}
+            }) as request,
         ):
-            app_data = argus_app._fugue_create_session_app_sync(cfg, "3416ab8781ab")
-
-        self.assertEqual(app_data["id"], "app_session")
-        rebuild.assert_called_once()
-        self.assertEqual(captured_body["image_ref"], rebuilt_resolution.image_ref)
+            with self.assertRaisesRegex(RuntimeError, "Invalid Fugue sandbox binding"):
+                argus_app._fugue_create_session_app_sync(cfg, "3416ab8781ab")
+        self.assertEqual(request.call_count, 1)
+        self.assertEqual(request.call_args.args[2], "/v1/sandboxes")
 
     def test_fugue_runtime_image_from_app_prefers_current_spec_image(self) -> None:
         app_data = {

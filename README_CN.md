@@ -65,3 +65,7 @@ npm run test:e2e
 ## 客户端协议
 
 最小 HTTP 和 WebSocket 合约见 [REMOTE_CLIENT_GUIDE.md](./REMOTE_CLIENT_GUIDE.md)。
+
+## Fugue Sandbox
+
+从 App 或 Compose 运行时模板创建会话时，网关使用稳定的会话键调用 POST /v1/sandboxes。网关需要本项目的 app.read、app.write、app.deploy 以及原有的文件和删除权限。使用 movable_rwo 等独立工作区。返回的工作区 ID 与底层 App ID 相同，重连时使用已绑定的 ID。断线保留工作区。已有 App 会话和显式配置的静态镜像仍受支持。Sandbox 创建失败时不会另起导入或重建模板。

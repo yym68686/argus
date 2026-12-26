@@ -65,3 +65,7 @@ npm run test:e2e
 ## Client protocol
 
 See [REMOTE_CLIENT_GUIDE.md](./REMOTE_CLIENT_GUIDE.md) for the minimal HTTP and WebSocket contract.
+
+## Fugue Sandbox
+
+Sessions created from an app or Compose template use POST /v1/sandboxes with a stable session key. Grant the gateway app.read, app.write and app.deploy for the project and keep the existing file and deletion permissions. Use an isolated workspace such as movable_rwo. The returned workspace ID is the durable App ID. Reconnect uses that ID. Disconnect leaves the workspace intact. Existing App sessions and explicitly configured static images remain supported. Failed Sandbox requests never trigger a second import or rebuild.

@@ -5241,6 +5241,7 @@ def _fugue_request_json_sync(
     *,
     params: Optional[dict[str, Any]] = None,
     body: Optional[dict[str, Any]] = None,
+    idempotency_key: Optional[str] = None,
     expected_statuses: tuple[int, ...] = (200,),
 ) -> Any:
     method_upper = str(method or "GET").strip().upper() or "GET"
@@ -5250,6 +5251,8 @@ def _fugue_request_json_sync(
         "params": params,
         "timeout": max(10.0, cfg.connect_timeout_s),
     }
+    if idempotency_key:
+        kwargs["headers"]["Idempotency-Key"] = idempotency_key
     if body is not None:
         kwargs["json"] = body
     max_attempts = 3 if method_upper == "GET" else 1
@@ -5323,7 +5326,8 @@ def _fugue_list_apps_sync(cfg: FugueProvisionConfig) -> list[dict[str, Any]]:
         "GET",
         "/v1/apps",
         params={
-            "include_live_status": "true",
+            "project_id": cfg.project_id,
+            "include_live_status": "false",
             "include_resource_usage": "false",
             **({"tenant_id": cfg.tenant_id} if cfg.tenant_id else {}),
         },
@@ -5856,33 +5860,19 @@ def _fugue_preflight_runtime_image_sync(
 
 def _fugue_create_session_app_sync(cfg: FugueProvisionConfig, session_id: str) -> dict[str, Any]:
     image_resolution = _fugue_resolve_runtime_image_source_sync(cfg)
-    try:
+    # Only an explicitly configured static image uses the legacy importer.
+    # A failed Sandbox request never authorizes a second runtime or a rebuild.
+    static = image_resolution.source == "static"
+    if static:
         image_resolution = _fugue_preflight_runtime_image_sync(cfg, image_resolution)
-    except FugueRuntimeImageMissingError:
-        if not image_resolution.runtime_app_id or image_resolution.source == "static":
-            raise
-        log.info(
-            "Fugue runtime image %s is missing for session %s; rebuilding runtime app %s before provisioning",
-            image_resolution.image_ref,
-            session_id,
-            image_resolution.runtime_app_id,
-        )
-        image_resolution = _fugue_rebuild_runtime_app_sync(cfg, image_resolution)
-    log.info(
-        "Creating Fugue session app session=%s runtime_image_source=%s resolved_image=%s template_app_id=%s",
-        session_id,
-        image_resolution.source,
-        image_resolution.image_ref,
-        image_resolution.runtime_app_id or "",
-    )
+    elif not image_resolution.runtime_app_id:
+        raise RuntimeError("Fugue sandbox requires a runtime template identity")
+    elif cfg.workspace_storage_mode == "shared_project_rwx":
+        raise RuntimeError("Fugue sandbox requires an isolated workspace")
     request_body: dict[str, Any] = {
         "project_id": cfg.project_id,
-        "image_ref": image_resolution.image_ref,
         "name": _fugue_app_name(cfg, session_id),
-        "description": f"Argus managed runtime session {session_id}",
         "runtime_id": cfg.runtime_id,
-        "replicas": 1,
-        "network_mode": "internal",
         "service_port": cfg.service_port,
         "env": _fugue_build_runtime_env(cfg, session_id),
         "persistent_storage": {
@@ -5905,24 +5895,38 @@ def _fugue_create_session_app_sync(cfg: FugueProvisionConfig, session_id: str) -
         request_body["persistent_storage"]["storage_class_name"] = cfg.workspace_storage_class_name
     if cfg.workspace_storage_mode == "shared_project_rwx":
         request_body["persistent_storage"]["shared_sub_path"] = _fugue_workspace_shared_sub_path(cfg, session_id)
+    if static:
+        request_body.update(image_ref=image_resolution.image_ref, replicas=1, network_mode="internal")
+        payload = _fugue_request_json_sync(
+            cfg, "POST", "/v1/apps/import-image", body=request_body, expected_statuses=(202,)
+        )
+        legacy = payload.get("app") if isinstance(payload, dict) else None
+        if not isinstance(legacy, dict) or not legacy.get("id"):
+            raise RuntimeError("Invalid Fugue import-image response")
+        return legacy
+
+    request_body.update(template_app_id=image_resolution.runtime_app_id, expected_image=image_resolution.image_ref)
     payload = _fugue_request_json_sync(
-        cfg,
-        "POST",
-        "/v1/apps/import-image",
-        body=request_body,
-        expected_statuses=(202,),
+        cfg, "POST", "/v1/sandboxes", body=request_body, expected_statuses=(202,),
+        idempotency_key="session-" + session_id,
     )
-    app_data = payload.get("app") if isinstance(payload, dict) else None
-    if not isinstance(app_data, dict):
-        raise RuntimeError("Invalid Fugue import-image response")
+    sandbox = payload.get("sandbox") if isinstance(payload, dict) else None
+    if (
+        not isinstance(sandbox, dict)
+        or not sandbox.get("id")
+        or sandbox.get("workspace_id") != sandbox["id"]
+        or sandbox.get("project_id") != cfg.project_id
+        or (cfg.tenant_id and sandbox.get("tenant_id") != cfg.tenant_id)
+        or sandbox.get("template_app_id") != image_resolution.runtime_app_id
+        or sandbox.get("name") != request_body["name"]
+        or not payload.get("operation_id")
+    ):
+        raise RuntimeError("Invalid Fugue sandbox binding")
     log.info(
-        "Created Fugue session app session=%s runtime_app_id=%s operation_id=%s image_ref=%s",
-        session_id,
-        str(app_data.get("id") or "").strip(),
-        _fugue_app_operation_id(app_data),
-        image_resolution.image_ref,
+        "Bound Fugue sandbox session=%s workspace=%s operation_id=%s",
+        session_id, sandbox["workspace_id"], payload["operation_id"],
     )
-    return app_data
+    return sandbox
 
 
 def _fugue_wait_for_app_ready_sync(
@@ -5946,7 +5950,11 @@ def _fugue_wait_for_app_ready_sync(
         last_phase = phase or last_phase
         last_message = str(status.get("last_message") or "").strip() or last_message
         internal_service = app_data.get("internal_service")
-        if phase in ("deployed", "scaled", "migrated", "failed-over") and isinstance(internal_service, dict):
+        if (
+            phase in ("deployed", "scaled", "migrated", "failed-over")
+            and status.get("current_replicas", 1) == 1
+            and isinstance(internal_service, dict)
+        ):
             host = str(internal_service.get("host") or "").strip()
             port = internal_service.get("port")
             if host and isinstance(port, int) and port > 0:
@@ -6035,49 +6043,6 @@ def _fugue_wait_for_app_ready_sync(
                 f"Timed out waiting for Fugue app {app_id} to become ready (phase={phase_label}){detail}"
             )
         time.sleep(1.0)
-
-
-def _fugue_rebuild_runtime_app_sync(
-    cfg: FugueProvisionConfig,
-    resolution: FugueRuntimeImageResolution,
-) -> FugueRuntimeImageResolution:
-    runtime_app_id = str(resolution.runtime_app_id or "").strip()
-    if not runtime_app_id:
-        raise RuntimeError(
-            "Fugue runtime image is missing and cannot be rebuilt because the runtime app id is unavailable"
-        )
-
-    payload = _fugue_request_json_sync(
-        cfg,
-        "POST",
-        f"/v1/apps/{runtime_app_id}/rebuild",
-        body={},
-        expected_statuses=(202,),
-    )
-    operation_data = payload.get("operation") if isinstance(payload, dict) else None
-    operation_id = ""
-    if isinstance(operation_data, dict):
-        operation_id = str(operation_data.get("id") or "").strip()
-    if not operation_id:
-        raise RuntimeError(f"Fugue rebuild response for runtime app {runtime_app_id} did not include an operation id")
-    log.info(
-        "Queued Fugue runtime rebuild runtime_app_id=%s operation_id=%s missing_image=%s",
-        runtime_app_id,
-        operation_id,
-        resolution.image_ref,
-    )
-    rebuilt_app = _fugue_wait_for_app_ready_sync(cfg, runtime_app_id, recovery_operation_id=operation_id)
-    rebuilt_resolution = _fugue_runtime_image_resolution_from_app(cfg, rebuilt_app, source_label=resolution.source)
-    return FugueRuntimeImageResolution(
-        image_ref=rebuilt_resolution.image_ref,
-        source=rebuilt_resolution.source,
-        registry_check_ref=rebuilt_resolution.registry_check_ref,
-        runtime_app_id=rebuilt_resolution.runtime_app_id or runtime_app_id,
-        runtime_app_name=rebuilt_resolution.runtime_app_name,
-        runtime_operation_id=rebuilt_resolution.runtime_operation_id,
-        runtime_last_message=rebuilt_resolution.runtime_last_message,
-        runtime_phase=rebuilt_resolution.runtime_phase,
-    )
 
 
 def _fugue_find_or_create_session_app_sync(
@@ -6540,20 +6505,26 @@ async def _ensure_live_fugue_session_unlocked(
         )
 
     try:
-        find_or_create = asyncio.create_task(
-            asyncio.to_thread(_fugue_find_or_create_session_app_sync, cfg, session_id, allow_create)
-        )
-        try:
-            app_id, created = await asyncio.shield(find_or_create)
-        except asyncio.CancelledError:
-            # A canceled coroutine can leave an import request running in its thread.
-            # Keep the session lock until that request finishes so deletion sees the app.
-            (outcome,) = await asyncio.gather(find_or_create, return_exceptions=True)
-            manager = getattr(app.state, "manager", None)
-            if manager and not isinstance(outcome, BaseException):
-                await manager.bind_runtime(session_id, outcome[0])
-            raise
         manager = getattr(app.state, "manager", None)
+        binding = manager.runtime_status_for_session(session_id) if manager and not allow_create else {}
+        bound_id = binding.get("runtimeAppId")
+        if bound_id:
+            # A renamed or recreated app must never take over this workspace.
+            app_id, created = bound_id, False
+        else:
+            find_or_create = asyncio.create_task(
+                asyncio.to_thread(_fugue_find_or_create_session_app_sync, cfg, session_id, allow_create)
+            )
+            try:
+                app_id, created = await asyncio.shield(find_or_create)
+            except asyncio.CancelledError:
+                # A canceled coroutine can leave an import request running in its thread.
+                # Keep the session lock until that request finishes so deletion sees the app.
+                (outcome,) = await asyncio.gather(find_or_create, return_exceptions=True)
+                manager = getattr(app.state, "manager", None)
+                if manager and not isinstance(outcome, BaseException):
+                    await manager.bind_runtime(session_id, outcome[0])
+                raise
         if manager is not None:
             await manager.bind_runtime(session_id, app_id)
         app_data = await asyncio.to_thread(_fugue_wait_for_app_ready_sync, cfg, app_id)
