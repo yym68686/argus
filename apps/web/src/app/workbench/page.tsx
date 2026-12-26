@@ -1657,7 +1657,8 @@ export default function Page() {
       ws.addEventListener("open", () => {
         if (rt.ws !== ws || rt.ready || failure) return;
         window.clearTimeout(deadline);
-        deadline = window.setTimeout(() => fail("Timed out waiting for the runtime"), 240000);
+        // Leave room for the gateway's bounded cold transfer and initialization.
+        deadline = window.setTimeout(() => fail("Timed out waiting for the runtime"), 600000);
         setConnStatus(sessionId, { ok: false, text: "Waiting for runtime…" });
       });
       ws.addEventListener("close", (event) => {

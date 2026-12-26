@@ -5935,13 +5935,17 @@ def _fugue_wait_for_app_ready_sync(
     *,
     recovery_operation_id: Optional[str] = None,
 ) -> dict[str, Any]:
-    deadline = time.time() + max(60.0, cfg.connect_timeout_s * 6.0)
+    deadline = time.monotonic() + max(60.0, cfg.connect_timeout_s * 6.0)
+    # One finite allowance for confirmed node-side transfers, shared by
+    # all claims of this deployment. No new operation or replica is issued.
+    transfer_budget_s = 360.0
     last_phase = ""
     last_message = ""
     last_operation_id = ""
     last_operation_status = ""
     last_operation_detail = ""
     while True:
+        waiting_for_image = False
         app_data = _fugue_get_app_sync(cfg, app_id)
         status = app_data.get("status") if isinstance(app_data.get("status"), dict) else {}
         phase = str(status.get("phase") or "").strip().lower()
@@ -5985,6 +5989,12 @@ def _fugue_wait_for_app_ready_sync(
                 log.debug("Failed to inspect Fugue operation %s for app %s: %s", operation_id, app_id, str(e))
             else:
                 operation_status = _fugue_operation_status(operation_data)
+                waiting_for_image = (
+                    operation_status == "pending"
+                    and operation_data.get("wait_reason") == "image_replication"
+                    and operation_data.get("id") == operation_id
+                    and (not recovery_operation_id or operation_id == recovery_operation_id)
+                )
                 operation_detail = _fugue_operation_detail(operation_data)
                 last_operation_status = operation_status or last_operation_status
                 last_operation_detail = operation_detail or last_operation_detail
@@ -6004,11 +6014,11 @@ def _fugue_wait_for_app_ready_sync(
         if phase in ("failed", "deleted"):
             if recovery_operation_id:
                 if last_operation_id != recovery_operation_id:
-                    if time.time() < deadline:
+                    if time.monotonic() < deadline:
                         time.sleep(1.0)
                         continue
                 elif last_operation_status not in ("failed", "error", "canceled", "cancelled", "deleted"):
-                    if time.time() < deadline:
+                    if time.monotonic() < deadline:
                         time.sleep(1.0)
                         continue
             detail_parts: list[str] = []
@@ -6029,7 +6039,7 @@ def _fugue_wait_for_app_ready_sync(
                     last_message=last_operation_detail or last_message or None,
                 )
             raise RuntimeError(message)
-        if time.time() >= deadline:
+        if time.monotonic() >= deadline:
             detail_parts: list[str] = []
             if last_message:
                 detail_parts.append(f"message={last_message}")
@@ -6042,7 +6052,13 @@ def _fugue_wait_for_app_ready_sync(
             raise TimeoutError(
                 f"Timed out waiting for Fugue app {app_id} to become ready (phase={phase_label}){detail}"
             )
-        time.sleep(1.0)
+        if waiting_for_image and transfer_budget_s > 0:
+            pause = min(5.0, transfer_budget_s)
+            transfer_budget_s -= pause
+            deadline += pause
+            time.sleep(pause)
+        else:
+            time.sleep(1.0)
 
 
 def _fugue_find_or_create_session_app_sync(

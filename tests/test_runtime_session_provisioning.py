@@ -1248,7 +1248,6 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
         with (
             mock.patch.object(argus_app, "_fugue_get_app_sync", return_value=blocked),
             mock.patch.object(argus_app, "_fugue_get_operation_sync", side_effect=RuntimeError("403")),
-            mock.patch.object(argus_app.time, "time", side_effect=[0.0, 61.0]),
             mock.patch.object(argus_app.time, "sleep") as sleep,
         ):
             with self.assertRaisesRegex(RuntimeError, "did not have enough free storage"):
@@ -1269,6 +1268,42 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(argus_app.time, "sleep"),
         ):
             self.assertEqual(argus_app._fugue_wait_for_app_ready_sync(cfg, "app_test"), ready)
+
+    async def test_only_confirmed_replication_pauses_the_ready_budget(self) -> None:
+        cfg = mock.Mock(connect_timeout_s=30)
+        pending = {"status": {"phase": "deploying", "last_operation_id": "deploy"}}
+        ready = {"status": {"phase": "deployed"}, "internal_service": {"host": "runtime.internal", "port": 7777}}
+        for op_id, reason, ready_at, expect_ready in [
+            ("deploy", "image_replication", 392, True),
+            ("deploy", "image_replication", 600, False),
+            ("old", "image_replication", 392, False),
+            ("deploy", "other", 392, False),
+        ]:
+            with self.subTest(operation=op_id, reason=reason, ready_at=ready_at):
+                elapsed = 0.0
+
+                def advance(seconds: float) -> None:
+                    nonlocal elapsed
+                    elapsed += seconds
+
+                def current_operation(*args):
+                    if elapsed >= 360:
+                        return {"id": op_id, "status": "running"}
+                    return {"id": op_id, "status": "pending", "wait_reason": reason,
+                            "result_message": "image_replication"}
+
+                with (
+                    mock.patch.object(argus_app, "time", monotonic=lambda: elapsed, sleep=advance),
+                    mock.patch.object(argus_app, "_fugue_get_app_sync",
+                                      side_effect=lambda *_: ready if elapsed >= ready_at else pending),
+                    mock.patch.object(argus_app, "_fugue_get_operation_sync", side_effect=current_operation),
+                ):
+                    if expect_ready:
+                        self.assertEqual(argus_app._fugue_wait_for_app_ready_sync(cfg, "app"), ready)
+                    else:
+                        with self.assertRaises(TimeoutError):
+                            argus_app._fugue_wait_for_app_ready_sync(cfg, "app")
+                        self.assertEqual(elapsed, 540 if ready_at == 600 else 180)
 
     async def test_fugue_wait_for_app_ready_timeout_includes_operation_context(self) -> None:
         cfg = argus_app.FugueProvisionConfig(
@@ -1296,7 +1331,7 @@ class RuntimeSessionProvisioningTests(unittest.IsolatedAsyncioTestCase):
         with (
             mock.patch.object(argus_app, "_fugue_get_app_sync", return_value=app_data),
             mock.patch.object(argus_app, "_fugue_get_operation_sync", return_value=operation_data),
-            mock.patch.object(argus_app.time, "time", side_effect=[0.0, 61.0]),
+            mock.patch.object(argus_app, "time", monotonic=mock.Mock(side_effect=[0.0, 61.0])),
         ):
             with self.assertRaisesRegex(
                 TimeoutError,

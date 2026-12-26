@@ -21,7 +21,7 @@ wss://example.test/ws?token=<session-token>
 wss://example.test/ws?session=<session-id>&token=<session-token>
 ```
 
-Send one JSON object per text frame. Wait for the `argus/session` notification and save `params.id`. Provisioning can first emit `argus/runtime/status`. On `argus/runtime/error`, inspect `params.errorClass` and `params.message`. Refresh the Session list before retrying a failed new connection.
+Send one JSON object per text frame. Wait for the `argus/session` notification and save `params.id`. Provisioning can first emit `argus/runtime/status`. Allow up to ten minutes for a cold image transfer and initialization with the default gateway settings. Keep the original connection open during provisioning. On `argus/runtime/error`, inspect `params.errorClass` and `params.message`. Refresh the Session list before retrying a failed new connection.
 
 ## Talk to Codex
 
