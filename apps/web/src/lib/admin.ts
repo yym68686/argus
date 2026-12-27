@@ -35,6 +35,7 @@ export interface AdminChannelEntry {
   reason?: string | null;
   canRename?: boolean;
   canDelete?: boolean;
+  oauthConnected?: boolean;
   canSetKey?: boolean;
   canClearKey?: boolean;
   websiteUrl?: string | null;

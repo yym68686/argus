@@ -23,6 +23,14 @@ The workbench stays at `/workbench`. Sign in to see `/dashboard`, `/my-sessions`
 
 The optional Telegram service handles private text messages for existing Sessions. Link from the dashboard using a one-time command valid for ten minutes. Existing bindings retain the previous private workspace and main thread after ownership and availability checks. New selections take precedence. Open the session menu from Telegram’s menu button or below a reply. Tap a workspace to switch. A checkmark identifies the active one. Confirm New chat to start a new thread on your next message. Existing slash commands still work. Switching back resumes its Telegram thread. Use the workbench to create a workspace and for interactive prompts. Unlinking on the dashboard revokes the connection.
 
+## Model providers
+
+Use **API settings** on the web or in Telegram's private session menu. Switch among configured providers with a button. New requests for all workspaces of the linked Argus account follow the selection. Configure custom keys only on the web. Existing keys and defaults stay in place until the user changes them.
+
+**Sign in with 0-0** authorizes a dedicated, reusable model key. After a successful model catalog check the gateway saves the key and selects 0-0 as the default in one transaction. Usage is billed to the authorizing 0-0 account. Disconnecting in Argus removes the saved key. Revoke it separately at [0-0 API keys](https://0-0.pro/keys).
+
+The registered client is `argus` with the exact callback `https://argus.fugue.pro/api-keys`. Pending PKCE requests live for ten minutes on the single gateway. Restart authorization after a gateway restart. The gateway encrypts new OAuth keys with `ARGUS_STATE_ENCRYPTION_KEY` when configured, otherwise with a domain-separated key derived from `ARGUS_TOKEN`. Keep these secrets stable. Rotating the relevant secret without migrating encrypted state requires reauthorization. The installation identifier also depends on the gateway token, so rotating it may create a new connection.
+
 ## Fugue deployment
 
 The [manifest](./fugue.yaml) defines the gateway, PostgreSQL, a runtime image source and the web frontend. For a new deployment, copy the comment-only [.env.fugue.example](./.env.fugue.example) to a private `.env.fugue` and configure the gateway. Pass `--service-env-file gateway=.env.fugue` to Fugue's source import. Keep shared environment settings empty. The manifest points to the example to prevent a CLI fallback to the local Docker `.env`. Keep the runtime's TCP port 7777 private.

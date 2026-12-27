@@ -16,6 +16,8 @@ Use the returned `sessionToken` as `Authorization: Bearer <token>`. `GET /auth/m
 
 With a console login, use `GET /me/channels`, `GET /me/developer-keys`, `GET /me/usage` and `GET /me/telegram-link`. To link Telegram, POST to `/me/telegram-link` and show the returned private `command` and `expiresAtMs` to the signed-in user. The command is single-use. Generating another invalidates it. DELETE the same path to unlink. Keep binding codes out of logs and URLs on your own site.
 
+To choose a ready provider, POST to `/me/channels/<channelId>/select`. For 0-0, open [API settings](https://argus.fugue.pro/api-keys) in the user's browser. The signed-in console handles consent and the single-use callback. Refresh `GET /me/channels` on return and check `currentChannelId`, `ready` and `oauthConnected`. Other clients should never collect the 0-0 key or authorization code.
+
 Use the account's `isAdmin` flag to display administration links. Admins can list `/admin/users`, `/admin/usage`, `/admin/overview` and `/admin/sessions`. A DELETE on `/admin/sessions/<id>` must include the exact `expectedContainerId` from the list. Developer keys cannot access console administration. Treat 401 as a sign-in failure, 403 as insufficient permission and 409 as a reason to refresh state before making changes.
 
 ## Open a workspace

@@ -131,3 +131,55 @@ test("restored console fits narrow dark screens and the command palette works", 
   expect(errors).toEqual([]);
   expect(unknown).toEqual([]);
 });
+
+test("0-0 consent returns to API settings once, with no key in the browser", async ({ page }) => {
+  await setup(page, false);
+  const state = "s".repeat(43);
+  const code = "c".repeat(43);
+  let connected = false;
+  const callbacks: unknown[] = [];
+  const origin = "http://127.0.0.1:3235";
+  const issuer = new URL("https://0-0.pro/oauth/authorize");
+  issuer.searchParams.set("client_id", "argus");
+  issuer.searchParams.set("redirect_uri", "https://argus.fugue.pro/api-keys");
+  issuer.searchParams.set("state", state);
+  await page.route("**/me/channels", route => route.fulfill({ json: {
+    channels: [{ channelId: "0-0.pro", name: "0-0.pro", ready: connected, selected: connected, oauthConnected: connected }],
+    currentChannelId: connected ? "0-0.pro" : "gateway",
+  }}));
+  await page.route("**/me/zerozero/start", route => route.fulfill({ json: { url: issuer.href } }));
+  await page.route("https://0-0.pro/oauth/authorize**", route => route.fulfill({
+    contentType: "text/html", body: '<a href="' + origin + '/api-keys#state=' + state + '&amp;code=' + code + '">Approve</a>',
+  }));
+  await page.route("**/me/zerozero/complete", async route => {
+    callbacks.push(route.request().postDataJSON());
+    connected = true;
+    await route.fulfill({ json: { connected } });
+  });
+  await page.setViewportSize({width: 390, height: 844});
+  await page.goto("/api-keys#telegramAccount=42");
+  await page.getByRole("button", {name: "Sign in with 0-0"}).click();
+  await page.getByRole("link", {name: "Approve"}).click();
+  await expect(page.getByRole("button", {name: "Reconnect 0-0"})).toBeVisible();
+  expect(page.url()).toBe(origin + "/api-keys");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.reload();
+  await expect(page.getByRole("button", {name: "Reconnect 0-0"})).toBeVisible();
+  expect(callbacks).toEqual([{ state, code }]);
+});
+
+test("Telegram account mismatch and declined consent keep the current provider", async ({ page }) => {
+  await setup(page, false);
+  await page.route("**/me/channels", route => route.fulfill({ json: {
+    channels: [{ channelId: "0-0.pro", name: "0-0.pro", ready: false }], currentChannelId: "gateway",
+  }}));
+  await page.route("**/me/zerozero/complete", route => route.fulfill({json: {cancelled: true}}));
+  await page.goto("/api-keys#telegramAccount=41");
+  await expect(page.getByText(/different Argus account/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign in with 0-0" })).toHaveCount(0);
+  await page.goto("/dashboard");
+  await page.goto("/api-keys#state=fixture&error=access_denied");
+  await expect(page.getByText(/Authorization cancelled/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign in with 0-0" })).toBeEnabled();
+  expect(new URL(page.url()).hash).toBe("");
+});

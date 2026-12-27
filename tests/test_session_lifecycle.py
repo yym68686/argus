@@ -103,6 +103,8 @@ class LifecycleTests(unittest.TestCase):
             "/me/developer-keys",
             "/me/developer-keys/{key_id}",
             "/me/telegram-link",
+            "/me/zerozero/start",
+            "/me/zerozero/complete",
             "/me/channels",
             "/me/channels/{channel_id}",
             "/me/channels/{channel_id}/select",
@@ -221,6 +223,161 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(
             self.manager.resolve_openai_proxy_target_for_session(SID)["apiKey"], "secret-override-abcdefgh"
         )
+
+    def test_zerozero_pkce_provision_and_persistence(self):
+        import base64
+        import hashlib
+        from urllib.parse import parse_qs, urlsplit
+        from requests import Response
+
+        uid, auth = self.register_and_bind()
+        web = {**auth, "Origin": gateway.zerozero.ORIGIN}
+        start = "/me/zerozero/start"
+        finish = "/me/zerozero/complete"
+        self.assertEqual(self.client.post(start, headers=auth).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                start, headers={"Origin": gateway.zerozero.ORIGIN, "Authorization": "Bearer gateway-fixture"}
+            ).status_code,
+            403,
+        )
+
+        def begin():
+            response = self.client.post(start, headers=web)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            url = urlsplit(response.json()["url"])
+            self.assertEqual((url.scheme, url.netloc, url.path), ("https", "0-0.pro", "/oauth/authorize"))
+            return {k: v[0] for k, v in parse_qs(url.query).items()}
+
+        first = begin()
+        q = begin()
+        self.assertEqual(q["client_id"], "argus")
+        self.assertEqual(q["redirect_uri"], "https://argus.fugue.pro/api-keys")
+        self.assertEqual(q["installation_id"], first["installation_id"])
+        self.assertNotEqual(q["state"], first["state"])
+        body = {"state": q["state"], "code": "c" * 43}
+        self.assertEqual(self.client.post(finish, headers=web, json={**body, "state": first["state"]}).status_code, 409)
+        _, second = self.register("another@example.test")
+        self.assertEqual(self.client.post(finish, headers={**web, **second}, json=body).status_code, 409)
+        key = "sk-" + "k" * 43
+        token = "ld_at_" + "a" * 43
+        endpoints = gateway.zerozero.ENDPOINTS
+
+        def respond(method, url, **kwargs):
+            self.assertFalse(kwargs["allow_redirects"])
+            response = Response()
+            response.status_code = 200
+            response._content_consumed = True
+            if url == "https://0-0.pro/oauth/token":
+                form = kwargs["data"]
+                self.assertEqual(form["client_id"], "argus")
+                self.assertEqual(form["redirect_uri"], q["redirect_uri"])
+                self.assertEqual(form["code"], body["code"])
+                challenge = (
+                    base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest())
+                    .decode()
+                    .rstrip("=")
+                )
+                self.assertEqual(q["code_challenge"], challenge)
+                data = {"access_token": token, "token_type": "Bearer", "scope": q["scope"]}
+            elif url == "https://0-0.pro/api/connections/provision":
+                self.assertEqual(kwargs["headers"]["Authorization"], "Bearer " + token)
+                data = {"provider": {"name": "0-0", "baseUrls": ["https://other.invalid", *endpoints], "apiKey": key}}
+            else:
+                self.assertEqual(method, "GET")
+                self.assertEqual(kwargs["headers"]["Authorization"], "Bearer " + key)
+                self.assertIn(url, [e + "/models" for e in endpoints])
+                if url.startswith(endpoints[0]):
+                    response.status_code = 302
+                data = {"data": [{"id": "demo"}]}
+            response._content = json.dumps(data).encode()
+            return response
+
+        with patch.object(gateway.zerozero.requests, "request", side_effect=respond) as calls:
+            result = self.client.post(finish, headers=web, json=body)
+            self.assertEqual(result.json(), {"connected": True})
+            self.assertEqual(self.client.post(finish, headers=web, json=body).status_code, 409)
+            self.assertEqual(calls.call_count, 4)
+        state = self.manager._store.state.user_channels[str(uid)]
+        self.assertTrue(gateway._secret_storage_is_sealed(state.builtin_api_keys["0-0.pro"]))
+        self.assertNotIn(key, json.dumps(state.to_json()))
+        self.client.portal.call(self.manager._store.load)
+        target = self.manager.resolve_openai_proxy_target_for_session(SID)
+        self.assertEqual(target["apiKey"], key)
+        self.assertEqual(target["baseUrl"], endpoints[1])
+        providers = self.client.get("/me/channels", headers=auth)
+        self.assertNotIn(key, providers.text)
+        self.assertNotIn(token, providers.text)
+        self.assertTrue(providers.json()["currentChannel"]["oauthConnected"])
+        self.assertFalse(providers.json()["currentChannel"]["canSetKey"])
+        self.assertEqual(self.client.delete("/me/channels/0-0.pro/key", headers=auth).status_code, 200)
+        self.assertEqual(self.manager.resolve_openai_proxy_target_for_session(SID)["apiKey"], "model-fixture")
+
+    def test_zerozero_expiry_denial_and_failure_keep_provider(self):
+        uid, auth = self.register_and_bind()
+        web = {**auth, "Origin": gateway.zerozero.ORIGIN}
+
+        def begin():
+            self.client.post("/me/zerozero/start", headers=web)
+            return self.manager.zerozero_pending[uid][0].state
+
+        def complete(state, **kwargs):
+            return self.client.post("/me/zerozero/complete", headers=web, json={"state": state, **kwargs})
+
+        state = begin()
+        with patch.object(
+            gateway.zerozero, "provision", side_effect=gateway.zerozero.ConnectionFailed("redact-me")
+        ) as connect:
+            self.assertEqual(complete(state, error="access_denied").json(), {"cancelled": True})
+            self.assertEqual(complete(state, code="a" * 43).status_code, 409)
+            state = begin()
+            old = self.manager.zerozero_pending[uid]
+            self.manager.zerozero_pending[uid] = (gateway.replace(old[0], expires=0), old[1])
+            self.assertEqual(complete(state, code="a" * 43).status_code, 409)
+            state = begin()
+            self.client.post("/me/channels/gateway/select", headers=auth)
+            self.assertEqual(complete(state, code="a" * 43).status_code, 409)
+            connect.assert_not_called()
+            res = complete(begin(), code="a" * 43)
+            self.assertEqual(res.status_code, 502)
+            self.assertNotIn("redact-me", res.text)
+        self.assertEqual(self.manager.resolve_openai_proxy_target_for_session(SID)["apiKey"], "model-fixture")
+
+    def test_telegram_provider_selection_keeps_keys_private_and_rechecks_owner(self):
+        import hashlib, hmac
+
+        uid, auth = self.register_and_bind()
+        key = "custom-channel-fixture"
+        channel = self.client.post(
+            "/me/channels", headers=auth, json={"name": "Mine", "apiKey": key, "baseUrl": "https://example.org/v1"}
+        ).json()["channel"]
+        headers = {
+            "Authorization": "Bearer " + hmac.new(b"gateway-fixture", b"argus-telegram-v1", hashlib.sha256).hexdigest()
+        }
+
+        def send(action, update, **kwargs):
+            return self.client.post(
+                "/internal/telegram",
+                headers=headers,
+                json=dict(action=action, updateId=update, telegramUserId=42, **kwargs),
+            )
+
+        self.assertEqual(send("providers", 1).status_code, 403)
+        send("ready", 2, username="fixture_bot")
+        code = self.client.post("/me/telegram-link", headers=auth).json()["command"].split()[1]
+        self.assertEqual(send("link", 3, code=code).status_code, 200)
+        menu = send("providers", 4)
+        self.assertNotIn("apiKey", menu.text)
+        self.assertNotIn(key, menu.text)
+        self.assertNotIn("example.org", menu.text)
+        choices = {p["id"]: p["choice"] for p in menu.json()["providers"]}
+        wrong = hashlib.sha256(f"{uid + 1}:{channel['channelId']}".encode()).hexdigest()[:32]
+        self.assertEqual(send("select_provider", 5, choice=wrong).status_code, 409)
+        self.assertEqual(send("select_provider", 6, choice=choices["0-0.pro"]).status_code, 409)
+        self.assertEqual(send("select_provider", 7, choice=choices[channel["channelId"]]).status_code, 200)
+        self.assertEqual(send("select_provider", 7, choice=choices["gateway"]).json(), {"duplicate": True})
+        self.assertEqual(self.manager.resolve_openai_proxy_target_for_session(SID)["apiKey"], key)
 
     def test_telegram_identity_replay_and_session_ticket(self):
         import hashlib, hmac

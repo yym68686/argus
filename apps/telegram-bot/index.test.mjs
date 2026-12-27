@@ -335,3 +335,40 @@ test("refreshing an unchanged menu does not resend it; uneditable panels get a f
   await ui.edit(1, 9, "menu", {});
   assert.deepEqual(calls, ["editMessageText", "editMessageText", "sendMessage"]);
 });
+
+test("API menu opens account-scoped web authorization and switches providers without chat or credentials", async () => {
+  const calls = [],
+    actions = [];
+  const providers = [
+    { id: "0-0.pro", choice: "a".repeat(32), name: "0-0", ready: false },
+    { id: "gateway", choice: "b".repeat(32), name: "gateway", ready: true, selected: true },
+    { id: "ch-42", choice: "c".repeat(32), name: "My provider", ready: true, apiKey: "secret-fixture" },
+  ];
+  const handle = handler({
+    botId: 72,
+    publicBase: "https://argus.fugue.pro",
+    ...telegramUI(async (method, data) => calls.push({ method, data })),
+    gateway: async (req) => {
+      actions.push(req);
+      return { account: "123", providers, sessions: [] };
+    },
+    turn: async () => assert.fail("unexpected inference"),
+  });
+  const buttons = () => calls.at(-1).data.reply_markup.inline_keyboard.flat();
+  await handle(tap("open", 1));
+  await handle(tap(buttons().find((b) => b.text === "API 设置").callback_data, 2));
+  assert.equal(actions.at(-1).action, "providers");
+  assert.equal(buttons()[0].url, "https://argus.fugue.pro/api-keys#telegramAccount=123");
+  assert.match(buttons()[0].text, /登录 0-0/);
+  await handle(tap(buttons().find((b) => b.text.endsWith("My provider")).callback_data, 3));
+  assert.deepEqual(actions.at(-1), {
+    action: "select_provider",
+    telegramUserId: 1,
+    updateId: 3,
+    choice: "c".repeat(32),
+  });
+  providers[0].ready = true;
+  await handle(tap(buttons().find((b) => b.text === "刷新").callback_data, 4));
+  assert.equal(buttons()[0].callback_data, "provider:" + "a".repeat(32));
+  assert.doesNotMatch(JSON.stringify(calls), /secret-fixture/);
+});

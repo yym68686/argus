@@ -27,6 +27,11 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 import requests
+
+try:
+    from apps.api import zerozero
+except ModuleNotFoundError:  # Standalone gateway container
+    import zerozero
 from fastapi import (
     Body,
     FastAPI,
@@ -713,7 +718,7 @@ CHANNEL_ID_ZERO_ZERO_PRO = "0-0.pro"
 CHANNEL_IDS_BUILTIN = frozenset((CHANNEL_ID_GATEWAY, CHANNEL_ID_ZERO_ZERO_PRO))
 
 
-CHANNEL_ZERO_ZERO_PRO_BASE_URL = "https://api.0-0.pro/v1"
+CHANNEL_ZERO_ZERO_PRO_BASE_URL = zerozero.ENDPOINTS[0]
 
 
 CHANNEL_ZERO_ZERO_PRO_PROMO_URL = "https://0-0.pro"
@@ -780,6 +785,7 @@ CONSOLE_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
 
 STATE_SECRET_SEAL_PREFIX = "argus-seal-v1"
+OAUTH_SEAL_PREFIX = "argus-oauth-v1"
 
 
 AUTH_RATE_LIMIT_WINDOW_MS = 60_000
@@ -954,18 +960,31 @@ def _state_require_encryption_backend() -> None:
         raise RuntimeError("ARGUS_STATE_ENCRYPTION_KEY requires the 'cryptography' package")
 
 
+def _oauth_storage_key():
+    # Existing deployments can lack a dedicated state key. Use a separate
+    # envelope so enabling one later doesn't make the original unreadable.
+    master = _admin_token()
+    return hmac.digest(master.encode(), b"argus/zerozero/storage/v1", "sha256") if master else None
+
+
 def _secret_storage_is_sealed(raw: Any) -> bool:
     value = str(raw or "").strip()
-    return bool(value and value.startswith(f"{STATE_SECRET_SEAL_PREFIX}."))
+    return bool(value and value.startswith((f"{STATE_SECRET_SEAL_PREFIX}.", f"{OAUTH_SEAL_PREFIX}.")))
 
 
-def _secret_storage_prepare(raw: Any) -> Optional[str]:
+def _secret_storage_prepare(raw: Any, *, oauth=False) -> Optional[str]:
     value = _normalize_channel_api_key(raw)
     if not value:
         return None
     if _secret_storage_is_sealed(value):
         return value
+    prefix = STATE_SECRET_SEAL_PREFIX
     key = _state_encryption_key_material()
+    if key is None and oauth:
+        prefix = OAUTH_SEAL_PREFIX
+        key = _oauth_storage_key()
+        if key is None:
+            raise RuntimeError("Missing OAuth storage key")
     if key is None:
         return value
     if AESGCM is None:
@@ -974,7 +993,7 @@ def _secret_storage_prepare(raw: Any) -> Optional[str]:
     aes = AESGCM(key)
     ciphertext = aes.encrypt(nonce, value.encode("utf-8"), None)
     payload = _b64url_no_pad(nonce + ciphertext)
-    return f"{STATE_SECRET_SEAL_PREFIX}.{payload}"
+    return f"{prefix}.{payload}"
 
 
 def _secret_storage_resolve(raw: Any) -> tuple[Optional[str], Optional[str]]:
@@ -983,9 +1002,9 @@ def _secret_storage_resolve(raw: Any) -> tuple[Optional[str], Optional[str]]:
         return None, None
     if not _secret_storage_is_sealed(value):
         return value, None
-    key = _state_encryption_key_material()
+    key = _oauth_storage_key() if value.startswith(OAUTH_SEAL_PREFIX + ".") else _state_encryption_key_material()
     if key is None:
-        return None, "ARGUS_STATE_ENCRYPTION_KEY is required to decrypt stored secrets"
+        return None, "Encryption key required to decrypt stored secrets"
     if AESGCM is None:
         return None, "The 'cryptography' package is required to decrypt stored secrets"
     try:
@@ -1526,6 +1545,7 @@ class PersistedUserChannelState:
     builtin_api_keys: dict[str, str] = field(default_factory=dict)
     builtin_access_overrides: dict[str, str] = field(default_factory=dict)
     disabled_builtin_channels: list[str] = field(default_factory=list)
+    zerozero_endpoint: Optional[str] = None
 
     def to_json(self, *, redact_secrets: bool = False) -> dict[str, Any]:
         custom_channels: dict[str, Any] = {}
@@ -1571,6 +1591,7 @@ class PersistedUserChannelState:
             "currentChannelId": _normalize_channel_id(self.current_channel_id) or CHANNEL_ID_GATEWAY,
             "customChannels": custom_channels,
             "builtinApiKeys": builtin_api_keys,
+            "zerozeroEndpoint": self.zerozero_endpoint,
             "builtinAccessOverrides": builtin_access_overrides,
             "disabledBuiltinChannels": disabled_builtin_channels,
         }
@@ -1628,6 +1649,9 @@ class PersistedUserChannelState:
             current_channel_id=current_channel_id,
             custom_channels=custom_channels,
             builtin_api_keys=builtin_api_keys,
+            zerozero_endpoint=obj.get("zerozeroEndpoint")
+            if obj.get("zerozeroEndpoint") in zerozero.ENDPOINTS
+            else None,
             builtin_access_overrides=builtin_access_overrides,
             disabled_builtin_channels=disabled_builtin_channels,
         )
@@ -3436,6 +3460,7 @@ class SessionManager:
         self._draining = False
         self._drain_finishing = False
         self._archive_file_counts = {}
+        self.zerozero_pending: dict[int, tuple[zerozero.Consent, Optional[PersistedUserChannelState]]] = {}
         self._deletions = {}
         self._drain_task = None
         self._active_work = 0
@@ -4150,7 +4175,8 @@ class SessionManager:
                 channel_id=CHANNEL_ID_ZERO_ZERO_PRO,
             )
             ready = bool(api_key) and enabled
-            responses_url = _responses_url_from_base_url(CHANNEL_ZERO_ZERO_PRO_BASE_URL)
+            base_url = user_state.zerozero_endpoint or CHANNEL_ZERO_ZERO_PRO_BASE_URL
+            responses_url = _responses_url_from_base_url(base_url)
             reason: Optional[str] = None
             if not enabled:
                 reason = "Disabled by admin"
@@ -4165,9 +4191,9 @@ class SessionManager:
                 "builtinKind": "0-0.pro",
                 "isBuiltin": True,
                 "selected": current_id == CHANNEL_ID_ZERO_ZERO_PRO,
-                "baseUrl": CHANNEL_ZERO_ZERO_PRO_BASE_URL,
+                "baseUrl": base_url,
                 "responsesUrl": responses_url,
-                "modelsUrl": _models_url_from_base_url(CHANNEL_ZERO_ZERO_PRO_BASE_URL),
+                "modelsUrl": _models_url_from_base_url(base_url),
                 "hasApiKey": bool(api_key),
                 "apiKeyMasked": _mask_secret(api_key),
                 "enabledForUser": enabled,
@@ -4177,8 +4203,9 @@ class SessionManager:
                 "reason": reason,
                 "canRename": False,
                 "canDelete": False,
-                "canSetKey": True,
-                "canClearKey": bool(api_key),
+                "canSetKey": False,
+                "oauthConnected": bool(user_state.zerozero_endpoint and api_key),
+                "canClearKey": bool((user_state.builtin_api_keys or {}).get(CHANNEL_ID_ZERO_ZERO_PRO)),
                 "websiteUrl": CHANNEL_ZERO_ZERO_PRO_PROMO_URL,
             }
         channel = (user_state.custom_channels or {}).get(normalized_channel_id)
@@ -4279,7 +4306,7 @@ class SessionManager:
             api_key, api_key_error = _secret_storage_resolve(
                 (user_state.builtin_api_keys or {}).get(CHANNEL_ID_ZERO_ZERO_PRO)
             )
-            base_url = CHANNEL_ZERO_ZERO_PRO_BASE_URL
+            base_url = user_state.zerozero_endpoint or CHANNEL_ZERO_ZERO_PRO_BASE_URL
             responses_url = _responses_url_from_base_url(base_url)
             if api_key_error:
                 raise RuntimeError(api_key_error)
@@ -4580,6 +4607,25 @@ class SessionManager:
             "currentChannel": listed.get("currentChannel"),
         }
 
+    def _select_channel(self, st: SessionState, user_id: int, resolved_channel_id: str):
+        user_key = str(user_id)
+        user_state = st.edit_channels(user_key)
+        if not isinstance(user_state, PersistedUserChannelState):
+            user_state = PersistedUserChannelState()
+            st.user_channels[user_key] = user_state
+        if resolved_channel_id not in CHANNEL_IDS_BUILTIN and resolved_channel_id not in (
+            user_state.custom_channels or {}
+        ):
+            raise ValueError(f"Unknown channel: {resolved_channel_id}")
+        channel_entry = self._channel_entry_for_user_state(
+            user_state=user_state,
+            channel_id=resolved_channel_id,
+            current_channel_id=None,
+        )
+        if not channel_entry.get("ready"):
+            raise ValueError(str(channel_entry.get("reason") or f"Channel is not ready: {resolved_channel_id}"))
+        user_state.current_channel_id = resolved_channel_id
+
     async def select_user_channel(self, *, user_id: int, channel_id: str) -> dict[str, Any]:
         if not isinstance(user_id, int) or user_id <= 0:
             raise ValueError("Invalid userId")
@@ -4587,24 +4633,8 @@ class SessionManager:
         if not resolved_channel_id:
             raise ValueError(f"Unknown channel: {channel_id}")
 
-        def _write(st: SessionState) -> None:
-            user_key = str(user_id)
-            user_state = st.edit_channels(user_key)
-            if not isinstance(user_state, PersistedUserChannelState):
-                user_state = PersistedUserChannelState()
-                st.user_channels[user_key] = user_state
-            if resolved_channel_id not in CHANNEL_IDS_BUILTIN and resolved_channel_id not in (
-                user_state.custom_channels or {}
-            ):
-                raise ValueError(f"Unknown channel: {channel_id}")
-            channel_entry = self._channel_entry_for_user_state(
-                user_state=user_state,
-                channel_id=resolved_channel_id,
-                current_channel_id=None,
-            )
-            if not channel_entry.get("ready"):
-                raise ValueError(str(channel_entry.get("reason") or f"Channel is not ready: {resolved_channel_id}"))
-            user_state.current_channel_id = resolved_channel_id
+        def _write(st: SessionState):
+            self._select_channel(st, user_id, resolved_channel_id)
 
         await self._store.update(_write)
         current_channel = self.get_current_channel_for_user(user_id=user_id)
@@ -4632,8 +4662,7 @@ class SessionManager:
             if resolved_channel_id == CHANNEL_ID_GATEWAY:
                 raise ValueError("Gateway channel key is managed by gateway env")
             if resolved_channel_id == CHANNEL_ID_ZERO_ZERO_PRO:
-                user_state.builtin_api_keys[CHANNEL_ID_ZERO_ZERO_PRO] = normalized_api_key
-                return
+                raise ValueError("Sign in with 0-0 to connect this provider")
             channel = (user_state.custom_channels or {}).get(resolved_channel_id)
             if not isinstance(channel, PersistedUserChannel):
                 raise ValueError(f"Unknown channel: {channel_id}")
@@ -4681,6 +4710,7 @@ class SessionManager:
                 if CHANNEL_ID_ZERO_ZERO_PRO not in (user_state.builtin_api_keys or {}):
                     raise ValueError(f"Unknown channel: {channel_id}")
                 user_state.builtin_api_keys.pop(CHANNEL_ID_ZERO_ZERO_PRO, None)
+                user_state.zerozero_endpoint = None
             else:
                 channel = (user_state.custom_channels or {}).get(resolved_channel_id)
                 if not isinstance(channel, PersistedUserChannel):
@@ -5538,6 +5568,83 @@ async def me_developer_key_delete(key_id: str, request: Request):
     }
 
 
+def _oauth_console(request: Request):
+    if request.headers.get("origin") != zerozero.ORIGIN or not request.headers.get("authorization"):
+        raise HTTPException(403, "Open API settings on argus.fugue.pro")
+    return _console(request)
+
+
+@app.post("/me/zerozero/start")
+async def zerozero_start(request: Request):
+    principal = _oauth_console(request)
+    uid = principal.user_id
+    manager = _get_manager_or_500()
+    secret = _oauth_storage_key() or _state_encryption_key_material()
+    if not secret or AESGCM is None:
+        raise HTTPException(503, "Encrypted storage required")
+    current = manager._store.state.user_channels.get(str(uid))
+    if not manager._is_builtin_channel_enabled_for_user_state(
+        user_state=current or PersistedUserChannelState(), channel_id=CHANNEL_ID_ZERO_ZERO_PRO
+    ):
+        raise HTTPException(403, "Provider disabled")
+    now = time.monotonic()
+    manager.zerozero_pending = {k: v for k, v in manager.zerozero_pending.items() if v[0].expires > now}
+    if len(manager.zerozero_pending) >= 4096 and uid not in manager.zerozero_pending:
+        raise HTTPException(429, "Please retry later")
+    consent = zerozero.Consent(principal.session.session_id)
+    manager.zerozero_pending[uid] = (consent, current)
+    return JSONResponse({"url": consent.url(uid, secret)}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/me/zerozero/complete")
+async def zerozero_complete(request: Request, body: dict = Body(...)):
+    principal = _oauth_console(request)
+    uid = principal.user_id
+    manager = _get_manager_or_500()
+    entry = manager.zerozero_pending.get(uid)
+    state, code = body.get("state"), body.get("code")
+    if (
+        not entry
+        or not isinstance(state, str)
+        or not re.fullmatch(r"[A-Za-z0-9_-]{43}", state)
+        or entry[0].session_id != principal.session.session_id
+        or entry[0].expires <= time.monotonic()
+        or not hmac.compare_digest(entry[0].state, state)
+    ):
+        raise HTTPException(409, "Expired authorization")
+    consent, previous = manager.zerozero_pending.pop(uid)
+    if body.get("error") == "access_denied" and code is None:
+        return JSONResponse({"cancelled": True}, headers={"Cache-Control": "no-store"})
+    if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", code) or "error" in body:
+        raise HTTPException(400, "Invalid authorization")
+
+    def still_current(st):
+        if (
+            st.user_channels.get(str(uid)) is not previous
+            or uid in manager.zerozero_pending
+            or not manager.resolve_console_session(_extract_token_http(request))
+        ):
+            raise HTTPException(409, "Account or provider changed")
+
+    still_current(manager._store.state)
+    try:
+        key, endpoint = await asyncio.to_thread(zerozero.provision, code, consent.verifier)
+    except zerozero.ConnectionFailed:
+        raise HTTPException(502, "Unable to verify 0-0 connection") from None
+
+    def save(st):
+        still_current(st)
+        channels = st.edit_channels(str(uid))
+        if channels is None:
+            channels = st.user_channels[str(uid)] = PersistedUserChannelState()
+        channels.builtin_api_keys[CHANNEL_ID_ZERO_ZERO_PRO] = _secret_storage_prepare(key, oauth=True)
+        channels.zerozero_endpoint = endpoint
+        channels.current_channel_id = CHANNEL_ID_ZERO_ZERO_PRO
+
+    await manager._store.update(save)
+    return JSONResponse({"connected": True}, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/me/channels")
 async def me_channels(request: Request):
     principal = _console(request)
@@ -5920,6 +6027,41 @@ async def telegram_bridge(request: Request, body: dict = Body(...)):
     if not user or link.telegram_user_id != tid:
         raise HTTPException(403, "Link required")
     uid = user.user_id
+    if action in ("providers", "select_provider"):
+        # Callback IDs are scoped to the linked account. Never send keys,
+        # endpoint URLs, upstream errors or console credentials to Telegram.
+        def providers():
+            return [
+                {
+                    "name": item["name"],
+                    "id": item["channelId"],
+                    "ready": item["ready"],
+                    "selected": item["selected"],
+                    # Keep the entire button under Telegram's 64-byte limit, including legacy channel IDs.
+                    "choice": hashlib.sha256(f"{uid}:{item['channelId']}".encode()).hexdigest()[:32],
+                }
+                for item in manager.list_channels_for_user(user_id=uid)["channels"]
+                if item["enabledForUser"]
+            ]
+
+        if action == "select_provider":
+            if update in link.recent:
+                return {"duplicate": True}
+            channel = next((p["id"] for p in providers() if p["choice"] == body.get("choice") and p["ready"]), None)
+            if not channel:
+                raise HTTPException(409, "Provider unavailable")
+
+            def choose(st):
+                if st.telegram_console_links.get(key) != link or manager.is_user_banned(uid):
+                    raise HTTPException(409, "Selection changed")
+                try:
+                    manager._select_channel(st, uid, channel)
+                except ValueError:
+                    raise HTTPException(409, "Provider unavailable") from None
+                st.telegram_console_links[key] = replace(link, recent=(*link.recent[-63:], update))
+
+            await manager._store.update(choose)
+        return {"providers": providers(), "account": str(uid)}
     if action == "verify":
         # Linking can change while an inference is running. Only deliver to
         # the original binding and the selected thread.

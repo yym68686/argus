@@ -159,6 +159,7 @@ function menu(data, page, notice, web) {
     rows.push([{ text: "打开工作台", url: web + "/workbench" }]);
   }
   if (current) rows.push([button("＋ 新对话", "ask:" + current.id)]);
+  rows.push([button("API 设置", "api:0")]);
   rows.push([button("刷新", "page:" + (page ?? 0)), button("使用说明", "help")]);
   const title = current ? "当前工作区 · " + label(current) : sessions.length ? "选择工作区" : "暂无可用工作区";
   const tip = !sessions.length
@@ -167,6 +168,38 @@ function menu(data, page, notice, web) {
       ? "直接发文字聊天，点下方名称切换工作区。"
       : "点下方名称，选择要聊天的工作区。";
   return { text: [notice, title, tip].filter(Boolean).join("\n"), markup: keyboard(...rows) };
+}
+
+function providerMenu({ providers, account }, page, web) {
+  const current = providers.find((p) => p.selected);
+  const zero = providers.find((p) => p.id === "0-0.pro");
+  const available = providers.filter((p) => p.ready);
+  const label = (p) => (p.id === "0-0.pro" ? "0-0" : p.id === "gateway" ? "Argus 网关" : "自定义 · " + p.name);
+  const rows = [];
+  const settings = web && web + "/api-keys#telegramAccount=" + encodeURIComponent(account);
+  if (zero && settings && !zero.ready) rows.push([{ text: "登录 0-0 并设为默认", url: settings }]);
+  const pages = Math.ceil(available.length / pageSize);
+  page = Math.max(0, Math.min(page, pages - 1));
+  for (const p of available.slice(page * pageSize, (page + 1) * pageSize)) {
+    const name = label(p);
+    rows.push([button((p.selected ? "✓  " : "") + name, "provider:" + p.choice)]);
+  }
+  const nav = [];
+  if (page > 0) nav.push(button("‹ 上一页", "api:" + (page - 1)));
+  if (page + 1 < pages) nav.push(button("下一页 ›", "api:" + (page + 1)));
+  if (nav.length) rows.push(nav);
+  if (settings) rows.push([{ text: "管理服务商与密钥", url: settings }]);
+  rows.push([button("刷新", "api:" + page), button("返回会话菜单", "page:0")]);
+  const text = [
+    "API 设置",
+    "当前默认 · " + (current?.ready ? label(current) : "未配置"),
+    "点击服务商后，所有工作区的新请求都会使用它。",
+    zero && !zero.ready && settings ? "在网页授权 0-0 后，返回这里点「刷新」。" : "",
+    "请勿在聊天中发送 API 密钥。",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return { text, markup: keyboard(...rows) };
 }
 
 // Keep the native menu small. Old private-chat and Chinese scopes take
@@ -243,7 +276,10 @@ export function handler({ gateway, send, edit, answer, botId, publicBase, wsUrl,
     }
     busy.set(id, updateId);
     const key = cb?.data ?? "";
-    const known = /^(open|help|page:\d{1,6}|(?:use|ask):[a-f0-9]{12}|new:[a-f0-9]{12}:\d{1,16})$/.test(key);
+    const known =
+      /^(open|help|provider:[a-f0-9]{32}|api:\d{1,6}|page:\d{1,6}|(?:use|ask):[a-f0-9]{12}|new:[a-f0-9]{12}:\d{1,16})$/.test(
+        key,
+      );
     const panel = cb && known && key !== "open";
     // Never edit a Codex answer. Its shortcut opens a separate panel.
     const show = (text, markup) => (panel ? edit(id, msg.message_id, text, markup) : send(id, text, markup));
@@ -258,6 +294,13 @@ export function handler({ gateway, send, edit, answer, botId, publicBase, wsUrl,
         void answer(cb.id, !known ? "旧菜单已更新。" : undefined);
         if (key === "help") return await show(help, back);
         const [action, sid, version] = known ? key.split(":") : [];
+        if (action === "api" || action === "provider") {
+          const data =
+            action === "provider" ? await request("select_provider", { choice: sid }) : await request("providers");
+          if (data.duplicate) return;
+          const view = providerMenu(data, action === "api" ? Number(sid) : 0, web);
+          return await show(view.text, view.markup);
+        }
         if (action === "use") return await render(await request("select", { sessionId: sid }));
         if (action === "new") {
           const result = await request("new", { expectedSessionId: sid, expectedUpdateId: Number(version) });

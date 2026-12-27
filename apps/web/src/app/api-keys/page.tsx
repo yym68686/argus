@@ -34,6 +34,7 @@ import {
   type SelfDeveloperKeysResponse,
   type SelfChannelsResponse,
 } from "@/lib/self";
+import { connectZeroZero, finishZeroZero } from "./zerozero";
 import { cn } from "@/lib/utils";
 
 function channelKind(channel: AdminChannelEntry): string {
@@ -43,6 +44,7 @@ function channelKind(channel: AdminChannelEntry): string {
 function providerStatus(channel: AdminChannelEntry): { label: string; tone: "success" | "warning" | "default" } {
   if (channel.ready) return { label: "Ready", tone: "success" };
   if (channel.disabledByAdmin) return { label: "Disabled", tone: "default" };
+  if (channel.channelId === "0-0.pro") return { label: "Sign in required", tone: "warning" };
   if (!channel.hasApiKey && channel.canSetKey) return { label: "Needs key", tone: "warning" };
   return { label: "Pending", tone: "warning" };
 }
@@ -103,6 +105,9 @@ export default function ApiKeysPage() {
 
   const channels = React.useMemo(() => channelsState?.channels ?? [], [channelsState?.channels]);
   const developerKeys = React.useMemo(() => developerKeysState?.keys ?? [], [developerKeysState?.keys]);
+  const zeroZero = channels.find((channel) => channel.channelId === "0-0.pro");
+  const [wrongAccount, setWrongAccount] = React.useState(false);
+  const [connectionNotice, setConnectionNotice] = React.useState("");
   const readyCount = channels.filter((channel) => channel.ready).length;
   const keyedCount = channels.filter((channel) => channel.hasApiKey).length;
 
@@ -174,13 +179,42 @@ export default function ApiKeysPage() {
   );
 
   React.useEffect(() => {
-    if (!wsUrl.trim()) return;
+    if (!wsUrl.trim() || !user) return;
+    let active = true;
     const run = async () => {
       await Promise.resolve();
-      await refresh({ notify: false });
+      if (!active) return;
+      const expected = new URLSearchParams(window.location.hash.slice(1)).get("telegramAccount");
+      const mismatch = expected !== null && expected !== String(user.userId);
+      setWrongAccount(mismatch);
+      if (mismatch) return;
+      try {
+        const result = await finishZeroZero(wsUrl);
+        if (result && active) {
+          setConnectionNotice(result === "connected" ? "0-0 is now your default provider. You can return to Telegram and refresh." : "Authorization cancelled. Your settings are unchanged.");
+        }
+      } catch {
+        if (active) setConnectionNotice("Could not confirm the 0-0 connection. Check the default provider below before trying again.");
+      }
+      if (active) await refresh({ notify: false });
     };
     void run();
-  }, [refresh, wsUrl]);
+    return () => { active = false; };
+  }, [refresh, wsUrl, user]);
+
+  async function signIn() {
+    if (wrongAccount || saving || loading) return;
+    setSaving(true);
+    setError(null);
+    setConnectionNotice("");
+    try {
+      await connectZeroZero(wsUrl);
+    } catch {
+      setError(translateNow("Could not start authorization. Open API settings on argus.fugue.pro and try again."));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   const createDeveloperKey = React.useCallback(async () => {
     if (!wsUrl.trim()) return;
@@ -322,8 +356,14 @@ export default function ApiKeysPage() {
     }
   }, [applyChannels, keyDraft, selectedChannel, wsUrl]);
 
-  const clearKey = React.useCallback(async () => {
+  const clearKey = React.useCallback(async (trigger: HTMLElement) => {
     if (!selectedChannel || !selectedChannel.canClearKey || !wsUrl.trim()) return;
+    if (selectedChannel.channelId === "0-0.pro" && !await confirm({
+      title: "Disconnect 0-0?",
+      body: translateNow("Argus will forget this key. To revoke it, open the API keys page on 0-0."),
+      confirmLabel: "Disconnect",
+      tone: "destructive",
+    }, trigger)) return;
     setSaving(true);
     setError(null);
     try {
@@ -337,7 +377,7 @@ export default function ApiKeysPage() {
     } finally {
       setSaving(false);
     }
-  }, [applyChannels, selectedChannel, wsUrl]);
+  }, [applyChannels, confirm, selectedChannel, wsUrl]);
 
   const removeChannel = React.useCallback(async (trigger: HTMLElement) => {
     if (!selectedChannel || !selectedChannel.canDelete || !wsUrl.trim()) return;
@@ -372,14 +412,48 @@ export default function ApiKeysPage() {
     .some((value) => value?.toLowerCase().includes(providerTerm)));
 
   if (!user) return null;
+  if (wrongAccount) return (
+    <ConsoleShell title={t("API settings")}>
+      <InlineError message={t("This browser is signed in to a different Argus account. Sign in to the account linked to Telegram and reopen API settings.")} />
+    </ConsoleShell>
+  );
+
+  const connectButton = (
+    <Button type="button" disabled={loading || saving || wrongAccount} onClick={() => void signIn()}>
+      {t(zeroZero?.oauthConnected ? "Reconnect 0-0" : "Sign in with 0-0")}
+    </Button>
+  );
 
   return (
-    <ConsoleShell title={t("API Keys")} actions={
+    <ConsoleShell title={t("API settings")} actions={
       <Button variant="secondary" disabled={loading || saving} onClick={() => void refresh({ notify: true })}>
         <RefreshCw className={cn(loading && "motion-safe:animate-spin")} />{t("Refresh")}
       </Button>
     }>
       {error && !selectedChannel && !addingChannel && !creatingKey && <InlineError message={error} />}
+      {connectionNotice && <p role="status" className="text-sm">{t(connectionNotice)}</p>}
+      {zeroZero && <section aria-label={t("0-0 connection")} className="panel flex flex-wrap items-center justify-between gap-4 p-5">
+        <div className="min-w-0 flex-1 basis-72">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-semibold">0-0</h2>
+            <Badge tone={zeroZero.selected && zeroZero.ready ? "primary" : "default"}>
+              {t(zeroZero.selected && zeroZero.ready ? "Default" : zeroZero.ready ? "Configured" : "Recommended")}
+            </Badge>
+          </div>
+          <p className="mt-2 break-words text-sm text-muted-foreground">
+            {t("Argus account · {0}", user.email || user.userId)}
+          </p>
+          <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
+            {t(zeroZero.oauthConnected
+              ? "Argus stores a dedicated key. Model usage is billed to your 0-0 account."
+              : "Authorize 0-0 to create or reuse a dedicated key and set it as the default for all workspaces. Usage is billed to your 0-0 account.")}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {zeroZero.ready && !zeroZero.selected && <Button variant="secondary" disabled={loading || saving} onClick={() => void selectChannel(zeroZero)}>{t("Set default")}</Button>}
+          {connectButton}
+        </div>
+      </section>}
       {revealedKey && <section aria-label={t("New Argus API key")} className="panel relative grid gap-3 overflow-hidden border-primary/35 p-5">
         <BorderBeam size={100} colorFrom="#ffbb88" colorTo="#ff8047" />
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -612,7 +686,7 @@ export default function ApiKeysPage() {
                 <div>
                   <SectionHeading title={t("Status")} />
                   <dl className="mt-3 rounded-xl border bg-canvas/60 px-4">
-                    <DetailRow label={t("State")} value={t(selectedChannel.reason && !selectedChannel.ready ? selectedChannel.reason : providerStatus(selectedChannel).label)} />
+                    <DetailRow label={t("State")} value={t(selectedChannel.reason && !selectedChannel.ready && selectedChannel.channelId !== "0-0.pro" ? selectedChannel.reason : providerStatus(selectedChannel).label)} />
                     <DetailRow label={t("Provider ID")} value={selectedChannel.channelId} mono />
                     <DetailRow label={t("Type")} value={channelKind(selectedChannel)} />
                     <DetailRow label={t("Models endpoint")} value={selectedChannel.modelsUrl || "—"} mono />
@@ -666,13 +740,18 @@ export default function ApiKeysPage() {
                     </div>
                   </div>
                   {selectedChannel.canClearKey ? (
-                    <Button type="button" size="sm" variant="secondary" disabled={loading || saving} onClick={() => void clearKey()}>
-                      {t("Remove Key")}
+                    <Button type="button" size="sm" variant="secondary" disabled={loading || saving} onClick={(event) => void clearKey(event.currentTarget)}>
+                      {t(selectedChannel.channelId === "0-0.pro" ? "Disconnect" : "Remove Key")}
                     </Button>
                   ) : null}
                 </div>
 
-                {selectedChannel.canSetKey ? (
+                {selectedChannel.channelId === "0-0.pro" ? (
+                  <div className="flex flex-wrap items-center gap-3">
+                    {connectButton}
+                    <a className="text-sm underline" href="https://0-0.pro/keys" target="_blank" rel="noreferrer">{t("Manage keys on 0-0")}</a>
+                  </div>
+                ) : selectedChannel.canSetKey ? (
                   <div className="grid gap-2">
                     <label htmlFor="selected-channel-api-key" className="text-xs font-medium text-muted-foreground">
                       {t("New API key")}
