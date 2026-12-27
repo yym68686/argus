@@ -28,6 +28,7 @@ class RuntimeTests(unittest.TestCase):
         shared = (ROOT / manifest["env_file"]).read_text()
         self.assertFalse(any(line.strip() and not line.lstrip().startswith("#") for line in shared.splitlines()))
         self.assertEqual(services["runtime"]["network_mode"], "internal")
+        self.assertEqual(services["telegram-bot"]["network_mode"], "internal")
         self.assertEqual(services["runtime"]["port"], 7777)
         self.assertEqual(services["gateway"]["env"]["ARGUS_FUGUE_RUNTIME_NETWORK_POLICY"], "required")
         for suffix in ("WORKSPACE_STORAGE_CLASS", "WORKSPACE_STORAGE_MODE", "RUNTIME_ID"):

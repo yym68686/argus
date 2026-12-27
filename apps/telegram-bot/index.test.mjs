@@ -2,11 +2,28 @@ import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { once } from "node:events";
 import { WebSocketServer } from "ws";
-import { chat, handler, listener, splitText } from "./index.mjs";
+import { chat, handler, pollOnce, receivePrivately, splitText } from "./index.mjs";
 
 const privateUpdate = { update_id: 55, message: { from: { id: 1 }, chat: { id: 1, type: "private" }, text: "Hi" } };
 
-test("webhook authenticates requests, ignores public chats and mismatched senders", async (t) => {
+test("release only the bot's own old webhook, preserving pending messages", async () => {
+  const env = { FUGUE_APP_URL: "https://bot.example.test" };
+  let url = "https://other.example.test/telegram/webhook";
+  const calls = [];
+  async function api(method, data) {
+    if (method === "getWebhookInfo") return { url };
+    calls.push([method, data]);
+    url = "";
+  }
+  await assert.rejects(receivePrivately(api, env), /unexpected webhook/);
+  assert.equal(calls.length, 0);
+  url = env.FUGUE_APP_URL + "/telegram/webhook";
+  await receivePrivately(api, env);
+  await receivePrivately(api, env);
+  assert.deepEqual(calls, [["deleteWebhook", { drop_pending_updates: false }]]);
+});
+
+test("long polling advances offsets without executing old, repeated or non-private messages", async () => {
   const calls = [];
   const handle = handler({
     gateway: async (data) => {
@@ -15,27 +32,26 @@ test("webhook authenticates requests, ignores public chats and mismatched sender
     },
     send: async () => {},
   });
-  const server = listener("fixture", handle, () => true);
-  server.listen(0, "127.0.0.1");
-  t.after(() => server.close());
-  await once(server, "listening");
-  const url = "http://127.0.0.1:" + server.address().port + "/telegram/webhook";
-  const post = (secret, data) =>
-    fetch(url, { method: "POST", headers: { "x-telegram-bot-api-secret-token": secret }, body: JSON.stringify(data) });
-  assert.equal((await post("invalid", privateUpdate)).status, 403);
-  for (const chat of [
-    { id: 1, type: "group" },
-    { id: 2, type: "private" },
-  ])
-    assert.equal(
-      (await post("fixture", { ...privateUpdate, message: { ...privateUpdate.message, chat } })).status,
-      200,
-    );
-  assert.equal(calls.length, 0);
-  assert.equal((await post("fixture", privateUpdate)).status, 200);
+  const batch = await pollOnce(
+    async (method, data) => {
+      assert.equal(method, "getUpdates");
+      assert.deepEqual(data, { offset: 51, timeout: 25, allowed_updates: ["message"] });
+      return [
+        [50, {}],
+        [51, { date: 1 }],
+        [52, { chat: { id: 1, type: "group" } }],
+        [53, { chat: { id: 2, type: "private" } }],
+        [55, {}],
+        [55, {}],
+      ].map(([update_id, extra]) => ({ update_id, message: { ...privateUpdate.message, ...extra } }));
+    },
+    handle,
+    51,
+    25,
+  );
+  assert.equal(batch.offset, 56);
   assert.deepEqual(calls, [{ telegramUserId: 1, updateId: 55, action: "chat" }]);
 });
-
 test("basic commands never invoke a model and do not cross workspaces", async () => {
   const calls = [],
     sent = [];

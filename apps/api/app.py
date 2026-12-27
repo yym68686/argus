@@ -2060,6 +2060,7 @@ class SessionState:
     gateway_openai_default_enabled: bool = field(default_factory=_gateway_openai_default_enabled_env)
     gateway_openai_default_source: str = field(default_factory=_gateway_openai_default_source_env)
     telegram_bot_token: Optional[str] = None
+    telegram_bot_identity: str = ""
     gateway_openai_api_key: Optional[str] = None
     gateway_openai_base_url: Optional[str] = None
 
@@ -2127,6 +2128,7 @@ class SessionStore:
                 )
             )
             state.telegram_bot_token = meta.get("telegram_bot_token") or None
+            state.telegram_bot_identity = meta.get("telegram_bot_identity") or ""
             for key, value in meta.items():
                 raw["meta", key] = value
             state.gateway_openai_api_key = meta.get("gateway_openai_api_key") or None
@@ -2181,6 +2183,7 @@ class SessionStore:
                     "gateway_openai_api_key": st.gateway_openai_api_key or "",
                     "gateway_openai_base_url": st.gateway_openai_base_url or "",
                     "telegram_bot_token": st.telegram_bot_token or "",
+                    "telegram_bot_identity": st.telegram_bot_identity,
                     "user_limits_json": json.dumps({k: v.to_json() for k, v in st.user_limits.items()}, sort_keys=True),
                 }
 
@@ -5335,7 +5338,6 @@ async def lifespan(app: FastAPI):
     app.state.sessions_lock = asyncio.Lock()
     app.state.sessions = {}
     app.state.telegram_tickets = {}
-    app.state.telegram_username = None
     app.state.session_provision_locks = {}
     app.state.manager = SessionManager(SessionStore(root / "state.db", database_url))
     app.state.usage_store = UsageLedgerStore(root / "usage.db", database_url=database_url)
@@ -5746,9 +5748,14 @@ async def new_telegram_link(request: Request):
             raise HTTPException(409, "Telegram already linked")
         st.telegram_codes[str(uid)] = LinkCode(hashlib.sha256(code.encode()).hexdigest(), expires)
 
-    await app.state.manager._store.update(issue)
+    state = await app.state.manager._store.update(issue)
+    # A gateway rollout must not erase the bot link, and switching tokens
+    # must not send a new account code to the previous bot.
+    fingerprint, _, username = state.telegram_bot_identity.partition(":")
+    if fingerprint != _telegram_fingerprint(app.state.manager):
+        username = None
     return JSONResponse(
-        {"command": "/start " + code, "expiresAtMs": expires, "username": app.state.telegram_username},
+        {"command": "/start " + code, "expiresAtMs": expires, "username": username or None},
         headers={"Cache-Control": "no-store"},
     )
 
@@ -5763,6 +5770,11 @@ async def unlink_telegram(request: Request):
 
     await app.state.manager._store.update(unlink)
     return {"ok": True}
+
+
+def _telegram_fingerprint(manager):
+    token = manager.get_effective_telegram_bot_token() or ""
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def _telegram_auth(request):
@@ -5817,7 +5829,11 @@ async def telegram_bridge(request: Request, body: dict = Body(...)):
         username = str(body.get("username") or "")
         if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", username):
             raise HTTPException(400, "Invalid Telegram username")
-        app.state.telegram_username = username
+
+        def remember_bot(st):
+            st.telegram_bot_identity = _telegram_fingerprint(manager) + ":" + username
+
+        await manager._store.update(remember_bot)
         return {"ok": True}
     tid = body.get("telegramUserId")
     update = body.get("updateId")

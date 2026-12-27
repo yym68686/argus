@@ -242,6 +242,7 @@ class LifecycleTests(unittest.TestCase):
 
         self.assertEqual(send("list", tid=uid).status_code, 403)
         self.assertEqual(send("ready", username="fixture_bot").status_code, 200)
+        self.client.portal.call(self.manager._store.load)
         invitation = self.client.post("/me/telegram-link", headers=auth).json()
         self.assertEqual(invitation["username"], "fixture_bot")
         code = invitation["command"].split()[1]

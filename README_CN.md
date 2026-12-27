@@ -38,7 +38,7 @@ Argus 不再运行 Agent 调度器，不包含 heartbeat、cron、system event�
 
 `ARGUS_OPENAI_TOKEN` 或 `ARGUS_TOKEN` 用于派生 Session 级模型代理令牌，真实模型密钥只绑定到网关。对外开放共享模型前，建议设置邀请码或关闭注册。
 
-启用 `telegram-bot` 时，将同一个 `ARGUS_TOKEN` 私下绑定到网关和 Bot，在网关配置 `TELEGRAM_BOT_TOKEN`。数据库中可读取的原有 Bot 令牌优先。单独给 Bot 绑定所需变量，避免传入模型和 Fugue 凭据。Bot 使用清单中的内网网关地址，在自己的 HTTPS 域名 `FUGUE_APP_URL` 下注册 `/telegram/webhook`。也可用 `TELEGRAM_WEBHOOK_URL` 指定完整地址。已有回调指向其他地址时会停止注册。网关和 Bot 各使用一个副本，先升级网关。一次性连接票据在网关内存中保留 45 秒。无需 TG 时只部署核心服务。
+启用 `telegram-bot` 时，将同一个 `ARGUS_TOKEN` 私下绑定到网关和 Bot，在网关配置 `TELEGRAM_BOT_TOKEN`。数据库中可读取的原有 Bot 令牌优先。单独给 Bot 绑定所需变量，避免传入模型和 Fugue 凭据。Bot 使用内网网关，通过 Telegram 长轮询主动收取消息，无需公网回调。升级时只解除与旧版 `FUGUE_APP_URL` 下的 `/telegram/webhook` 或显式配置的 `TELEGRAM_WEBHOOK_URL` 完全匹配的回调。切换时保留待投递更新。超过 30 分钟的旧消息不再执行，避免误触发任务。网关和 Bot 各使用一个副本，先升级网关。一次性连接票据在网关内存中保留 45 秒。无需 TG 时只部署核心服务。
 
 在 `apps/telegram-bot` 执行 `npm ci && npm test`。运行 `tests/codex_smoke.py` 时设置 `ARGUS_TEST_TELEGRAM=1` 可在本地使用模拟模型和真实 Codex 进程验证两轮 TG 聊天，无需向 Telegram 发消息。
 

@@ -1,10 +1,9 @@
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import WebSocket from "ws";
 
-const webhook = "/telegram/webhook";
 const commands = [
   ["sessions", "查看我的会话"],
   ["use", "切换会话 /use 会话ID"],
@@ -159,6 +158,8 @@ export function handler({ gateway, send, wsUrl, turn = chat }) {
       !Number.isSafeInteger(updateId)
     )
       return;
+    // Do not execute hours-old instructions after an outage.
+    if (msg.date && Date.now() / 1000 - msg.date > 1800) return;
     const text = msg.text?.trim();
     const reply = async (value) => {
       for (const part of splitText(value)) await send(id, part);
@@ -226,32 +227,35 @@ export function handler({ gateway, send, wsUrl, turn = chat }) {
   };
 }
 
-export function listener(secret, handle, ready) {
-  return createServer(async (req, res) => {
-    const done = (status) => {
-      res.writeHead(status, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: status === 200 }));
-    };
-    if (req.method === "GET" && ["/", "/healthz", "/readyz"].includes(req.url)) return done(ready() ? 200 : 503);
-    if (req.method !== "POST" || req.url !== webhook) return done(404);
-    const actual = Buffer.from(req.headers["x-telegram-bot-api-secret-token"] || "");
-    if (!secret || actual.length !== Buffer.byteLength(secret) || !timingSafeEqual(actual, Buffer.from(secret)))
-      return done(403);
-    if (!ready()) return done(503);
-    try {
-      const chunks = [];
-      let size = 0;
-      for await (const data of req) {
-        size += data.length;
-        if (size > 1048576) return done(413);
-        chunks.push(data);
-      }
-      const update = JSON.parse(Buffer.concat(chunks));
-      done(200);
-      void handle(update).catch(() => console.warn("Telegram message delivery unavailable"));
-    } catch {
-      done(400);
-    }
+// The only public identity of the bot is its Telegram username. It needs
+// outbound HTTPS and private gateway access, with no Internet-facing webhook.
+export async function receivePrivately(api, env) {
+  const previous = await api("getWebhookInfo");
+  if (!previous.url) return;
+  const owned = env.TELEGRAM_WEBHOOK_URL || (env.FUGUE_APP_URL && new URL("/telegram/webhook", env.FUGUE_APP_URL).href);
+  if (previous.url !== owned) throw new Error("unexpected webhook destination");
+  await api("deleteWebhook", { drop_pending_updates: false });
+  if ((await api("getWebhookInfo")).url) throw new Error("webhook still active");
+}
+
+export async function pollOnce(api, handle, offset, timeout) {
+  const updates = await api("getUpdates", { offset, timeout, allowed_updates: ["message"] });
+  for (const update of updates) {
+    if (!Number.isSafeInteger(update.update_id) || update.update_id < offset) continue;
+    // Keep other chats responsive while Codex is running. The gateway
+    // records update IDs before issuing any single-use turn ticket.
+    void handle(update).catch(() => console.warn("Telegram message delivery unavailable"));
+    offset = update.update_id + 1;
+  }
+  return { offset, received: updates.length };
+}
+
+function listener(ready) {
+  return createServer((req, res) => {
+    const route = req.method === "GET" && ["/", "/healthz", "/readyz"].includes(req.url);
+    const status = !route ? 404 : ready() ? 200 : 503;
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: status === 200 }));
   });
 }
 
@@ -286,14 +290,7 @@ async function start() {
         throw Object.assign(new Error("gateway configuration"), { status: e.status });
     }
   }
-  const url = env.TELEGRAM_WEBHOOK_URL || new URL(webhook, env.FUGUE_APP_URL).href;
-  if (!token || new URL(url).protocol !== "https:" || new URL(url).pathname !== webhook)
-    throw new Error("invalid configuration");
-  const secret =
-    env.TELEGRAM_WEBHOOK_SECRET ||
-    createHash("sha256")
-      .update(token + ":" + (env.FUGUE_APP_ID || "telegram-bot"))
-      .digest("base64url");
+  if (!token) throw new Error("missing Telegram configuration");
   async function api(method, body = {}) {
     const response = await post("https://api.telegram.org/bot" + token + "/" + method, body).catch((e) => {
       throw Object.assign(new Error("Telegram " + method), { status: e.status });
@@ -302,22 +299,36 @@ async function start() {
     return response.result;
   }
   const info = await api("getMe");
-  const before = await api("getWebhookInfo");
-  if (before.url && before.url !== url) throw new Error("unexpected webhook destination");
-  let ready = false;
-  const send = (id, text) => api("sendMessage", { chat_id: id, text, link_preview_options: { is_disabled: true } });
-  const server = listener(secret, handler({ gateway, send, wsUrl: env.ARGUS_GATEWAY_WS_URL }), () => ready);
-  server.listen(Number(env.PORT || 8080), "0.0.0.0");
-  await api("setWebhook", { url, secret_token: secret, allowed_updates: ["message"], drop_pending_updates: false });
+  if (!info.is_bot) throw new Error("expected a Telegram bot");
+  await receivePrivately(api, env);
   await api("setMyCommands", { commands });
-  const after = await api("getWebhookInfo");
-  if (after.url !== url || !info.is_bot) throw new Error("webhook verification failed");
   await gateway({ action: "ready", username: info.username });
-  ready = true;
-  console.log(
-    "Telegram ready",
-    JSON.stringify({ username: info.username, pending: after.pending_update_count, webhookVerified: true }),
-  );
+  const send = (id, text) => api("sendMessage", { chat_id: id, text, link_preview_options: { is_disabled: true } });
+  const handle = handler({ gateway, send, wsUrl: env.ARGUS_GATEWAY_WS_URL });
+  let healthyAt = 0;
+  listener(() => Date.now() - healthyAt < 90000).listen(Number(env.PORT || 8080), "0.0.0.0");
+  let offset = 0,
+    failures = 0;
+  for (;;) {
+    try {
+      const batch = await pollOnce(api, handle, offset, healthyAt ? 25 : 0);
+      offset = batch.offset;
+      if (!healthyAt)
+        console.log(
+          "Telegram ready",
+          JSON.stringify({ username: info.username, delivery: "getUpdates", received: batch.received }),
+        );
+      else if (failures) console.log("Telegram receiving again");
+      healthyAt = Date.now();
+      failures = 0;
+    } catch (e) {
+      if (e.status === 401 || e.status === 403) throw e;
+      if (!failures++) console.warn("Telegram receiving interrupted", e.status || "network");
+      // A rolling deployment can briefly have two receivers. Give the
+      // replacement time to become ready before requesting another batch.
+      await sleep(e.status === 409 ? 30000 : Math.min(30000, 1000 * 2 ** Math.min(failures, 5)));
+    }
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
