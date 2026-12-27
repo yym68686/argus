@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 
 import type { ConfirmOptions } from "@/components/confirm-dialog";
 import { deleteAdminSession, fetchAdminSessions, fetchSessionDeletions, type AdminSessionRow } from "@/lib/admin";
 import { deleteMySession, fetchMySessions } from "@/lib/self";
+import { GatewayHttpError } from "@/lib/gateway";
 import { translateNow } from "@/lib/i18n";
 import { toast } from "./notifications";
 
@@ -16,11 +17,35 @@ interface SessionDeletionOptions {
   loading: boolean;
 }
 
+function interrupted(error: unknown) {
+  return error instanceof TypeError || (error instanceof GatewayHttpError && [408, 502, 503, 504].includes(error.status));
+}
+
+// A missing job in deletionsOnly could mean either "never accepted" or
+// "already finished". Only retry a full inventory read, never the mutation.
+async function readAfterDisconnect(wsUrl: string, admin: boolean, signal: AbortSignal) {
+  const list = admin ? fetchAdminSessions : fetchMySessions;
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
+  for (const delay of [0, 750, 2000, 4000]) {
+    if (delay) await new Promise((resolve) => window.setTimeout(resolve, delay));
+    if (deadline.aborted) break;
+    try {
+      const result = await list(wsUrl, deadline);
+      if (Array.isArray(result.sessions)) return result.sessions;
+    } catch (error) {
+      if (deadline.aborted) break;
+      if (!interrupted(error)) throw error;
+    }
+  }
+}
+
 export function useSessionDeletion({ wsUrl, admin = false, sessions, setSessions, confirm, loading }: SessionDeletionOptions) {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const pending = useRef(new Map<string, string | undefined>());
-  const list = admin ? fetchAdminSessions : fetchMySessions;
+  const active = useRef<AbortController | null>(null);
   const remove = admin ? deleteAdminSession : deleteMySession;
+
+  useEffect(() => () => active.current?.abort(), [wsUrl, admin]);
 
   useEffect(() => {
     if (!sessions) return;
@@ -86,35 +111,54 @@ export function useSessionDeletion({ wsUrl, admin = false, sessions, setSessions
       confirmLabel: "Delete session",
       tone: "destructive",
     }, trigger);
-    if (!confirmed) return false;
+    if (!confirmed || active.current) return false;
 
+    const controller = new AbortController();
+    active.current = controller;
     setDeletingId(id);
     try {
-      const result = await remove(wsUrl, id, session.containerId);
-      if (result.ok !== true) throw new Error("The gateway returned an unexpected response.");
+      const result = await remove(wsUrl, id, session.containerId).catch((error: unknown) => {
+        if (!interrupted(error)) throw error;
+      });
+      if (controller.signal.aborted) return false;
+      if (result?.ok !== true || (result.sessionId && result.sessionId !== id)) {
+        toast.info("No deletion confirmation. Checking session status…");
+        const rows = await readAfterDisconnect(wsUrl, admin, controller.signal);
+        if (controller.signal.aborted) return false;
+        if (!rows) {
+          toast.error("Cannot reach the gateway to confirm deletion. Refresh when connected.");
+          return false;
+        }
+        setSessions(rows);
+        const current = rows.find((row) => row.sessionId === id);
+        if (!current) {
+          toast.info("The session is no longer listed.");
+          return true;
+        }
+        if (current.containerId !== session.containerId) {
+          toast.error("The session container changed. Refresh before deleting.");
+        } else if (current.status === "deleting") {
+          return true;
+        } else if (current.status === "delete_failed") {
+          toast.error(translateNow("Could not delete session {0}. You can retry.", id));
+        } else {
+          toast.error("The session is still listed with no deletion in progress. You can retry.");
+        }
+        return false;
+      }
       if (result.status === "deleting") {
         setSessions((rows) => rows?.map((row) => row.sessionId === id && row.containerId === session.containerId
           ? { ...row, status: "deleting" } : row) ?? null);
       } else {
-        setSessions((rows) => rows?.filter((row) => row.sessionId !== id) ?? null);
+        setSessions((rows) => rows?.filter((row) => row.sessionId !== id || row.containerId !== session.containerId) ?? null);
         toast.success("Session deleted");
       }
       return true;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (error instanceof TypeError || /504|gateway time[- ]?out/i.test(message)) {
-        toast.error("Deletion could not be confirmed. Check the session status before retrying.");
-        try {
-          const result = await list(wsUrl);
-          if (Array.isArray(result.sessions)) setSessions(result.sessions);
-        } catch {
-          // Preserve the last known state when both requests fail.
-        }
-      } else {
-        toast.error(message);
-      }
+      if (!controller.signal.aborted) toast.error(error instanceof Error ? error.message : String(error));
       return false;
     } finally {
+      active.current = null;
       setDeletingId(null);
     }
   }

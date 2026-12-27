@@ -201,6 +201,12 @@ export function buildGatewayHeaders(wsUrl: string, extra?: HeadersInit): Headers
   return headers;
 }
 
+export class GatewayHttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 export async function gatewayFetchJson<T>(wsUrl: string, path: string, init?: RequestInit): Promise<T> {
   const base = httpBaseFromWsUrl(wsUrl);
   if (!base) throw new Error("Gateway URL is not configured");
@@ -216,7 +222,7 @@ export async function gatewayFetchJson<T>(wsUrl: string, path: string, init?: Re
   const text = await resp.text();
   const payload = text ? safeParseJson(text) : null;
   if (!resp.ok) {
-    throw new Error(summarizeHttpFailure(resp, text));
+    throw new GatewayHttpError(resp.status, summarizeHttpFailure(resp, text));
   }
   return (payload as T) ?? ({} as T);
 }

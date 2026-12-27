@@ -146,6 +146,99 @@ test("fleet waits for confirmation and allows retry when container deletion fail
   expect(requests).toBe(1);
 });
 
+test("fleet rechecks an unowned runtime after both the delete and first read lose connection", async ({ page }) => {
+  await setup(page);
+  const target = { sessionId: "warm", name: "argus-session-warm", containerId: "app-warm", ownerUserId: null, status: "deployed" };
+  let deletes = 0;
+  let checks = 0;
+  await page.route("**/admin/sessions", (route) => {
+    if (deletes && ++checks === 1) return route.abort("connectionrefused");
+    return route.fulfill({ json: { sessions: [target] } });
+  });
+  await page.route("**/admin/sessions/warm?*", (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    expect(new URL(route.request().url()).searchParams.get("expectedContainerId")).toBe(target.containerId);
+    deletes++;
+    return route.abort("connectionrefused");
+  });
+  await page.goto("/session-fleet");
+  const button = page.getByRole("button", { name: "Delete argus-session-warm" });
+  await button.click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete session" }).click();
+  await expect(page.getByText("The session is still listed with no deletion in progress. You can retry.")).toBeVisible();
+  await expect(button).toBeEnabled();
+  await expect(page.getByText("Session deleted", { exact: true })).toHaveCount(0);
+  expect(checks).toBe(2);
+  expect(deletes).toBe(1);
+});
+
+test("a lost acceptance response resumes personal deletion tracking without replay", async ({ page }) => {
+  await setup(page, false);
+  const target = { sessionId: "old", name: "Old runtime", containerId: "app-old" };
+  let deletes = 0;
+  let polls = 0;
+  await page.route("**/sessions", (route) => route.fulfill({ json: {
+    sessions: [{ ...target, status: deletes ? "deleting" : "deployed" }],
+  } }));
+  await page.route("**/sessions/old?*", (route) => {
+    deletes++;
+    return route.fulfill({ status: 502, body: "upstream unavailable" });
+  });
+  await page.route("**/sessions?deletionsOnly=true", (route) => {
+    polls++;
+    return route.fulfill({ json: { sessions: [] } });
+  });
+  await page.goto("/my-sessions");
+  await page.getByRole("button", { name: "Delete Old runtime" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete session" }).click();
+  await expect(page.getByText("Session deleted", { exact: true })).toBeVisible();
+  await expect(page.getByText("Old runtime")).toHaveCount(0);
+  expect(polls).toBe(1);
+  expect(deletes).toBe(1);
+});
+
+test("an ambiguous delete never removes a replacement with the same session ID", async ({ page }) => {
+  await setup(page);
+  let deletes = 0;
+  await page.route("**/admin/sessions", (route) => route.fulfill({ json: { sessions: [
+    { sessionId: "same", name: deletes ? "New runtime" : "Old runtime", containerId: deletes ? "new" : "old", status: "deployed" },
+  ] } }));
+  await page.route("**/admin/sessions/same?*", (route) => {
+    deletes++;
+    return route.fulfill({ status: 504, json: { detail: "upstream unavailable" } });
+  });
+  await page.goto("/session-fleet");
+  await page.getByRole("button", { name: "Delete Old runtime" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete session" }).click();
+  await expect(page.getByRole("button", { name: "Delete New runtime" })).toBeEnabled();
+  await expect(page.getByText("Session deleted", { exact: true })).toHaveCount(0);
+  expect(deletes).toBe(1);
+});
+
+test("a sustained outage leaves the last known fleet intact and releases the controls", async ({ page }) => {
+  await setup(page);
+  let deletes = 0;
+  let checks = 0;
+  await page.route("**/admin/sessions", (route) => {
+    if (!deletes) return route.fallback();
+    checks++;
+    return route.abort("connectionrefused");
+  });
+  await page.route("**/admin/sessions/session-a?*", (route) => {
+    deletes++;
+    return route.abort("connectionrefused");
+  });
+  await page.goto("/session-fleet");
+  const button = page.getByRole("button", { name: "Delete Demo session" });
+  await button.click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete session" }).click();
+  await expect(page.getByText("Cannot reach the gateway to confirm deletion. Refresh when connected.")).toBeVisible({ timeout: 14000 });
+  await expect(button).toBeEnabled();
+  await expect(page.getByText("Session deleted", { exact: true })).toHaveCount(0);
+  expect(checks).toBe(4);
+  expect(deletes).toBe(1);
+});
+
 test("an unconfirmed delete stays in the personal list and a reload restores pending cleanup", async ({ page }) => {
   await setup(page, false);
   await page.setViewportSize({ width: 360, height: 780 });
