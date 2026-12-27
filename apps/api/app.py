@@ -19,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
@@ -3471,14 +3471,34 @@ class SessionManager:
         return session_id in st.blocked or bool(record and record.deleting)
 
     async def reserve_session(self, sid, user_id):
+        def quota(state):
+            limits = state.user_limits.get(str(user_id)) or PersistedUserLimits()
+            return limits.max_agents or _developer_max_managed_sessions()
+
+        # Local ownership is an upper bound. Only consult Fugue when historical
+        # bindings could cause a refusal, and never hold the store lock over I/O.
+        before = self._store.state
+        missing = set()
+        if user_id:
+            owned = self.list_session_ids_for_user(user_id=user_id)
+            limit = quota(before)
+            if limit and len(owned) >= limit:
+                present = {row["sessionId"] for row in await _list_managed_sessions()}
+                missing = set(owned) - present
+
         def reserve(state):
             if sid in state.sessions or sid in state.blocked or self.get_agent_for_session(sid):
                 raise ValueError("Session already exists")
             if user_id:
-                limit = (
-                    state.user_limits.get(str(user_id)) or PersistedUserLimits()
-                ).max_agents or _developer_max_managed_sessions()
-                if limit and limit > 0 and len(self.list_session_ids_for_user(user_id=user_id)) >= limit:
+                # Keep reservations and any bindings added or changed during discovery.
+                limit = quota(state)
+                used = 0
+                for key in self.list_session_ids_for_user(user_id=user_id):
+                    record = state.sessions.get(key)
+                    if key in missing and record == before.sessions.get(key) and not (record and record.provisioning):
+                        continue
+                    used += 1
+                if limit and used >= limit:
                     raise PermissionError("Managed session quota exceeded")
             mirror = _resolve_workspace_mirror_root_for_session(sid)
             if mirror is not None and (mirror.exists() or mirror.is_symlink()):
@@ -6113,7 +6133,21 @@ async def admin_delete_session(session_id: str, request: Request):
     return await _delete_session(session_id, request, admin=True)
 
 
-def _user_summary(manager, user, usage):
+async def _session_counts_by_owner() -> Optional[Counter[Optional[int]]]:
+    # Use the same pinned identities and visibility rules as the session directory.
+    # A missing inventory must not turn every user's count into a misleading zero.
+    try:
+        rows = await asyncio.wait_for(_list_managed_sessions(), timeout=5)
+    except (RuntimeError, asyncio.TimeoutError) as exc:
+        log.warning("Session counts unavailable: %s", type(exc).__name__)
+        return None
+    manager = app.state.manager
+    return Counter(
+        manager.get_owner_user_id_for_session(row["sessionId"]) for row in rows if row.get("status") != "deleting"
+    )
+
+
+def _user_summary(manager, user, usage, counts):
     uid = user.user_id
     limits = manager._store.state.user_limits.get(str(uid)) or PersistedUserLimits()
     state = manager._get_user_channel_state_for_user(user_id=uid)
@@ -6123,7 +6157,7 @@ def _user_summary(manager, user, usage):
         "banned": limits.banned,
         "maxSessions": limits.max_agents,
         "defaultMaxSessions": _developer_max_managed_sessions(),
-        "sessionCount": len(manager.list_session_ids_for_user(user_id=uid)),
+        "sessionCount": counts[uid] if counts is not None else None,
         "gatewayAccess": manager._builtin_channel_access_override_for_user_state(
             user_state=state, channel_id=CHANNEL_ID_GATEWAY
         )
@@ -6137,10 +6171,13 @@ def _user_summary(manager, user, usage):
 async def admin_users(request: Request):
     _http_require_admin(request)
     manager = app.state.manager
-    usage = await asyncio.to_thread(app.state.usage_store.summarize_by_user, since_ms=_now_ms() - 86400000)
+    usage, counts = await asyncio.gather(
+        asyncio.to_thread(app.state.usage_store.summarize_by_user, since_ms=_now_ms() - 86400000),
+        _session_counts_by_owner(),
+    )
     return {
         "ok": True,
-        "users": [_user_summary(manager, user, usage) for user in manager._store.state.console_users.values()],
+        "users": [_user_summary(manager, user, usage, counts) for user in manager._store.state.console_users.values()],
     }
 
 
@@ -6148,17 +6185,17 @@ async def admin_users(request: Request):
 async def admin_overview(request: Request):
     _http_require_admin(request)
     manager = app.state.manager
-    day = await asyncio.to_thread(app.state.usage_store.summarize, since_ms=_now_ms() - 86400000)
+    day, counts = await asyncio.gather(
+        asyncio.to_thread(app.state.usage_store.summarize, since_ms=_now_ms() - 86400000),
+        _session_counts_by_owner(),
+    )
     state = manager._store.state
     return {
         "ok": True,
         "version": ARGUS_VERSION,
         "totals": {
             "userCount": len(state.console_users),
-            "sessionCount": len(
-                {sid for sid in state.sessions if sid not in state.blocked}
-                | {a.session_id for a in state.agents.values() if a.session_id not in state.blocked}
-            ),
+            "sessionCount": counts.total() if counts is not None else None,
             "channelCount": len(CHANNEL_IDS_BUILTIN)
             + sum(len(s.custom_channels) for s in state.user_channels.values()),
         },
@@ -7353,7 +7390,11 @@ def _fugue_list_apps_sync(cfg: FugueProvisionConfig) -> list[dict[str, Any]]:
         expected_statuses=(200,),
     )
     apps = payload.get("apps") if isinstance(payload, dict) else None
-    return [app for app in apps if isinstance(app, dict)] if isinstance(apps, list) else []
+    if not isinstance(apps, list) or not all(
+        isinstance(item, dict) and all(item.get(key) for key in ("id", "project_id", "name")) for item in apps
+    ):
+        raise RuntimeError("Invalid Fugue application inventory")
+    return [item for item in apps if _fugue_app_status(item).get("phase") != "deleted"]
 
 
 def _fugue_extract_session_id_from_app_name(prefix: str, app_name: Any) -> str:

@@ -187,6 +187,72 @@ class LifecycleTests(unittest.TestCase):
         )
         self.assertEqual(self.client.get("/auth/me", headers=member).status_code, 401)
 
+    def test_admin_counts_match_visible_sessions_not_historical_bindings(self):
+        uid, auth = self.register()
+        member, _ = self.register("member@example.test")
+        state = self.manager._store.state
+        for i in range(13):
+            sid = f"{i:012x}"
+            state.agents[sid] = gateway.PersistedAgentRuntime(sid, sid, "/workspace", 1, owner_user_id=uid)
+            if i < 5:
+                state.sessions[sid] = gateway.SessionRecord(owner_user_id=uid)
+        state.agents["active"] = gateway.PersistedAgentRuntime("active", SID, "/workspace", 1, owner_user_id=member)
+        state.sessions[OTHER] = gateway.SessionRecord(owner_user_id=uid, runtime_app_id="app_replaced")
+        rows = [
+            {"sessionId": SID, "containerId": APP_ID, "status": "disabled"},
+            {"sessionId": OTHER, "containerId": "app_new", "status": "deployed"},
+        ]
+        with patch.object(gateway, "_fugue_list_argus_sessions_sync", return_value=rows) as inventory:
+            users = self.client.get("/admin/users", headers=auth).json()["users"]
+            self.assertEqual({u["userId"]: u["sessionCount"] for u in users}, {uid: 0, member: 1})
+            inventory.assert_called_once_with()
+            self.assertEqual(self.client.get("/admin/overview", headers=auth).json()["totals"]["sessionCount"], 1)
+            inventory.return_value = []
+            self.assertEqual(self.client.get("/admin/overview", headers=auth).json()["totals"]["sessionCount"], 0)
+        self.assertEqual(len(state.agents), 14)
+
+    def test_admin_counts_keep_failed_deletions_and_exclude_pending_ones(self):
+        uid, auth = self.register_and_bind()
+        self.manager._store.state.sessions[SID] = gateway.SessionRecord(owner_user_id=uid, deletion_app_ids=(APP_ID,))
+        self.manager._store.state.sessions[OTHER] = gateway.SessionRecord(
+            owner_user_id=uid, deletion_app_ids=("app_unknown",), deletion_failed=True
+        )
+        self.assertEqual(self.client.get("/admin/users", headers=auth).json()["users"][0]["sessionCount"], 1)
+        self.assertEqual(self.client.get("/admin/overview", headers=auth).json()["totals"]["sessionCount"], 1)
+
+    def test_missing_inventory_never_looks_empty_or_grants_extra_capacity(self):
+        uid, auth = self.register_and_bind()
+        with (
+            patch.object(gateway, "_fugue_list_argus_sessions_sync", side_effect=RuntimeError("offline")),
+            patch.dict(os.environ, {"ARGUS_USER_MAX_MANAGED_SESSIONS": "1"}),
+        ):
+            self.assertIsNone(self.client.get("/admin/users", headers=auth).json()["users"][0]["sessionCount"])
+            self.assertIsNone(self.client.get("/admin/overview", headers=auth).json()["totals"]["sessionCount"])
+            with self.assertRaises(RuntimeError):
+                self.client.portal.call(self.manager.reserve_session, OTHER, uid)
+            self.assertNotIn(OTHER, self.manager._store.state.sessions)
+
+    def test_stale_agent_does_not_consume_quota_but_concurrent_reservations_do(self):
+        uid, _ = self.register()
+        self.manager._store.state.agents["old"] = gateway.PersistedAgentRuntime(
+            "old", "000000000001", "/workspace", 1, owner_user_id=uid
+        )
+
+        async def race():
+            return await asyncio.gather(
+                self.manager.reserve_session(SID, uid), self.manager.reserve_session(OTHER, uid), return_exceptions=True
+            )
+
+        with (
+            patch.dict(os.environ, {"ARGUS_USER_MAX_MANAGED_SESSIONS": "1"}),
+            patch.object(gateway, "_fugue_list_argus_sessions_sync", return_value=[]),
+        ):
+            results = self.client.portal.call(race)
+            self.assertEqual(results.count(None), 1)
+            self.assertEqual(sum(isinstance(r, PermissionError) for r in results), 1)
+            self.assertEqual(len(self.manager._store.state.sessions), 1)
+            self.assertIn("old", self.manager._store.state.agents)
+
     def test_session_limits_and_channels_persist(self):
         uid, auth = self.register_and_bind()
         self.assertEqual(

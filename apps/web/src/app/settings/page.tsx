@@ -22,7 +22,7 @@ import {
   updateGatewayApiAccessSettings,
   updateGatewayApiSettings,
 } from "@/lib/admin";
-import { formatInt } from "@/lib/format";
+import { formatInt, formatSessionCount } from "@/lib/format";
 import { gatewayFetchJson, useGatewayWsUrlState } from "@/lib/gateway";
 import { cn } from "@/lib/utils";
 
@@ -258,7 +258,7 @@ function AdminSettingsPage() {
             >
             {!overview ? <Unavailable loading={loading} /> : <div className="grid min-w-0 grid-cols-2 gap-4">
               <Fact label="Users" value={formatInt(overview.totals.userCount)} />
-              <Fact label="Sessions" value={formatInt(overview.totals.sessionCount)} />
+              <Fact label="Sessions" value={formatSessionCount(overview.totals.sessionCount)} />
               <Fact label="Channels" value={formatInt(overview.totals.channelCount)} />
               <Fact label="24h requests" value={formatInt(overview.usage24h.requestCount)} />
               <Fact label="24h tokens" value={formatInt(overview.usage24h.totalTokens)} />

@@ -20,6 +20,8 @@ To choose a ready provider, POST to `/me/channels/<channelId>/select`. For 0-0, 
 
 Use the account's `isAdmin` flag to display administration links. Admins can list `/admin/users`, `/admin/usage`, `/admin/overview` and `/admin/sessions`. A DELETE on `/admin/sessions/<id>` must include the exact `expectedContainerId` from the list. Developer keys cannot access console administration. Treat 401 as a sign-in failure, 403 as insufficient permission and 409 as a reason to refresh state before making changes.
 
+`sessionCount` on each admin user and in overview totals counts current sessions in the directory, including disabled sessions and failed deletions. Pending deletions appear separately. The overview also includes unowned sessions. Display `null` as unavailable when the inventory cannot be read. A zero means the inventory was read successfully.
+
 ## Open a workspace
 
 List owned Sessions with `GET /sessions` and read the `sessions` array. A WebSocket connection to `/ws` without a Session ID creates a new persistent workspace. Reuse a saved ID to reconnect. Browser clients can supply a URL-encoded token in the query when headers are unavailable.

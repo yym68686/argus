@@ -82,6 +82,17 @@ class DatabaseConfigTests(unittest.TestCase):
 
 
 class FugueApiHelperTests(unittest.TestCase):
+    def test_only_valid_inventory_can_confirm_absence(self):
+        with mock.patch.object(argus_app, "_fugue_request_json_sync") as request:
+            cfg = mock.Mock(tenant_id="", project_id="fixture")
+            for payload in (None, {}, {"apps": None}, {"apps": [None]}, {"apps": [{"name": "missing-id"}]}):
+                request.return_value = payload
+                with self.assertRaisesRegex(RuntimeError, "inventory"):
+                    argus_app._fugue_list_apps_sync(cfg)
+            disabled = {"id": "live", "name": "disabled", "project_id": "fixture", "status": {"phase": "disabled"}}
+            request.return_value = {"apps": [disabled, {**disabled, "id": "old", "status": {"phase": "deleted"}}]}
+            self.assertEqual(argus_app._fugue_list_apps_sync(cfg), [disabled])
+
     def _base_fugue_env(self, **overrides):
         env = {
             "ARGUS_FUGUE_BASE_URL": "https://fugue.invalid",

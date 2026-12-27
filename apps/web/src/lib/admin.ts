@@ -58,7 +58,7 @@ export interface AdminUserSummary {
   telegramProfile?: AdminTelegramProfile | null;
   isAdmin: boolean;
   banned: boolean;
-  sessionCount: number;
+  sessionCount: number | null;
   lastLoginAtMs?: number | null;
   maxSessions: number | null;
   defaultMaxSessions: number | null;
@@ -72,7 +72,7 @@ export interface AdminOverviewResponse {
   version: string;
   totals: {
     userCount: number;
-    sessionCount: number;
+    sessionCount: number | null;
     channelCount: number;
   };
   usage24h: UsageSummary;

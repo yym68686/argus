@@ -4,7 +4,7 @@ import { Ban, KeyRound, RefreshCw, Server, Users } from "lucide-react";
 import { useT } from "@/lib/i18n";
 import { useGatewayWsUrlState, gatewayFetchJson } from "@/lib/gateway";
 import { fetchAdminUsers, updateAdminUserBan, updateAdminUserLimits, type AdminUserSummary as User } from "@/lib/admin";
-import { formatInt, formatWhen } from "@/lib/format";
+import { formatInt, formatSessionCount, formatWhen } from "@/lib/format";
 import { useConfirmDialog } from "@/components/confirm-dialog";
 import { ConsoleShell } from "@/components/console-shell";
 import { Badge, EmptyState, InlineError, Fact } from "@/components/console-primitives";
@@ -28,6 +28,9 @@ export default function UsersPage() {
   const [limit, setLimit] = useState("");
   const [access, setAccess] = useState("");
   const selected = users.find((row) => row.userId === target);
+  const sessionTotal = users.reduce<number | null>(
+    (sum, user) => sum == null || user.sessionCount == null ? null : sum + user.sessionCount, 0,
+  );
   const refresh = useCallback(async () => {
     try {
       setUsers((await fetchAdminUsers(url)).users);
@@ -104,7 +107,7 @@ export default function UsersPage() {
       numeric: true,
       secondary: true,
       value: (r) => r.sessionCount,
-      render: (r) => formatInt(r.sessionCount),
+      render: (r) => formatSessionCount(r.sessionCount),
     },
     {
       key: "tokens",
@@ -155,7 +158,7 @@ export default function UsersPage() {
         unavailable={!!error && !users.length}
         items={[
           { label: "Users", value: formatInt(users.length), icon: <Users /> },
-          { label: "Sessions", value: formatInt(users.reduce((a, b) => a + b.sessionCount, 0)), icon: <Server /> },
+          { label: "Sessions", value: formatSessionCount(sessionTotal), icon: <Server /> },
           {
             label: "API keys",
             value: formatInt(users.reduce((a, b) => a + b.developerApiKeyCount, 0)),
@@ -196,7 +199,7 @@ export default function UsersPage() {
             <div className="info-grid">
               <Fact label="User ID" value={String(selected.userId)} />
               <Fact label="Last sign-in" value={formatWhen(selected.lastLoginAtMs)} />
-              <Fact label="Sessions" value={formatInt(selected.sessionCount)} />
+              <Fact label="Sessions" value={formatSessionCount(selected.sessionCount)} />
               <Fact label="24h tokens" value={formatInt(selected.usage24h.totalTokens)} />
               <Fact label="Telegram" value={String(selected.telegramProfile?.userId ?? "—")} />
               <Fact label="API keys" value={formatInt(selected.developerApiKeyCount)} />

@@ -83,6 +83,29 @@ async function setup(page: Page, admin = true) {
   return { errors, unknown, requests };
 }
 
+test("the user list distinguishes zero sessions from unavailable inventory across refreshes", async ({ page }) => {
+  await setup(page);
+  let sessionCount: number | null = 13;
+  await page.route("**/admin/users", (route) => route.fulfill({ json: { ok: true, users: [
+    { userId: 45, email: "past@example.org", sessionCount, usage24h: { totalTokens: 0 }, developerApiKeyCount: 0 },
+  ] } }));
+  await page.goto("/users");
+  const total = page.locator("dl div").filter({ has: page.locator("dt", { hasText: "Sessions" }) }).locator("dd");
+  const row = page.getByRole("row").filter({ hasText: "past@example.org" });
+  await expect(total).toHaveText("13");
+  for (const count of [null, 0]) {
+    sessionCount = count;
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    const expected = count == null ? "Unavailable" : "0";
+    await expect(total).toHaveText(expected);
+    await expect(row.getByRole("cell").nth(2)).toHaveText(expected);
+    await row.getByRole("button", { name: "Manage" }).click();
+    await expect(page.getByRole("dialog")).toContainText("Sessions" + expected);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
+});
+
 test("admin navigation, user limits, Telegram linking and workspace selection", async ({ page }) => {
   const { errors, unknown, requests } = await setup(page);
   const rpc = await mockWorkbench(page);

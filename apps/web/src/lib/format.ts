@@ -5,6 +5,10 @@ export function formatInt(value: number | null | undefined): string {
   return new Intl.NumberFormat(currentLocale()).format(safe);
 }
 
+export function formatSessionCount(count: number | null): string {
+  return count == null ? translateNow("Unavailable") : formatInt(count);
+}
+
 export function formatCompact(value: number | null | undefined): string {
   const safe = Number.isFinite(value) ? Number(value) : 0;
   return new Intl.NumberFormat(currentLocale(), {
