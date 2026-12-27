@@ -157,7 +157,6 @@ export interface AdminUsageResponse {
 
 export interface AdminSessionRow {
   sessionId?: string;
-  archivedFileCount?: number;
   containerId?: string;
   name?: string;
   status?: string;
@@ -245,6 +244,11 @@ export async function fetchAdminSessions(wsUrl: string, signal?: AbortSignal): P
   return gatewayFetchJson<AdminSessionsResponse>(wsUrl, "/admin/sessions", { signal });
 }
 
+export function fetchSessionDeletions(wsUrl: string, admin: boolean, signal: AbortSignal) {
+  const path = admin ? "/admin/sessions" : "/sessions";
+  return gatewayFetchJson<{ sessions: AdminSessionRow[] }>(wsUrl, path + "?deletionsOnly=true", { signal });
+}
+
 export function sessionDeletePath(sessionId: string, expectedContainerId?: string): string {
   const path = `/sessions/${encodeURIComponent(sessionId)}`;
   return expectedContainerId ? `${path}?expectedContainerId=${encodeURIComponent(expectedContainerId)}` : path;
@@ -260,6 +264,7 @@ export async function deleteAdminSession(
     `/admin${sessionDeletePath(sessionId, expectedContainerId)}`,
     {
       method: "DELETE",
+      headers: { Prefer: "respond-async" },
     },
   );
 }

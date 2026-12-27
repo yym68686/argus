@@ -12,6 +12,7 @@ import { Button } from "./controls";
 import { FormDialog } from "./form-dialog";
 import { DataTable, DirectoryTools, FilterMenu, Summary, type Column } from "./directory";
 import { stateInfo, Status } from "./status";
+import { SessionCleanup } from "./session-cleanup";
 
 export function sessionDisplayName(session: AdminSessionRow): string {
   return session.name?.trim() || session.sessionId?.trim() || session.containerId?.trim() || translateNow("Unnamed session");
@@ -30,8 +31,9 @@ interface SessionDirectoryProps {
   owner?: (session: AdminSessionRow) => string;
 }
 
-export function SessionDirectory({ sessions, unavailable, loading, deletingId, onDelete, owner }: SessionDirectoryProps) {
+export function SessionDirectory({ sessions: allSessions, unavailable, loading, deletingId, onDelete, owner }: SessionDirectoryProps) {
   const t = useT();
+  const sessions = allSessions.filter((row) => row.status !== "deleting");
   const trigger = useRef<HTMLButtonElement | null>(null);
   const [selection, setSelected] = useState<AdminSessionRow | null>(null);
   const selected = selection && sessions.find((row) => row.sessionId === selection.sessionId && row.containerId === selection.containerId);
@@ -73,12 +75,10 @@ export function SessionDirectory({ sessions, unavailable, loading, deletingId, o
   ];
   if (owner) columns.push({ key: "owner", label: "Owner", secondary: true, value: owner, render: owner });
   columns.push({ key: "actions", label: "Actions", className: "text-right", render: (row) => {
-    const deleting = row.status === "deleting" || deletingId === row.sessionId;
+    const deleting = deletingId === row.sessionId;
     const failed = row.status === "delete_failed";
     const label = identifier(row) || sessionDisplayName(row);
-    const progress = typeof row.archivedFileCount === "number"
-      ? t(row.archivedFileCount === 1 ? "{0} file archived" : "{0} files archived", formatInt(row.archivedFileCount))
-      : t("Deleting…");
+    const progress = t("Deleting…");
     return <div className="row-actions">
       {!owner && canConnectSession(row) && <Link className="text-sm font-medium text-highlight" href={"/workbench?session="+encodeURIComponent(row.sessionId!)}>{t("Open")}</Link>}
       <Button variant="ghost" className={deleting ? "text-muted-foreground disabled:opacity-100" : "text-destructive hover:bg-destructive/10 hover:text-destructive"}
@@ -100,6 +100,7 @@ export function SessionDirectory({ sessions, unavailable, loading, deletingId, o
       owner ? { label: "Owners", icon: <Users />, value: count("ownerUserId") } : { label: "Providers", icon: <Server />, value: count("provider") },
     ]} />
     <section className="panel p-4 sm:p-5" aria-label={t(owner ? "Gateway fleet" : "Your sessions")}>
+      <SessionCleanup sessions={allSessions} owner={owner} />
       <DirectoryTools label="Search sessions" query={query} onQuery={setQuery} clearLabel="Clear session search"
         matched={filtered.length} total={unavailable ? undefined : sessions.length} loading={loading && !sessions.length}>
         <FilterMenu label="Filter by status" value={filter} onChange={setStatus} options={[
@@ -115,8 +116,6 @@ export function SessionDirectory({ sessions, unavailable, loading, deletingId, o
       {selected && <div className="section-stack">
         <Status value={selected.status} />
         <div className="info-grid">
-          {selected.status === "deleting" && typeof selected.archivedFileCount === "number" &&
-            <Fact label="Files archived" value={formatInt(selected.archivedFileCount)} />}
           {owner && <Fact label="Owner" value={owner(selected)} />}
           <Fact label="Provider" value={selected.provider || "—"} />
           <Fact label="Session ID" mono value={selected.sessionId || "—"} />

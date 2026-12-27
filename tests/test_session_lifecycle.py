@@ -5,9 +5,11 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
@@ -554,10 +556,7 @@ class LifecycleTests(unittest.TestCase):
         with (
             patch.object(gateway, "_fugue_find_session_apps_sync", return_value=[{"id": "replacement"}]) as find,
             patch.object(
-                gateway, "_try_archive_running_fugue_workspace", new_callable=AsyncMock, return_value=True
-            ) as archive,
-            patch.object(
-                gateway, "_fugue_delete_session_sync", side_effect=[RuntimeError("provider unavailable"), True]
+                gateway, "_fugue_delete_session", side_effect=[RuntimeError("provider unavailable"), True]
             ) as delete,
         ):
             self.assertEqual(self.client.delete(url, headers=headers).status_code, 409)
@@ -575,9 +574,194 @@ class LifecycleTests(unittest.TestCase):
             self.client.portal.call(join_jobs)
             self.assertFalse(self.manager.model_access_allowed(SID))
             self.assertEqual(self.client.get("/sessions", headers=headers).json()["sessions"], [])
-            self.assertEqual(archive.await_count, 2)
-            self.assertEqual(delete.call_args.kwargs["expected_app_ids"], (APP_ID,))
-            self.assertEqual(delete.call_args.kwargs["archived_app_id"], APP_ID)
+            self.assertEqual(delete.call_count, 2)
+            self.assertEqual(delete.call_args.args, (SID, APP_ID))
+
+    def test_async_delete_commits_and_disconnects_before_fugue_and_replay_does_not_block(self):
+        uid, owner = self.register_and_bind()
+        _, stranger = self.register("unrelated@example.test")
+        admin = {"Authorization": "Bearer gateway-fixture", "Prefer": "respond-async"}
+        url = f"/admin/sessions/{SID}?expectedContainerId={APP_ID}"
+        entered, release = threading.Event(), threading.Event()
+        live = SimpleNamespace(runtime_id=APP_ID, close_attached_websockets=AsyncMock())
+        gateway.app.state.sessions[SID] = live
+
+        def provider_delete(cfg, sid, app_id):
+            self.assertEqual((sid, app_id), (SID, APP_ID))
+            self.assertNotIn(SID, gateway.app.state.sessions)
+            self.assertTrue(self.manager.session_deletion_pending(SID))
+            entered.set()
+            if not release.wait(4):
+                raise TimeoutError("provider test was not released")
+            return True
+
+        async def finish():
+            release.set()
+            await asyncio.gather(*list(self.manager._deletions.values()))
+
+        with (
+            patch.object(gateway, "_fugue_find_session_apps_sync") as lookup,
+            patch.object(gateway, "_fugue_list_argus_sessions_sync") as listing,
+            patch.object(gateway, "_connect_fugue_runtime") as connect,
+            patch.object(gateway, "_resolve_workspace_mirror_root_for_session") as mirror,
+            patch.object(gateway, "_fugue_request_removal_sync", side_effect=provider_delete) as delete,
+            patch.object(gateway, "_fugue_app_removed_sync", return_value=True),
+        ):
+            self.assertEqual(self.client.delete(url + "-stale", headers=admin).status_code, 409)
+            self.assertTrue(self.manager.model_access_allowed(SID))
+            try:
+                response = self.client.delete(url, headers=admin)
+                self.assertEqual(response.status_code, 202)
+                self.assertEqual(response.json()["status"], "deleting")
+                self.assertTrue(entered.wait(2))
+                live.close_attached_websockets.assert_awaited_once()
+                disk = gateway.SessionStore(self.path / "gateway" / "state.db")
+                state = self.client.portal.call(disk.load)
+                self.assertEqual(state.sessions[SID].deletion_app_ids, (APP_ID,))
+                self.assertFalse(self.manager.model_access_allowed(SID))
+                with self.assertRaises(WebSocketDisconnect):
+                    with self.client.websocket_connect(f"/ws?session={SID}", headers=owner) as ws:
+                        ws.receive_json()
+                self.assertEqual(self.client.delete(url, headers=admin).status_code, 202)
+                self.assertEqual(self.client.delete(url + "-stale", headers=admin).status_code, 409)
+                progress = "/sessions?deletionsOnly=true"
+                self.assertEqual(self.client.get(progress, headers=stranger).json()["sessions"], [])
+                row, = self.client.get(progress, headers=owner).json()["sessions"]
+                self.assertEqual(row["status"], "deleting")
+                self.assertNotIn("archivedFileCount", row)
+                self.assertEqual(self.client.get("/admin" + progress, headers=admin).json()["sessions"][0]["ownerUserId"], uid)
+                self.assertEqual(self.client.get("/admin" + progress, headers=stranger).status_code, 403)
+                delete.assert_called_once()
+                lookup.assert_not_called()
+                listing.assert_not_called()
+                connect.assert_not_called()
+                mirror.assert_not_called()
+            finally:
+                self.client.portal.call(finish)
+            self.assertEqual(delete.call_args.args[1:], (SID, APP_ID))
+            self.assertEqual(self.client.get("/admin" + progress, headers=admin).json()["sessions"], [])
+
+    def test_batch_waiting_for_fugue_does_not_block_commits_or_other_removals(self):
+        uid, owner = self.register()
+        ids = [f"{i:012x}" for i in range(1, 14)]
+        for sid in ids:
+            self.client.portal.call(self.manager.reserve_session, sid, uid)
+            self.client.portal.call(self.manager.bind_runtime, sid, "app_" + sid)
+        removed = threading.Event()
+        submitted = threading.Event()
+        requests = []
+
+        def request(cfg, sid, app_id):
+            requests.append((sid, app_id))
+            if len(requests) == len(ids):
+                submitted.set()
+            return "operation"
+
+        async def finish():
+            removed.set()
+            await asyncio.gather(*list(self.manager._deletions.values()))
+
+        with (
+            patch.object(gateway, "_fugue_request_removal_sync", side_effect=request),
+            patch.object(gateway, "_fugue_app_removed_sync", side_effect=lambda *_: removed.is_set()),
+        ):
+            try:
+                for sid in ids:
+                    response = self.client.delete(
+                        f"/sessions/{sid}?expectedContainerId=app_{sid}", headers={**owner, "Prefer": "respond-async"}
+                    )
+                    self.assertEqual(response.status_code, 202)
+                self.assertTrue(submitted.wait(2))
+                self.assertCountEqual(requests, [(s, "app_" + s) for s in ids])
+                self.assertEqual(len(self.client.get("/sessions?deletionsOnly=true", headers=owner).json()["sessions"]), len(ids))
+            finally:
+                self.client.portal.call(finish)
+            self.assertEqual(self.client.get("/sessions?deletionsOnly=true", headers=owner).json()["sessions"], [])
+
+    def test_async_delete_does_not_trust_an_unbound_client_id_or_schedule_a_failed_commit(self):
+        _, owner = self.register_and_bind()
+        headers = {**owner, "Prefer": "respond-async"}
+        admin = {"Authorization": "Bearer gateway-fixture", "Prefer": "respond-async"}
+        with (
+            patch.object(gateway, "_fugue_find_session_apps_sync", return_value=[{"id": "actual"}]) as lookup,
+            patch.object(self.manager, "_schedule_deletion") as schedule,
+        ):
+            self.assertEqual(self.client.delete(f"/admin/sessions/{OTHER}?expectedContainerId=wrong", headers=admin).status_code, 409)
+            lookup.assert_called_once()
+            self.assertEqual(self.client.delete(f"/sessions/{SID}", headers=headers).status_code, 409)
+            self.assertEqual(lookup.call_count, 2)
+            with patch.object(self.manager._store, "_commit", side_effect=RuntimeError("not persisted")):
+                with self.assertRaisesRegex(RuntimeError, "not persisted"):
+                    self.client.delete(f"/sessions/{SID}?expectedContainerId={APP_ID}", headers=headers)
+            schedule.assert_not_called()
+            self.assertTrue(self.manager.model_access_allowed(SID))
+
+    def test_cancellation_during_commit_still_schedules_the_persisted_deletion(self):
+        self.register_and_bind()
+        store = self.manager._store
+        commit = store._commit
+
+        async def interrupt():
+            entered = asyncio.Event()
+            release = threading.Event()
+            loop = asyncio.get_running_loop()
+
+            def held_commit(state):
+                loop.call_soon_threadsafe(entered.set)
+                if not release.wait(3):
+                    raise RuntimeError("commit not released")
+                return commit(state)
+
+            with patch.object(store, "_commit", side_effect=held_commit), patch.object(self.manager, "_schedule_deletion") as schedule:
+                task = asyncio.create_task(
+                    self.manager.queue_fugue_session_deletion(SID, expected_container_id=APP_ID, prefer_async=True)
+                )
+                try:
+                    await asyncio.wait_for(entered.wait(), timeout=2)
+                    schedule.assert_not_called()
+                    task.cancel()
+                finally:
+                    release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.assertTrue(store.state.sessions[SID].deleting)
+                schedule.assert_called_once_with(SID)
+
+        self.client.portal.call(interrupt)
+
+    def test_deferred_cleanup_never_removes_a_replacement_or_hides_the_error(self):
+        _, owner = self.register_and_bind()
+        with (
+            patch.object(gateway, "_fugue_get_app_sync", return_value={"id": "different"}),
+            patch.object(gateway, "_fugue_find_session_apps_sync", return_value=[{"id": "different"}]),
+            patch.object(gateway, "_fugue_list_argus_sessions_sync", return_value=[{"sessionId": SID, "containerId": "different"}]),
+            self.assertLogs(gateway.log, level="ERROR"),
+        ):
+            response = self.client.delete(f"/sessions/{SID}?expectedContainerId={APP_ID}", headers={**owner, "Prefer": "respond-async"})
+            self.assertEqual(response.status_code, 202)
+            self.client.portal.call(self.manager.stop)
+            for path in ["/sessions", "/sessions?deletionsOnly=true"]:
+                row, = self.client.get(path, headers=owner).json()["sessions"]
+                self.assertEqual((row["status"], row["containerId"]), ("delete_failed", APP_ID))
+            self.network.assert_not_called()
+
+    def test_replaced_live_connection_is_not_closed_or_deleted(self):
+        _, owner = self.register_and_bind()
+        live = SimpleNamespace(runtime_id="another-app", close_attached_websockets=AsyncMock())
+        gateway.app.state.sessions[SID] = live
+        try:
+            with self.assertLogs(gateway.log, level="ERROR"):
+                response = self.client.delete(
+                    f"/sessions/{SID}?expectedContainerId={APP_ID}", headers={**owner, "Prefer": "respond-async"}
+                )
+                self.assertEqual(response.status_code, 202)
+                self.client.portal.call(self.manager.stop)
+            self.assertIs(gateway.app.state.sessions[SID], live)
+            live.close_attached_websockets.assert_not_called()
+            self.assertTrue(self.manager._store.state.sessions[SID].deletion_failed)
+            self.network.assert_not_called()
+        finally:
+            gateway.app.state.sessions.pop(SID, None)
 
     def test_only_explicit_deletion_runs_after_restart(self):
         self.register_and_bind()
@@ -587,14 +771,15 @@ class LifecycleTests(unittest.TestCase):
         ):
             self.client.portal.call(self.manager.queue_fugue_session_deletion, SID)
         with (
-            patch.object(gateway, "_try_archive_running_fugue_workspace", return_value=True),
-            patch.object(gateway, "_fugue_delete_session_sync", return_value=True) as delete,
+            patch.object(gateway, "_connect_fugue_runtime") as connect,
+            patch.object(gateway, "_fugue_delete_session", return_value=True) as delete,
         ):
             restarted = gateway.SessionManager(gateway.SessionStore(self.path / "gateway" / "state.db"))
             self.client.portal.call(restarted.start)
             self.client.portal.call(restarted.stop)
             self.assertEqual(delete.call_count, 1)
-            self.assertEqual(delete.call_args.kwargs["expected_app_ids"], (APP_ID,))
+            connect.assert_not_called()
+            self.assertEqual(delete.call_args.args, (SID, APP_ID))
             self.assertNotIn(SID, restarted._store.state.sessions)
         self.network.assert_not_called()
 

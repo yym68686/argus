@@ -65,6 +65,7 @@ export function fetchMySessions(wsUrl: string, signal?: AbortSignal): Promise<Se
 export function deleteMySession(wsUrl: string, sessionId: string, expectedContainerId?: string): Promise<SessionDeletionResponse> {
   return gatewayFetchJson<SessionDeletionResponse>(wsUrl, sessionDeletePath(sessionId, expectedContainerId), {
     method: "DELETE",
+    headers: { Prefer: "respond-async" },
   });
 }
 

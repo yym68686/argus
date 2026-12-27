@@ -107,6 +107,76 @@ test("admin navigation, user limits, Telegram linking and workspace selection", 
   expect(unknown).toEqual([]);
   expect(errors).toEqual([]);
 });
+test("fleet waits for confirmation and allows retry when container deletion fails", async ({ page }) => {
+  await setup(page);
+  const target = { name: "Old machine", sessionId: "old", containerId: "app-old", status: "deployed", ownerUserId: 45 };
+  const other = { name: "Other machine", sessionId: "keep", containerId: "app-keep", status: "deployed" };
+  let requests = 0;
+  let polls = 0;
+  await page.route("**/admin/sessions", (route) => route.fulfill({ json: { sessions: [target, other] } }));
+  await page.route("**/admin/sessions/old?*", async (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    expect(route.request().headers().prefer).toBe("respond-async");
+    expect(new URL(route.request().url()).searchParams.get("expectedContainerId")).toBe("app-old");
+    requests++;
+    return route.fulfill({ status: 202, json: { ok: true, sessionId: "old", status: "deleting" } });
+  });
+  await page.route("**/admin/sessions?deletionsOnly=true", (route) => {
+    expect(route.request().method()).toBe("GET");
+    polls++;
+    return route.fulfill({ json: { sessions: [{ ...target, status: polls === 1 ? "deleting" : "delete_failed" }] } });
+  });
+  await page.goto("/session-fleet");
+  const table = page.getByRole("table", { name: "Sessions" });
+  await table.getByRole("button", { name: "Delete Old machine" }).click();
+  await expect(page.getByRole("alertdialog")).toContainText("Argus will not save a copy of the workspace.");
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete session" }).click();
+  const cleanup = page.getByText("Deleting containers (1)");
+  await expect(cleanup).toBeVisible();
+  await expect(table.getByText("Old machine")).toHaveCount(0);
+  await expect(table.getByRole("button", { name: "Delete Other machine" })).toBeEnabled();
+  await expect(page.getByText("Session deleted", { exact: true })).toHaveCount(0);
+  await cleanup.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("These sessions are offline while Fugue removes their containers.")).toBeVisible();
+  await expect(table.getByRole("button", { name: "Retry deletion of Old machine" })).toBeEnabled({ timeout: 7000 });
+  await expect(table.getByText("Other machine")).toBeVisible();
+  await expect(cleanup).toHaveCount(0);
+  await expect(page.getByText("Session deleted", { exact: true })).toHaveCount(0);
+  expect(requests).toBe(1);
+});
+
+test("an unconfirmed delete stays in the personal list and a reload restores pending cleanup", async ({ page }) => {
+  await setup(page, false);
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  let requests = 0;
+  let accepted = false;
+  const name = "workspace-with-a-long-name-and-no-breaks-0123456789";
+  await page.route("**/sessions", (route) => route.fulfill({ json: { sessions: [
+    { sessionId: "same", name, containerId: "original", status: accepted ? "deleting" : "deployed", archivedFileCount: 283 },
+  ] } }));
+  await page.route("**/sessions/same?*", (route) => {
+    requests++;
+    return route.fulfill({ status: 409, json: { detail: "Refresh before deleting." } });
+  });
+  await page.goto("/my-sessions");
+  const button = page.getByRole("button", { name: "Delete " + name });
+  await button.click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete session" }).click();
+  await expect(page.getByText("Refresh before deleting.")).toBeVisible();
+  await expect(button).toBeEnabled();
+  await expect(page.getByText("Deleting containers (1)")).toHaveCount(0);
+  accepted = true;
+  await page.reload();
+  await page.getByText("Deleting containers (1)").click();
+  await expect(page.getByText("These sessions are offline while Fugue removes their containers.")).toBeVisible();
+  await expect(page.getByText(/files archived/)).toHaveCount(0);
+  await expect(button).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  expect(requests).toBe(1);
+});
+
 test("member cannot visit or request administration data", async ({ page }) => {
   const { requests } = await setup(page, false);
   await page.goto("/users");

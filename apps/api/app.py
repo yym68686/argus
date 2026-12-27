@@ -20,6 +20,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -366,9 +367,8 @@ class LiveRuntimeSession:
     async def _send_initialize(self, rid: int, params: Any, fut: asyncio.Future[dict[str, Any]]) -> None:
         log.info("Runtime initialize started session=%s upstream_request_id=%s", self.session_id, rid)
         try:
-            # This connection also serves archive RPCs using fs/*.
-            # Negotiate their capability even when
-            # a stable-only downstream client wins the shared handshake.
+            # Clients sharing this connection can use experimental methods
+            # (such as thread/resume with excludeTurns) after the first handshake.
             # Copy valid parameters so the caller's capabilities are unchanged;
             # leave malformed inputs for the runtime to validate as before.
             if isinstance(params, dict):
@@ -646,38 +646,6 @@ def _now_ms() -> int:
 
 def _ms_to_dt_utc(ms: int) -> datetime:
     return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc)
-
-
-def _atomic_write_bytes(path: Path, content: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # A real workspace may already contain both "file" and "file.tmp".
-    tmp = path.with_name(f".argus-{uuid.uuid4().hex}.tmp")
-    try:
-        with tmp.open("xb") as handle:
-            handle.write(content)
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-def _normalize_workspace_relative_path(raw: Any) -> Optional[str]:
-    if not isinstance(raw, str):
-        return None
-    s = raw.strip().replace("\\", "/")
-    if s.startswith("./"):
-        s = s[2:]
-    s = s.lstrip("/")
-    if not s:
-        return None
-    p = Path(s)
-    if p.is_absolute():
-        return None
-    parts = p.parts
-    if not parts:
-        return None
-    if any(part in ("", ".", "..") for part in parts):
-        return None
-    return p.as_posix()
 
 
 DEFAULT_JSONL_LINE_LIMIT_BYTES = 128 * 1024 * 1024
@@ -3451,9 +3419,11 @@ class SessionManager:
         self._store = state_store
         self._draining = False
         self._drain_finishing = False
-        self._archive_file_counts = {}
         self.zerozero_pending: dict[int, tuple[zerozero.Consent, Optional[PersistedUserChannelState]]] = {}
         self._deletions = {}
+        # Database commits use the event loop's default executor. A slow
+        # provider must not queue those writes behind an entire delete batch.
+        self._deletion_io = ThreadPoolExecutor(max_workers=4, thread_name_prefix="fugue-delete")
         self._drain_task = None
         self._active_work = 0
 
@@ -3472,10 +3442,10 @@ class SessionManager:
         if self._drain_task:
             self._drain_task.cancel()
             await asyncio.gather(self._drain_task, return_exceptions=True)
-        # Pinned jobs survive abrupt termination. Do not start another worker
-        # against an in-flight archive during graceful shutdown.
+        # Finish in-flight requests on graceful shutdown. Pinned jobs survive a restart.
         if self._deletions:
             await asyncio.gather(*tuple(self._deletions.values()), return_exceptions=True)
+        self._deletion_io.shutdown(wait=False)
 
     def get_workspace_host_path_for_session(self, session_id: str):
         record = self._store.state.sessions.get(session_id)
@@ -4932,67 +4902,73 @@ class SessionManager:
         }
 
     async def queue_fugue_session_deletion(
-        self, session_id: str, *, expected_container_id: Optional[str] = None
+        self, session_id: str, *, expected_container_id: Optional[str] = None, prefer_async: bool = False
     ) -> None:
         def _check_target(ids: tuple[str, ...]) -> None:
             if expected_container_id is not None and (not ids or ids[0] != expected_container_id):
                 raise HTTPException(status_code=409, detail="The session container changed. Refresh before deleting.")
 
+        current = self._store.state.sessions.get(session_id)
         if self.session_deletion_pending(session_id):
-            current = self._store.state.sessions.get(session_id)
             if current and current.deletion_app_ids:
                 _check_target(current.deletion_app_ids)
             return
-        # Only discovery is on the HTTP path. A timed-out lookup must have no side effects.
-        try:
-            matches = await asyncio.wait_for(
-                asyncio.to_thread(_fugue_find_session_apps_sync, _fugue_cfg(), session_id), timeout=10
-            )
-        except asyncio.TimeoutError as e:
-            raise HTTPException(status_code=503, detail="Session lookup timed out") from e
-        ids = tuple(str(item.get("id") or "").strip() for item in matches)
-        if not ids:
-            session = self._store.state.sessions.get(session_id)
-            if not session or not session.deletion_app_ids:
-                raise KeyError("Unknown session")
-            ids = session.deletion_app_ids
+        # An explicit confirmation and an independent durable binding are both
+        # required to defer discovery. The worker rechecks the project before
+        # requesting deletion of the pinned application.
+        if prefer_async and expected_container_id and current and current.runtime_app_id:
+            ids = (current.runtime_app_id,)
+        else:
+            try:
+                matches = await asyncio.wait_for(
+                    asyncio.to_thread(_fugue_find_session_apps_sync, _fugue_cfg(), session_id), timeout=10
+                )
+            except asyncio.TimeoutError as e:
+                raise HTTPException(status_code=503, detail="Session lookup timed out") from e
+            ids = tuple(str(item.get("id") or "").strip() for item in matches)
+            if not ids:
+                if not current or not current.deletion_app_ids:
+                    raise KeyError("Unknown session")
+                ids = current.deletion_app_ids
         _check_target(ids)
-        current = self._store.state.sessions.get(session_id)
-        if (current and current.runtime_app_id and ids[0] != current.runtime_app_id) or (
-            current and current.deletion_app_ids and ids != current.deletion_app_ids
-        ):
-            raise HTTPException(status_code=409, detail="Original application no longer matches")
         if len(ids) != 1 or not ids[0]:
             raise HTTPException(status_code=409, detail="Ambiguous Fugue session identity")
 
         def _queue(st: SessionState) -> bool:
             session = st.sessions.get(session_id) or SessionRecord()
+            if (session.runtime_app_id and ids[0] != session.runtime_app_id) or (
+                session.deletion_app_ids and ids != session.deletion_app_ids
+            ):
+                raise HTTPException(status_code=409, detail="Original application no longer matches")
             if session.deleting or session_id in st.blocked:
                 return False
             st.sessions[session_id] = replace(session, deletion_app_ids=ids, deletion_failed=False)
             return True
 
-        await self._store.update(_queue, skip_unchanged=True)
-        self._schedule_deletion(session_id)
+        try:
+            await self._store.update(_queue, skip_unchanged=True)
+        finally:
+            # SessionStore completes a started commit even if the HTTP client
+            # disconnects. Start cleanup only when that commit actually landed.
+            saved = self._store.state.sessions.get(session_id)
+            if saved and saved.deleting:
+                self._schedule_deletion(session_id)
 
     async def _finish_session_deletion(self, session_id: str, app_ids: tuple[str, ...]) -> None:
-        def _progress(files: int) -> None:
-            self._archive_file_counts[session_id] = files
-
         try:
             with _latency_span("session_delete", session_id=session_id):
-                try:
-                    archived = await _try_archive_running_fugue_workspace(session_id, app_ids[0], on_progress=_progress)
-                finally:
-                    await _close_live_session(session_id)
-                await asyncio.to_thread(
-                    _fugue_delete_session_sync,
-                    session_id,
-                    True,
-                    wait_for_removal=True,
-                    expected_app_ids=app_ids,
-                    archived_app_id=app_ids[0] if archived else None,
-                )
+                if len(app_ids) != 1 or not app_ids[0]:
+                    raise RuntimeError("A single pinned application is required")
+                app_id = app_ids[0]
+                live = app.state.sessions.get(session_id)
+                if live:
+                    if live.runtime_id != app_id:
+                        raise RuntimeError("Connected runtime no longer matches the confirmed application")
+                    try:
+                        await live.close_attached_websockets(code=1000, reason="Session is being deleted")
+                    finally:
+                        await _close_live_session(session_id)
+                await _fugue_delete_session(session_id, app_id, executor=self._deletion_io)
                 await self.delete_session_references(session_id=session_id)
         except Exception:
             # Keep ownership, workspace paths and agent bindings intact for explicit retry.
@@ -5003,8 +4979,6 @@ class SessionManager:
 
             await self._store.update(_failed)
             log.exception("Failed to delete managed session %s", session_id)
-        finally:
-            self._archive_file_counts.pop(session_id, None)
 
     async def _fugue_drain_loop(self) -> None:
         quiet_since = None
@@ -5220,19 +5194,6 @@ def _principal_can_access_session(principal: "RequestAuthPrincipal", session_id:
     return manager.can_user_access_session(user_id=user_id, session_id=sid)
 
 
-def _fugue_relative_workspace_path(cfg: FugueProvisionConfig, workspace_path: str) -> Optional[str]:
-    path_str = str(workspace_path or "").replace("\\", "/").strip()
-    if not path_str:
-        return None
-    base = cfg.workspace_mount_path.rstrip("/")
-    if path_str == base:
-        return None
-    prefix = base + "/"
-    if not path_str.startswith(prefix):
-        return None
-    return _normalize_workspace_relative_path(path_str[len(prefix) :])
-
-
 def _resolve_workspace_mirror_root_for_session(session_id: str) -> Optional[Path]:
     workspace_host_path = _resolve_workspace_host_path_for_session(
         session_id
@@ -5410,13 +5371,16 @@ def _get_manager_or_500() -> SessionManager:
     return app.state.manager
 
 
-async def _list_managed_sessions():
+async def _list_managed_sessions(*, deletions_only: bool = False):
     manager = app.state.manager
-    rows = await asyncio.to_thread(_fugue_list_argus_sessions_sync)
+    # Polling a committed deletion only needs the gateway's durable state.
+    rows = [] if deletions_only else await asyncio.to_thread(_fugue_list_argus_sessions_sync)
     state = manager._store.state
-    live_ids = {row["sessionId"] for row in rows}
+    # A replacement with the same session name must not hide a pinned job
+    # or make the client report its original application's deletion as done.
+    live_ids = {(row["sessionId"], row.get("containerId")) for row in rows}
     for sid, session in state.sessions.items():
-        if session.deletion_app_ids and sid not in live_ids:
+        if session.deletion_app_ids and (sid, session.deletion_app_ids[0]) not in live_ids:
             rows.append({"sessionId": sid, "provider": "fugue", "containerId": session.deletion_app_ids[0]})
     result = []
     for row in rows:
@@ -5424,7 +5388,10 @@ async def _list_managed_sessions():
         if sid in state.blocked:
             continue
         session = state.sessions.get(sid)
-        if session and session.runtime_app_id and session.runtime_app_id != row.get("containerId"):
+        bound_id = session.runtime_app_id if session else None
+        if session and session.deletion_app_ids:
+            bound_id = session.deletion_app_ids[0]
+        if bound_id and bound_id != row.get("containerId"):
             # Never present a recycled name as the original workspace.
             continue
         agent = manager.get_agent_for_session(sid)
@@ -5432,8 +5399,6 @@ async def _list_managed_sessions():
             row["name"] = agent.short_name
         if session and session.deleting:
             row["status"] = "deleting"
-            if sid in manager._archive_file_counts:
-                row["archivedFileCount"] = manager._archive_file_counts[sid]
         elif session and session.deletion_failed:
             row["status"] = "delete_failed"
         for attr, value in manager.runtime_status_for_session(sid).items():
@@ -6132,13 +6097,13 @@ async def telegram_bridge(request: Request, body: dict = Body(...)):
 
 
 @app.get("/admin/sessions")
-async def admin_sessions(request: Request):
+async def admin_sessions(request: Request, deletionsOnly: bool = False):
     _http_require_admin(request)
     manager = app.state.manager
     return {
         "sessions": [
             {**row, "ownerUserId": manager.get_owner_user_id_for_session(row["sessionId"])}
-            for row in await _list_managed_sessions()
+            for row in await _list_managed_sessions(deletions_only=deletionsOnly)
         ]
     }
 
@@ -6279,9 +6244,9 @@ async def telegram_status(request: Request):
 
 
 @app.get("/sessions")
-async def list_sessions(request: Request):
+async def list_sessions(request: Request, deletionsOnly: bool = False):
     principal = _http_require_auth(request)
-    rows = await _list_managed_sessions()
+    rows = await _list_managed_sessions(deletions_only=deletionsOnly)
     return {"sessions": [row for row in rows if _principal_can_access_session(principal, row["sessionId"])]}
 
 
@@ -6305,10 +6270,16 @@ async def _delete_session(session_id: str, request: Request, *, admin: bool):
     if manager._draining:
         raise HTTPException(status_code=503, detail="Gateway rolling deployment")
     try:
-        async with await _session_provision_lock(sid):
-            await manager.queue_fugue_session_deletion(
-                sid, expected_container_id=request.query_params.get("expectedContainerId")
-            )
+        with _latency_span("session_delete_accept", session_id=sid):
+            lock = await _session_provision_lock(sid)
+            # A duplicate confirmation checks the already committed identity
+            # without waiting for the worker to finish removing the application.
+            async with nullcontext() if manager.session_deletion_pending(sid) else lock:
+                await manager.queue_fugue_session_deletion(
+                    sid,
+                    expected_container_id=request.query_params.get("expectedContainerId"),
+                    prefer_async=request.headers.get("prefer", "").strip().lower() == "respond-async",
+                )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Session not found") from exc
     return JSONResponse(status_code=202, content={"ok": True, "sessionId": sid, "status": "deleting"})
@@ -7292,10 +7263,6 @@ class FugueSessionDisabledError(RuntimeError):
     category = "runtime_disabled"
 
 
-class FugueWorkspaceOfflineError(RuntimeError):
-    """The runtime has no pod to serve its workspace. The file may still exist."""
-
-
 def _fugue_request_json_sync(
     cfg: FugueProvisionConfig,
     method: str,
@@ -8186,103 +8153,65 @@ def _fugue_list_argus_sessions_sync() -> list[dict[str, Any]]:
     return out
 
 
-def _fugue_wait_for_app_removal_sync(cfg: FugueProvisionConfig, app_id: str, operation_id: str) -> None:
-    deadline = time.monotonic() + 30
-    while True:
+def _fugue_app_removed_sync(cfg: FugueProvisionConfig, app_id: str, operation_id: str) -> bool:
+    try:
+        app_data = _fugue_get_app_sync(cfg, app_id)
+    except FugueAPIStatusError as e:
+        if e.status_code == 404:
+            return True
+        raise
+    if _fugue_app_status(app_data).get("phase") == "deleted":
+        return True
+    if operation_id:
         try:
-            app_data = _fugue_get_app_sync(cfg, app_id)
+            operation = _fugue_get_operation_sync(cfg, operation_id)
         except FugueAPIStatusError as e:
-            if e.status_code == 404:
-                return
-            raise
-        if _fugue_app_status(app_data).get("phase") == "deleted":
-            return
-        if operation_id:
-            try:
-                operation = _fugue_get_operation_sync(cfg, operation_id)
-            except FugueAPIStatusError as e:
-                # App read access can outlast access to the delete operation.
-                if e.status_code not in (403, 404):
-                    raise
-            else:
-                if _fugue_operation_status(operation) in ("failed", "canceled", "cancelled"):
-                    detail = _fugue_operation_detail(operation) or _fugue_operation_status(operation)
-                    raise RuntimeError(f"Fugue app {app_id} delete operation {operation_id} failed: {detail}")
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"Fugue app {app_id} is still present after its delete request")
-        time.sleep(1)
+            # App read access can outlast access to the delete operation.
+            if e.status_code not in (403, 404):
+                raise
+        else:
+            if _fugue_operation_status(operation) in ("failed", "canceled", "cancelled"):
+                detail = _fugue_operation_detail(operation) or _fugue_operation_status(operation)
+                raise RuntimeError(f"Fugue app {app_id} delete operation {operation_id} failed: {detail}")
+    return False
 
 
-def _fugue_delete_session_sync(
-    session_id: str,
-    force: bool,
-    *,
-    wait_for_removal: bool = False,
-    expected_app_ids: tuple[str, ...] = (),
-    archived_app_id: Optional[str] = None,
-) -> bool:
-    cfg = _fugue_cfg()
+def _fugue_request_removal_sync(cfg: FugueProvisionConfig, session_id: str, app_id: str) -> str:
+    """Request deletion of one confirmed app. An empty operation ID still requires verification."""
     matches = _fugue_find_session_apps_sync(cfg, session_id)
-    if expected_app_ids:
-        # A restarted cleanup must never remove a replacement with the same session name.
-        current_ids = {str(item.get("id") or "").strip() for item in matches}
-        if not current_ids.issubset(expected_app_ids):
-            raise RuntimeError(f"Fugue runtime changed during deletion of session {session_id}")
-        for missing_id in set(expected_app_ids) - current_ids:
-            _fugue_wait_for_app_removal_sync(cfg, missing_id, "")
     if not matches:
-        return False
-    mirror_root = _resolve_workspace_mirror_root_for_session(session_id)
-    primary = matches[0]
-    if (
-        mirror_root is not None
-        and primary.get("id") != archived_app_id
-        and _fugue_app_status(primary).get("phase") not in ("deleting", "deleted")
-    ):
-        try:
-            mirror_root.mkdir(parents=True, exist_ok=True)
-            # Pin every tree/file read to this app. Re-listing all live apps per entry
-            # made even small archives exceed the ingress response timeout.
-            with _latency_span("fugue_workspace_archive", session_id=session_id):
-                count = _fugue_pull_workspace_snapshot_sync(cfg, session_id, mirror_root, app_data=primary)
-            latency_log.info(json.dumps({"ev": "gw.archive.complete", "session_id": session_id, "files": count}))
-        except FugueWorkspaceOfflineError:
-            if expected_app_ids:
-                raise
-            log.warning("Fugue workspace is offline during session deletion session=%s", session_id)
-        except Exception as e:
-            if expected_app_ids:
-                raise
-            log.warning("Failed to archive Fugue workspace before deleting session %s: %s", session_id, str(e))
-    deletions: dict[str, str] = {}
-    for app_data in matches:
-        app_id = str(app_data.get("id") or "").strip()
-        if not app_id:
-            raise RuntimeError(f"Fugue app id missing for session {session_id}")
-        phase = _fugue_app_status(app_data).get("phase")
-        if phase == "deleted":
-            continue
-        if phase == "deleting":
-            deletions[app_id] = _fugue_app_operation_id(app_data)
-            continue
-        try:
-            payload = _fugue_request_json_sync(
-                cfg,
-                "DELETE",
-                f"/v1/apps/{app_id}",
-                params={"force": "true" if force else "false"},
-                expected_statuses=(202,),
-            )
-        except FugueAPIStatusError as e:
-            if e.status_code == 404:
-                continue
-            raise
-        operation = payload.get("operation") if isinstance(payload, dict) else None
-        deletions[app_id] = str(operation.get("id") or "").strip() if isinstance(operation, dict) else ""
-    if wait_for_removal:
-        for app_id, operation_id in deletions.items():
-            _fugue_wait_for_app_removal_sync(cfg, app_id, operation_id)
-    return bool(deletions)
+        return ""
+    if len(matches) != 1 or matches[0].get("id") != app_id:
+        raise RuntimeError(f"Fugue runtime changed during deletion of session {session_id}")
+    app_data = matches[0]
+    phase = _fugue_app_status(app_data).get("phase")
+    if phase in ("deleted", "deleting"):
+        return _fugue_app_operation_id(app_data)
+    try:
+        payload = _fugue_request_json_sync(
+            cfg, "DELETE", f"/v1/apps/{app_id}", params={"force": "true"}, expected_statuses=(202,),
+        )
+    except FugueAPIStatusError as e:
+        if e.status_code == 404:
+            return ""
+        raise
+    operation = payload.get("operation") if isinstance(payload, dict) else None
+    return str(operation.get("id") or "").strip() if isinstance(operation, dict) else ""
+
+
+async def _fugue_delete_session(session_id: str, app_id: str, *, executor: ThreadPoolExecutor) -> None:
+    # Wait between checks without occupying a worker. Slow removals do not
+    # prevent other confirmed requests from reaching Fugue.
+    cfg = _fugue_cfg()
+    loop = asyncio.get_running_loop()
+    operation_id = await loop.run_in_executor(executor, _fugue_request_removal_sync, cfg, session_id, app_id)
+    deadline = loop.time() + 30
+    delay = 0.25
+    while not await loop.run_in_executor(executor, _fugue_app_removed_sync, cfg, app_id, operation_id):
+        if loop.time() >= deadline:
+            raise RuntimeError(f"Fugue app {app_id} is still present after its delete request")
+        await asyncio.sleep(delay)
+        delay = min(1.0, delay * 2)
 
 
 def _relative_workspace_path(root: Path, target: Path) -> Optional[str]:
@@ -8301,16 +8230,6 @@ def _fugue_workspace_path(cfg: FugueProvisionConfig, relative_path: str) -> str:
     if not rel:
         return cfg.workspace_mount_path
     return f"{cfg.workspace_mount_path.rstrip('/')}/{rel}"
-
-
-def _decode_fugue_filesystem_content(content: Any, encoding: Any) -> bytes:
-    raw = content if isinstance(content, str) else ""
-    enc = str(encoding or "utf-8").strip().lower()
-    if enc in ("", "utf-8", "utf8", "text"):
-        return raw.encode("utf-8")
-    if enc == "base64":
-        return base64.b64decode(raw.encode("utf-8"))
-    raise RuntimeError(f"Unsupported Fugue filesystem encoding: {enc}")
 
 
 def _fugue_put_workspace_file_for_app_sync(
@@ -8360,180 +8279,6 @@ def _fugue_push_workspace_snapshot_sync(cfg: FugueProvisionConfig, session_id: s
         except Exception:
             continue
         _fugue_put_workspace_file_for_app_sync(cfg, app_id, rel, data)
-
-
-def _fugue_read_workspace_file_result_sync(
-    cfg: FugueProvisionConfig,
-    session_id: str,
-    relative_path: str,
-    *,
-    max_bytes: int,
-    app_data: Optional[dict[str, Any]] = None,
-) -> tuple[Optional[bytes], bool]:
-    if app_data is None:
-        app_data = _fugue_find_session_app_sync(cfg, session_id)
-    if app_data is None:
-        return None, False
-    app_id = str(app_data.get("id") or "").strip()
-    if not app_id:
-        return None, False
-    status = app_data.get("status")
-    if isinstance(status, dict) and str(status.get("phase") or "").strip().lower() == "disabled":
-        raise FugueWorkspaceOfflineError("Fugue session runtime is disabled")
-    try:
-        payload = _fugue_request_json_sync(
-            cfg,
-            "GET",
-            f"/v1/apps/{app_id}/filesystem/file",
-            params={
-                "component": "app",
-                "path": _fugue_workspace_path(cfg, relative_path),
-                "max_bytes": str(max(1, int(max_bytes))),
-            },
-            expected_statuses=(200,),
-        )
-    except FugueAPIStatusError as e:
-        if e.status_code == 404:
-            return None, False
-        # The last pod can stop between the app lookup and the file request.
-        if e.status_code == 409 and "no running pod for filesystem access" in str(e).lower():
-            raise FugueWorkspaceOfflineError(str(e)) from e
-        raise
-    if not isinstance(payload, dict):
-        return None, False
-    return _decode_fugue_filesystem_content(payload.get("content"), payload.get("encoding")), bool(
-        payload.get("truncated")
-    )
-
-
-def _fugue_list_workspace_tree_sync(
-    cfg: FugueProvisionConfig,
-    session_id: str,
-    relative_path: str,
-    *,
-    depth: int,
-    app_data: Optional[dict[str, Any]] = None,
-) -> list[dict[str, Any]]:
-    if app_data is None:
-        app_data = _fugue_find_session_app_sync(cfg, session_id)
-    if app_data is None:
-        return []
-    app_id = str(app_data.get("id") or "").strip()
-    if not app_id:
-        return []
-    try:
-        payload = _fugue_request_json_sync(
-            cfg,
-            "GET",
-            f"/v1/apps/{app_id}/filesystem/tree",
-            params={
-                "component": "app",
-                "path": _fugue_workspace_path(cfg, relative_path),
-                "depth": str(max(1, int(depth))),
-            },
-            expected_statuses=(200,),
-        )
-    except RuntimeError as e:
-        if " 404" in str(e):
-            return []
-        raise
-    entries = payload.get("entries") if isinstance(payload, dict) else None
-    return [entry for entry in entries if isinstance(entry, dict)] if isinstance(entries, list) else []
-
-
-def _fugue_tree_entry_relative_workspace_path(cfg: FugueProvisionConfig, entry: dict[str, Any]) -> Optional[str]:
-    path_val = entry.get("path")
-    if not isinstance(path_val, str):
-        return None
-    if path_val.strip().startswith("/"):
-        return _fugue_relative_workspace_path(cfg, path_val)
-    return _normalize_workspace_relative_path(path_val)
-
-
-def _fugue_tree_entry_is_directory(entry: dict[str, Any]) -> bool:
-    kind = str(entry.get("kind") or entry.get("type") or "").strip().lower()
-    return kind in {"directory", "dir", "folder"}
-
-
-def _fugue_tree_entry_is_file(entry: dict[str, Any]) -> bool:
-    kind = str(entry.get("kind") or entry.get("type") or "").strip().lower()
-    return kind in {"file", "regular"}
-
-
-def _fugue_list_workspace_tree_recursive_sync(
-    cfg: FugueProvisionConfig,
-    session_id: str,
-    relative_path: str,
-    *,
-    max_depth: int,
-    app_data: Optional[dict[str, Any]] = None,
-) -> list[dict[str, Any]]:
-    root = _normalize_workspace_relative_path(relative_path) or ""
-
-    limit = max(1, int(max_depth))
-    pending = deque([(root, 1)])
-    visited_dirs: set[str] = set()
-    out: list[dict[str, Any]] = []
-
-    while pending:
-        current, level = pending.popleft()
-        if current in visited_dirs:
-            continue
-        visited_dirs.add(current)
-        entries = _fugue_list_workspace_tree_sync(cfg, session_id, current, depth=1, app_data=app_data)
-        out.extend(entries)
-        if level >= limit:
-            continue
-        for entry in entries:
-            if not _fugue_tree_entry_is_directory(entry):
-                continue
-            rel = _fugue_tree_entry_relative_workspace_path(cfg, entry)
-            if not rel or rel in visited_dirs:
-                continue
-            pending.append((rel, level + 1))
-
-    return out
-
-
-def _fugue_pull_workspace_snapshot_sync(
-    cfg: FugueProvisionConfig,
-    session_id: str,
-    root: Path,
-    *,
-    app_data: Optional[dict[str, Any]] = None,
-    max_depth: int = 12,
-    max_file_bytes: int = 10 * 1024 * 1024,
-) -> int:
-    if not root.exists() or not root.is_dir():
-        return 0
-    root = root.resolve()
-    entries = _fugue_list_workspace_tree_recursive_sync(cfg, session_id, "", max_depth=max_depth, app_data=app_data)
-    pulled = 0
-    for entry in entries:
-        rel = _fugue_tree_entry_relative_workspace_path(cfg, entry)
-        if not rel:
-            continue
-        dest = root / rel
-        if not dest.resolve().is_relative_to(root):
-            raise RuntimeError("Invalid workspace mirror path")
-        if _fugue_tree_entry_is_directory(entry):
-            dest.mkdir(parents=True, exist_ok=True)
-            continue
-        if not _fugue_tree_entry_is_file(entry):
-            continue
-        data, truncated = _fugue_read_workspace_file_result_sync(
-            cfg, session_id, rel, max_bytes=max_file_bytes, app_data=app_data
-        )
-        if data is None:
-            continue
-        if truncated:
-            log.warning(
-                "Skipping oversized Fugue workspace file during archive session=%s relative_path=%s", session_id, rel
-            )
-            continue
-        _atomic_write_bytes(dest, data)
-        pulled += 1
-    return pulled
 
 
 async def _ensure_live_fugue_session(session_id: str, *, allow_create: bool) -> tuple[LiveRuntimeSession, bool]:
@@ -8686,141 +8431,6 @@ async def _connect_fugue_runtime(
     return await _activate_live_session(live)
 
 
-def _is_missing_runtime_fs_error(exc: Exception) -> bool:
-    text = str(exc or "").strip().lower()
-    if not text:
-        return False
-    return any(marker in text for marker in ("no such file", "not found", "enoent", "missing"))
-
-
-async def _live_session_rpc(live: LiveRuntimeSession, method: str, params: Any) -> Any:
-    manager: Optional[SessionManager] = getattr(app.state, "manager", None)
-    if manager is None:
-        raise RuntimeError("Session manager is unavailable")
-    await manager._ensure_initialized(live)
-    return await manager._rpc(live, method, params)
-
-
-async def _live_fs_get_metadata(live: LiveRuntimeSession, path: str) -> Optional[dict[str, Any]]:
-    try:
-        result = await _live_session_rpc(live, "fs/getMetadata", {"path": path})
-    except Exception as exc:
-        if _is_missing_runtime_fs_error(exc):
-            return None
-        raise
-    return result if isinstance(result, dict) else None
-
-
-async def _try_archive_running_fugue_workspace(
-    session_id: str,
-    app_id: str,
-    *,
-    on_progress: Optional[Callable[[int], None]] = None,
-) -> bool:
-    """Use the existing app-server filesystem protocol instead of an isolated pod per read."""
-    root = _resolve_workspace_mirror_root_for_session(session_id)
-    if root is None:
-        return False
-    try:
-        cfg = _fugue_cfg()
-        app_data = await asyncio.to_thread(_fugue_get_app_sync, cfg, app_id)
-        if (
-            app_data.get("id") != app_id
-            or app_data.get("project_id") != cfg.project_id
-            or _fugue_extract_session_id_from_app_name(cfg.app_name_prefix, app_data.get("name")) != session_id
-            or _fugue_app_status(app_data).get("phase") not in ("deployed", "scaled", "migrated", "failed-over")
-        ):
-            return False
-        live = app.state.sessions.get(session_id)
-        if live and (live.closed or live.runtime_id != app_id or live.provider != "fugue"):
-            return False
-        if live is None:
-            live = await _connect_fugue_runtime(cfg, session_id, app_data)
-        else:
-            await live.close_attached_websockets(code=1000, reason="Session is being deleted")
-        with _latency_span("runtime_workspace_archive", session_id=session_id):
-            count = await _archive_runtime_workspace(live, root, on_progress=on_progress)
-        latency_log.info(json.dumps({"ev": "gw.archive.complete", "session_id": session_id, "files": count}))
-        return True
-    except Exception as exc:
-        # Older runtimes can lack fs/* methods. Fall back to the same pinned app via Fugue.
-        log.warning("Falling back to Fugue workspace archive session=%s reason=%s", session_id, type(exc).__name__)
-        return False
-
-
-async def _archive_runtime_workspace(
-    live: LiveRuntimeSession,
-    root: Path,
-    *,
-    max_depth: int = 12,
-    max_file_bytes: int = 10 * 1024 * 1024,
-    on_progress: Optional[Callable[[int], None]] = None,
-) -> int:
-    """Mirror regular files within the same limits as the provider filesystem archive."""
-    await asyncio.to_thread(root.mkdir, parents=True, exist_ok=True)
-    pending: deque[tuple[Path, Path, int]] = deque()
-    large_read = asyncio.Lock()
-
-    async def _list(directory: Path, dest: Path, depth: int) -> None:
-        result = await _live_session_rpc(live, "fs/readDirectory", {"path": str(directory)})
-        entries = result.get("entries") if isinstance(result, dict) else None
-        if not isinstance(entries, list):
-            raise RuntimeError("Invalid fs/readDirectory response")
-        for entry in entries:
-            name = entry.get("fileName") if isinstance(entry, dict) else None
-            if not isinstance(name, str) or name in ("", ".", "..") or "/" in name or "\\" in name:
-                continue
-            pending.append((directory / name, dest / name, depth))
-
-    async def _copy(path: Path, target: Path, depth: int) -> int:
-        meta = await _live_fs_get_metadata(live, str(path))
-        if meta is None:
-            return 0  # Removed between enumeration and metadata lookup.
-        if "isSymlink" not in meta:
-            raise RuntimeError("Missing archive entry metadata")
-        if meta["isSymlink"] or target.is_symlink():
-            return 0
-        if meta.get("isDirectory"):
-            await asyncio.to_thread(target.mkdir, parents=True, exist_ok=True)
-            if depth < max_depth:
-                await _list(path, target, depth + 1)
-            return 0
-        if not meta.get("isFile"):
-            return 0
-        size = meta.get("sizeBytes")
-        if isinstance(size, int) and size > max_file_bytes:
-            return 0
-        # Older runtimes omit sizeBytes. Allow only one unknown or large payload in memory.
-        small = isinstance(size, int) and 0 <= size <= 512 * 1024
-        async with nullcontext() if small else large_read:
-            result = await _live_session_rpc(live, "fs/readFile", {"path": str(path)})
-            if not isinstance(result, dict) or not isinstance(result.get("dataBase64"), str):
-                raise RuntimeError("Invalid fs/readFile response")
-            data = base64.b64decode(result["dataBase64"], validate=True)
-            if len(data) > max_file_bytes:
-                return 0
-            await asyncio.to_thread(_atomic_write_bytes, target, data)
-            return 1
-
-    await _list(Path(live.workspace_runtime_path), root, 1)
-    pulled = 0
-    next_report = time.monotonic() + 30
-    while pending:
-        # A remote RPC can take hundreds of milliseconds. Bound in-flight reads and
-        # wait for all writers to finish before falling back after any failed batch.
-        batch = [_copy(*pending.popleft()) for _ in range(min(8, len(pending)))]
-        for result in await asyncio.gather(*batch, return_exceptions=True):
-            if isinstance(result, BaseException):
-                raise result
-            pulled += result
-        if on_progress is not None:
-            on_progress(pulled)
-        if time.monotonic() >= next_report:
-            latency_log.info(json.dumps({"ev": "gw.archive.progress", "session_id": live.session_id, "files": pulled}))
-            next_report = time.monotonic() + 30
-    return pulled
-
-
 def _get_usage_store_or_500() -> UsageLedgerStore:
     usage_store: Optional[UsageLedgerStore] = getattr(app.state, "usage_store", None)
     if usage_store is None:
@@ -8910,6 +8520,10 @@ async def ws_proxy(ws: WebSocket):
         await live.flush_pending(ws)
         while True:
             text = await ws.receive_text()
+            if manager.session_deletion_pending(sid):
+                if ws.application_state == WebSocketState.CONNECTED:
+                    await ws.close(code=1000, reason="Session is being deleted")
+                return
             try:
                 msg = json.loads(text)
             except ValueError:

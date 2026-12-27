@@ -10,6 +10,7 @@ import {
 
 import { BorderBeam } from "@/components/magicui/border-beam";
 import { Button, Input } from "@/components/argus-ui/controls";
+import { SessionCleanup } from "@/components/argus-ui/session-cleanup";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuSeparator, DropdownMenuTrigger,
@@ -68,6 +69,7 @@ interface HistoryProps {
 export function WorkbenchHistory(props: HistoryProps) {
   const t = useT();
   const id = useId();
+  const available = props.sessions.filter((session) => session.status !== "deleting");
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
@@ -86,24 +88,23 @@ export function WorkbenchHistory(props: HistoryProps) {
 
       <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain">
         <div className="p-1">
+          <SessionCleanup sessions={props.sessions} />
           {props.sessionError ? <p className="break-words p-3 text-sm text-destructive" role="alert">{t(props.sessionError)}</p> : null}
           {props.totalSessions === null && !props.sessionError ? (
             <div role="status" aria-label={t("Loading sessions")} className="grid gap-3">
               {[0,1,2].map((key) => <div key={key} className="grid gap-2 p-2"><Skeleton className="h-5 w-40" /><Skeleton className="h-3 w-20" /></div>)}
             </div>
-          ) : props.totalSessions !== null && props.sessions.length === 0 ? (
+          ) : props.totalSessions !== null && available.length === 0 ? (
             <p className="p-3 text-sm text-muted-foreground">{props.query ? t("No sessions match the filter.") : t("No sessions.")}</p>
           ) : null}
           <ul className="grid gap-2">
-            {props.sessions.map((session, index) => {
+            {available.map((session, index) => {
               const sid = session.sessionId ?? "";
               const current = sid === props.activeSessionId;
-              const deleting = session.status === "deleting";
               const connectable = canConnectSession(session);
               const expanded = connectable && Boolean(props.expanded[sid]);
               const threads = props.threadsBySession[sid];
-              const status = deleting ? t("Deleting")
-                : session.status === "disabled" ? t("Disabled")
+              const status = session.status === "disabled" ? t("Disabled")
                 : session.status === "delete_failed" ? t("Deletion failed")
                 : t(props.connections[sid]?.text || "Disconnected");
               const name = session.name?.trim() || sid || t("Unknown session");
@@ -124,7 +125,7 @@ export function WorkbenchHistory(props: HistoryProps) {
                         <DropdownMenuItem onClick={() => props.onCopy(sid)}><Copy aria-hidden="true" /> {t("Copy session ID")}</DropdownMenuItem>
                         <DropdownMenuItem disabled={!connectable || !props.hasEndpoint || props.busy} data-open-chat onSelect={() => props.onNewThread(sid)}><SquarePen aria-hidden="true" /> {t("New thread")}</DropdownMenuItem>
                         <DropdownMenuSeparator />
-                        <DropdownMenuItem disabled={props.busy || deleting} variant="destructive" onSelect={() => props.onDeleteSession(sid)}><Trash2 aria-hidden="true" /> {t("Delete session")}</DropdownMenuItem>
+                        <DropdownMenuItem disabled={props.busy} variant="destructive" onSelect={() => props.onDeleteSession(sid)}><Trash2 aria-hidden="true" /> {t("Delete session")}</DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </div>

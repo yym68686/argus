@@ -60,6 +60,14 @@ Argus 不再运行 Agent 调度器，不包含 heartbeat、cron、system event�
 
 先发布网关，再更新存量 Session 镜像以启用自动发现。新运行时无需 `ARGUS_CODEX_MODEL_CATALOG`。对于暂时无法重启的 0.174.0 工作区，可在新版仓库根目录执行 `ssh HOST 'python3 - /workspace/.codex --catalog-only' < scripts/seed_codex_config.py`，将 HOST 换成该 Session 的托管 SSH 别名。该操作仅刷新受管模型目录，重新打开 Codex 即可读取。升级镜像前，切换渠道或更换密钥后需重新执行。
 
+## 删除会话
+
+控制台用会话 ID 和已确认的容器 ID 提交删除。网关核对已保存的绑定，将请求持久化后返回 202，拒绝新的会话连接和模型调用。控制台将其从可用列表移到“正在删除容器”。旧会话缺少可靠绑定时，网关会先通过 Fugue 查明唯一的应用。
+
+后台任务断开 Argus 客户端，重新核对应用身份，直接请求 Fugue 删除应用。删除过程不会启动已停用的容器，也不会读取或复制工作区文件。应用删除完成后才移除会话记录。失败时保留原绑定供显式重试，网关重启会继续未完成的请求。Fugue 按自己的策略保留或回收底层卷。
+
+日志中的 `session_delete_accept` 记录受理耗时，`session_delete` 记录从后台任务开始到确认应用删除的耗时。
+
 ## 本地调试和检查
 
 仅在本地将 `.env.example` 复制为 `.env`。运行 `docker compose up --build`，工作台和网关分别监听 localhost 的 3000、8080 端口。Compose 使用单独的开发卷。真实创建 Pod 需要独立的 Fugue 开发项目、可用的运行时镜像及网关与 Pod 间的内网连通性。

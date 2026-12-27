@@ -170,10 +170,10 @@ test("workbench leaves a deleting session disconnected without creating another"
     { sessionId: "session-a", name: "Deleting runtime", status: "deleting" },
   ] } }));
   await page.goto("/workbench");
-  await expect(page.getByText("Deleting", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Deleting runtime", exact: true })).toBeDisabled();
-  await page.getByRole("button", { name: "Session menu for Deleting runtime" }).click();
-  await expect(page.getByRole("menuitem", { name: "Delete session" })).toHaveAttribute("aria-disabled", "true");
+  await page.getByText("Deleting containers (1)").click();
+  await expect(page.getByText("Deleting runtime", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Session menu for Deleting runtime" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Deleting runtime", exact: true })).toHaveCount(0);
   expect(gateway.calls).toEqual([]);
 });
 
@@ -211,10 +211,12 @@ test("the workbench checks the app identity, confirms deletion and polls without
     { sessionId: "session-a", name: "Demo session", status: "deployed", containerId: "app-a" },
   ] } }));
   await page.route("**/sessions/session-a?*", (route) => {
+    expect(route.request().headers().prefer).toBe("respond-async");
     removed.push(route.request().method() + " " + new URL(route.request().url()).search);
     deleting = true;
     return route.fulfill({ status: 202, json: { ok: true, status: "deleting" } });
   });
+  await page.route("**/sessions?deletionsOnly=true", (route) => route.fulfill({ json: { sessions: [] } }));
   await page.routeWebSocket(/\/ws(?:\?|$)/, (socket) => {
     socket.send(JSON.stringify({ method: "argus/session", params: { id: "session-a" } }));
     socket.onMessage((raw) => {
@@ -232,6 +234,8 @@ test("the workbench checks the app identity, confirms deletion and polls without
     expect(removed).toEqual([]);
     await confirm.getByRole("button", { name: action }).click();
   }
-  await expect(page.getByText("No sessions.", { exact: true })).toBeVisible({ timeout: 8000 });
+  await expect(page.getByText("Deleting containers (1)")).toBeVisible();
+  await expect(page.getByText("No sessions.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Session deleted", { exact: true })).toBeVisible({ timeout: 8000 });
   expect(removed).toEqual(["DELETE ?expectedContainerId=app-a"]);
 });
