@@ -5587,6 +5587,8 @@ async def zerozero_start(request: Request):
         user_state=current or PersistedUserChannelState(), channel_id=CHANNEL_ID_ZERO_ZERO_PRO
     ):
         raise HTTPException(403, "Provider disabled")
+    if not await asyncio.to_thread(zerozero.accepts_argus):
+        raise HTTPException(503, "0-0 authorization temporarily unavailable")
     now = time.monotonic()
     manager.zerozero_pending = {k: v for k, v in manager.zerozero_pending.items() if v[0].expires > now}
     if len(manager.zerozero_pending) >= 4096 and uid not in manager.zerozero_pending:

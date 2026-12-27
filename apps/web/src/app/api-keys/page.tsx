@@ -210,7 +210,7 @@ export default function ApiKeysPage() {
     try {
       await connectZeroZero(wsUrl);
     } catch {
-      setError(translateNow("Could not start authorization. Open API settings on argus.fugue.pro and try again."));
+      setError(translateNow("0-0 authorization is temporarily unavailable. Try again later. Your settings are unchanged."));
     } finally {
       setSaving(false);
     }

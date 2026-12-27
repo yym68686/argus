@@ -745,7 +745,7 @@
   "0-0 is now your default provider. You can return to Telegram and refresh.": "已将 0-0 设为默认服务商。可返回 Telegram 点击「刷新」。",
   "Authorization cancelled. Your settings are unchanged.": "已取消授权，原设置保持不变。",
   "Could not confirm the 0-0 connection. Check the default provider below before trying again.": "未能确认 0-0 连接状态，请先查看下方的默认服务商再重试。",
-  "Could not start authorization. Open API settings on argus.fugue.pro and try again.": "无法发起授权，请在 argus.fugue.pro 的 API 设置中重试。",
+  "0-0 authorization is temporarily unavailable. Try again later. Your settings are unchanged.": "0-0 授权暂时不可用，请稍后重试。你的设置未更改。",
   "Sign in required": "需要登录",
   "Disconnect 0-0?": "断开 0-0 连接？",
   "Argus will forget this key. To revoke it, open the API keys page on 0-0.": "Argus 将移除本地保存的密钥。如需撤销密钥，请前往 0-0 的 API 密钥页面。",

@@ -72,6 +72,19 @@ def _json(method, url, **kwargs):
         return result
 
 
+def accepts_argus() -> bool:
+    """Only start if the issuer's live consent page supports our fixed callback."""
+    try:
+        metadata = _json("GET", ISSUER + "/.well-known/oauth-authorization-server")
+    except (requests.RequestException, ConnectionFailed, ValueError):
+        return False
+    return (
+        metadata.get("issuer") == ISSUER
+        and metadata.get("authorization_endpoint") == ISSUER + "/oauth/authorize"
+        and metadata.get("argus_redirect_uri") == REDIRECT
+    )
+
+
 def provision(code: str, verifier: str) -> tuple[str, str]:
     """Redeem once. Only probe 0-0 endpoints offered by the provisioning response."""
     try:

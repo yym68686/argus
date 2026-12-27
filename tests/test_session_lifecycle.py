@@ -224,6 +224,20 @@ class LifecycleTests(unittest.TestCase):
             self.manager.resolve_openai_proxy_target_for_session(SID)["apiKey"], "secret-override-abcdefgh"
         )
 
+    def test_zerozero_requires_matching_consent_page(self):
+        uid, auth = self.register_and_bind()
+        web = {**auth, "Origin": gateway.zerozero.ORIGIN}
+        metadata = {"issuer": "https://0-0.pro", "authorization_endpoint": "https://0-0.pro/oauth/authorize"}
+        with patch.object(gateway.zerozero, "_json", return_value=metadata) as discovery:
+            for registration in ({}, {"argus_redirect_uri": "https://elsewhere.invalid"}):
+                discovery.return_value = {**metadata, **registration}
+                self.assertEqual(self.client.post("/me/zerozero/start", headers=web).status_code, 503)
+                self.assertNotIn(uid, self.manager.zerozero_pending)
+            discovery.return_value = {**metadata, "argus_redirect_uri": "https://argus.fugue.pro/api-keys"}
+            self.assertEqual(self.client.post("/me/zerozero/start", headers=web).status_code, 200)
+            discovery.assert_called_with("GET", "https://0-0.pro/.well-known/oauth-authorization-server")
+
+    @patch.object(gateway.zerozero, "accepts_argus", new=lambda: True)
     def test_zerozero_pkce_provision_and_persistence(self):
         import base64
         import hashlib
@@ -314,6 +328,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.client.delete("/me/channels/0-0.pro/key", headers=auth).status_code, 200)
         self.assertEqual(self.manager.resolve_openai_proxy_target_for_session(SID)["apiKey"], "model-fixture")
 
+    @patch.object(gateway.zerozero, "accepts_argus", new=lambda: True)
     def test_zerozero_expiry_denial_and_failure_keep_provider(self):
         uid, auth = self.register_and_bind()
         web = {**auth, "Origin": gateway.zerozero.ORIGIN}

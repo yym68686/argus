@@ -27,7 +27,7 @@ The optional Telegram service handles private text messages for existing Session
 
 Use **API settings** on the web or in Telegram's private session menu. Switch among configured providers with a button. New requests for all workspaces of the linked Argus account follow the selection. Configure custom keys only on the web. Existing keys and defaults stay in place until the user changes them.
 
-**Sign in with 0-0** authorizes a dedicated, reusable model key. After a successful model catalog check the gateway saves the key and selects 0-0 as the default in one transaction. Usage is billed to the authorizing 0-0 account. Disconnecting in Argus removes the saved key. Revoke it separately at [0-0 API keys](https://0-0.pro/keys).
+**Sign in with 0-0** authorizes a dedicated, reusable model key. The gateway checks the issuer’s public OAuth metadata for the registered Argus callback before redirecting. After a successful model catalog check the gateway saves the key and selects 0-0 as the default in one transaction. Usage is billed to the authorizing 0-0 account. Disconnecting in Argus removes the saved key. Revoke it separately at [0-0 API keys](https://0-0.pro/keys).
 
 The registered client is `argus` with the exact callback `https://argus.fugue.pro/api-keys`. Pending PKCE requests live for ten minutes on the single gateway. Restart authorization after a gateway restart. The gateway encrypts new OAuth keys with `ARGUS_STATE_ENCRYPTION_KEY` when configured, otherwise with a domain-separated key derived from `ARGUS_TOKEN`. Keep these secrets stable. Rotating the relevant secret without migrating encrypted state requires reauthorization. The installation identifier also depends on the gateway token, so rotating it may create a new connection.
 
