@@ -2,7 +2,7 @@ import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { once } from "node:events";
 import { WebSocketServer } from "ws";
-import { chat, handler, pollOnce, receivePrivately, splitText } from "./index.mjs";
+import { chat, handler, pollOnce, receivePrivately, splitText, telegramUI, installMenu } from "./index.mjs";
 
 const privateUpdate = { update_id: 55, message: { from: { id: 1 }, chat: { id: 1, type: "private" }, text: "Hi" } };
 
@@ -35,7 +35,7 @@ test("long polling advances offsets without executing old, repeated or non-priva
   const batch = await pollOnce(
     async (method, data) => {
       assert.equal(method, "getUpdates");
-      assert.deepEqual(data, { offset: 51, timeout: 25, allowed_updates: ["message"] });
+      assert.deepEqual(data, { offset: 51, timeout: 25, allowed_updates: ["message", "callback_query"] });
       return [
         [50, {}],
         [51, { date: 1 }],
@@ -70,7 +70,8 @@ test("basic commands never invoke a model and do not cross workspaces", async ()
     ["link", "list", "select", "select", "new"],
   );
   assert.equal(calls[2].sessionId, calls[3].sessionId);
-  assert.match(sent[1], /\/use_123456abcdef/);
+  assert.match(sent[1], /Workspace/);
+  assert.doesNotMatch(sent[1], /\/use/);
   const long = "⭐️😀".repeat(3500);
   const parts = splitText(long);
   assert.equal(parts.join(""), long);
@@ -173,13 +174,164 @@ test("legacy /menu uses the current selection, binding guidance requires an unli
   await msg("/menu");
   await msg("/menu@arguschat_bot");
   await msg("/start");
+  await msg("/start menu");
   await msg("/help");
   await msg("/unknown");
   assert.equal(sent[0], sent[1]);
   assert.equal(sent[0], sent[2]);
-  assert.match(sent[0], /main ✓/);
+  assert.equal(sent[0], sent[3]);
+  assert.match(sent[0], /main/);
   assert.doesNotMatch(sent.join(""), /绑定/);
   linked = false;
   await msg("/menu");
   assert.match(sent.at(-1), /尚未绑定/);
+});
+
+function tap(data, updateId = 91, overrides = {}) {
+  return {
+    update_id: updateId,
+    callback_query: {
+      id: "cb-" + updateId,
+      from: { id: 1 },
+      data,
+      message: { from: { id: 72, is_bot: true }, message_id: 9, date: 1, chat: { type: "private", id: 1 } },
+      ...overrides,
+    },
+  };
+}
+
+test("Telegram menu scopes and reply buttons offer one command-free workflow", async () => {
+  const calls = [];
+  const api = async (method, args) => {
+    calls.push({ method, args });
+  };
+  await installMenu(api);
+  assert.equal(calls.filter((c) => c.method === "setMyCommands").length, 4);
+  for (const entry of calls.slice(0, 4))
+    assert.deepEqual(
+      entry.args.commands.map((c) => c.command),
+      ["menu"],
+    );
+  assert.equal(calls.at(-1).method, "setChatMenuButton");
+  const sessions = [
+    { id: "123456abcdef", name: "main" },
+    { id: "112233445566", name: "group" },
+  ];
+  let current = sessions[0].id;
+  const actions = [];
+  const handle = handler({
+    botId: 72,
+    ...telegramUI(api),
+    turn: async () => assert.fail("Unexpected inference"),
+    gateway: async (data) => {
+      actions.push(data);
+      if (data.action === "select") current = data.sessionId;
+      return { sessions, sessionId: current, menuVersion: data.updateId };
+    },
+  });
+  const panel = () => calls.at(-1).args;
+  const buttons = () => panel().reply_markup.inline_keyboard.flat();
+  const named = (label) => buttons().find((b) => b.text.includes(label)).callback_data;
+  await handle(tap("open", 90));
+  assert.equal(calls.at(-1).method, "sendMessage");
+  assert.doesNotMatch(panel().text, /\/use|123456abcdef/);
+  assert.equal(named("✓"), "use:" + current);
+  await handle(tap(named("group"), 91));
+  assert.equal(calls.at(-1).method, "editMessageText");
+  assert.equal(panel().message_id, 9);
+  assert.equal(current, sessions[1].id);
+  assert.match(panel().text, /group/);
+  await handle(tap(named("新对话"), 92));
+  assert.match(panel().text, /group/);
+  assert.ok(!actions.some((r) => r.action === "new"));
+  await handle(tap(named("取消"), 93));
+  assert.ok(!actions.some((r) => r.action === "new"));
+  await handle(tap(named("新对话"), 94));
+  await handle(tap(named("确认"), 95));
+  assert.deepEqual(actions.at(-1), {
+    action: "new",
+    updateId: 95,
+    telegramUserId: 1,
+    expectedSessionId: current,
+    expectedUpdateId: 94,
+  });
+  await handle(tap(named("使用说明"), 96));
+  assert.doesNotMatch(panel().text, /\//);
+  await handle(tap(named("返回"), 97));
+  await handle(tap(named("刷新"), 98));
+  assert.equal(calls.filter((c) => c.method === "answerCallbackQuery").length, 9);
+  assert.equal(calls.filter((c) => c.method === "sendMessage").length, 1);
+});
+
+test("answer shortcut keeps the original text and opens a separate menu; lists paginate", async () => {
+  const sent = [];
+  const sessions = Array.from({ length: 19 }, (_, i) => ({ id: String(i + 1).padStart(12, "0"), name: "s" + i }));
+  const api = async (method, data) => {
+    if (method !== "answerCallbackQuery") sent.push({ method, data });
+  };
+  const handle = handler({
+    botId: 72,
+    ...telegramUI(api),
+    turn: async () => "x".repeat(4300),
+    gateway: async ({ action }) => {
+      if (action === "chat") return { ticket: "test", sessionId: sessions[0].id, threadId: "thread" };
+      if (action === "verify") return { ok: true };
+      return { sessions, sessionId: sessions[0].id };
+    },
+  });
+  await handle(privateUpdate);
+  assert.equal(sent.length, 2);
+  assert.ok(!sent[0].data.reply_markup);
+  const keyboard = () => sent.at(-1).data.reply_markup.inline_keyboard.flat();
+  await handle(tap(keyboard()[0].callback_data));
+  assert.equal(sent.at(-1).method, "sendMessage");
+  assert.equal(keyboard().filter((b) => b.callback_data.startsWith("use:")).length, 8);
+  await handle(tap(keyboard().find((b) => b.text.includes("下一页")).callback_data, 92));
+  assert.equal(sent.at(-1).method, "editMessageText");
+  assert.equal(keyboard()[0].text, "s8");
+  assert.ok(keyboard().every((b) => Buffer.byteLength(b.callback_data) <= 64));
+});
+
+test("reject group and foreign callbacks, stale action and unlinked clicks never run turns", async () => {
+  const calls = [],
+    result = [];
+  const api = async (method, args) => result.push({ method, args });
+  const handle = handler({
+    botId: 72,
+    ...telegramUI(api),
+    publicBase: "https://example.test/",
+    turn: async () => assert.fail("not a chat"),
+    gateway: async (r) => {
+      calls.push(r);
+      throw Object.assign(new Error(), { status: r.action === "new" ? 409 : 403 });
+    },
+  });
+  await handle(tap("use:123456abcdef", 1, { from: { id: 3 } }));
+  await handle(
+    tap("use:123456abcdef", 2, { message: { from: { id: 72 }, chat: { id: 1, type: "group" }, message_id: 9 } }),
+  );
+  await handle(
+    tap("new:123456abcdef:12", 3, { message: { from: { id: 73 }, chat: { id: 1, type: "private" }, message_id: 9 } }),
+  );
+  assert.deepEqual(calls, []);
+  assert.ok(result.every((r) => r.method === "answerCallbackQuery"));
+  await handle(tap("new:123456abcdef:12", 4));
+  assert.match(result.at(-1).args.text, /过期/);
+  await handle(tap("legacy", 5));
+  assert.equal(calls.at(-1).action, "list");
+  assert.equal(result.at(-1).method, "sendMessage");
+  assert.equal(result.at(-1).args.reply_markup.inline_keyboard[0][0].url, "https://example.test/dashboard");
+});
+
+test("refreshing an unchanged menu does not resend it; uneditable panels get a fresh copy", async () => {
+  const calls = [];
+  let unchanged = true;
+  const ui = telegramUI(async (method) => {
+    calls.push(method);
+    if (method === "editMessageText") throw Object.assign(new Error(), { status: 400, unchanged });
+  });
+  await ui.edit(1, 9, "menu", {});
+  unchanged = false;
+  await ui.edit(1, 9, "menu", {});
+  assert.deepEqual(calls, ["editMessageText", "editMessageText", "sendMessage"]);
 });

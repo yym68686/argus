@@ -5960,7 +5960,18 @@ async def telegram_bridge(request: Request, body: dict = Body(...)):
     if update in link.recent:
         return {"duplicate": True}
     sessions = []
-    if action in ("list", "select") or not link.session_id:
+    # Inline confirmations belong to the exact menu and workspace from
+    # which they were opened. A later chat, selection or menu invalidates them.
+    confirm = action == "new" and ("expectedSessionId" in body or "expectedUpdateId" in body)
+    if confirm and (
+        not link.session_id
+        or link.session_id != body.get("expectedSessionId")
+        or not link.recent
+        or type(body.get("expectedUpdateId")) is not int
+        or body["expectedUpdateId"] != link.recent[-1]
+    ):
+        raise HTTPException(409, "Selection changed")
+    if action in ("list", "select") or confirm or not link.session_id:
         sessions = [
             {"id": r["sessionId"], "name": r.get("name") or ""}
             for r in await _list_managed_sessions()
@@ -5989,6 +6000,8 @@ async def telegram_bridge(request: Request, body: dict = Body(...)):
     if action == "list" and sid not in ids:
         sid = None
     if action == "new":
+        if confirm and sid not in ids:
+            raise HTTPException(404, "Unknown session")
         threads.pop(sid, None)
 
     def save(st):
@@ -6000,6 +6013,8 @@ async def telegram_bridge(request: Request, body: dict = Body(...)):
 
     await manager._store.update(save)
     result = {"sessions": sessions, "sessionId": sid, "threadId": threads.get(sid)}
+    if action == "list":
+        result["menuVersion"] = update
     if action == "chat" and sid:
         now = time.monotonic()
         ticket = "tg." + secrets.token_urlsafe(32)

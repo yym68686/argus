@@ -325,12 +325,28 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(len(result["sessions"]), 2)
         self.assertEqual(result["sessionId"], SID)
         self.assertEqual(send("chat", 11)["threadId"], "previous-main")
-        self.assertIsNone(send("new", 12)["threadId"])
+        self.assertEqual(result["menuVersion"], 10)
+        # A chat after opening the confirmation invalidates that menu.
+        for sid, version in [(SID, 10), (OTHER, 11)]:
+            conflict = self.client.post(
+                "/internal/telegram",
+                headers=headers,
+                json=dict(
+                    action="new", telegramUserId=42, updateId=12, expectedSessionId=sid, expectedUpdateId=version
+                ),
+            )
+            self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(store.state.telegram_console_links["42"].threads[SID], "previous-main")
+        version = send("list", 12)["menuVersion"]
+        reset = send("new", 13, expectedSessionId=SID, expectedUpdateId=version)
+        self.assertIsNone(reset["threadId"])
+        self.assertEqual(len(reset["sessions"]), 2)
+        self.assertTrue(send("new", 13, expectedSessionId=SID, expectedUpdateId=version)["duplicate"])
         self.client.portal.call(store.load)
-        self.assertIsNone(send("chat", 13)["threadId"])
-        self.assertEqual(send("select", 14, sessionId=OTHER)["sessionId"], OTHER)
+        self.assertIsNone(send("chat", 16)["threadId"])
+        self.assertEqual(send("select", 17, sessionId=OTHER)["sessionId"], OTHER)
         self.client.portal.call(store.load)
-        self.assertEqual(send("list", 15)["sessionId"], OTHER)
+        self.assertEqual(send("list", 18)["sessionId"], OTHER)
         self.network.assert_not_called()
 
     def test_owner_only_and_reconnect_is_not_provision(self):

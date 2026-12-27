@@ -4,16 +4,6 @@ import { createHmac } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import WebSocket from "ws";
 
-const commands = [
-  ["menu", "查看当前会话和切换菜单"],
-  ["sessions", "查看我的会话"],
-  ["use", "切换会话 /use 会话ID"],
-  ["new", "在当前会话开始新对话"],
-  ["help", "使用说明"],
-].map(([command, description]) => ({ command, description }));
-const help = "发送 /menu 或 /sessions 查看会话，/use 会话ID 切换工作区，/new 开始新对话。仅支持私聊文字。";
-const unlinked = "当前 Telegram 账号尚未绑定。请在 Argus 概览页生成一次性指令，再私聊发给我。";
-
 export function splitText(text) {
   const parts = [];
   let part = "";
@@ -136,94 +126,208 @@ export function chat(base, { ticket, sessionId, threadId }, text, remember) {
   });
 }
 
-function menu(data) {
-  if (!data.sessions?.length) return "暂无可用会话，请先在 Argus 工作台创建或启动一个会话。";
-  const current = data.sessions.find((s) => s.id === data.sessionId);
-  return [
-    current ? "当前会话为 " + (current.name || current.id) + "。直接发送文字即可继续对话。" : "请选择一个会话。",
-    "点击切换会话，✓ 表示当前会话",
-    ...data.sessions.map((s) => "/use_" + s.id + "  " + (s.name || "") + (s.id === data.sessionId ? " ✓" : "")),
-  ].join("\n");
+const button = (text, callback_data) => ({ text, callback_data });
+const keyboard = (...rows) => ({ inline_keyboard: rows });
+const openMenu = keyboard([button("会话菜单", "open")]);
+const back = keyboard([button("返回会话菜单", "page:0")]);
+const help =
+  "点工作区名称切换会话，✓ 表示当前工作区。直接发送文字即可聊天。切回工作区会续接原对话。\n\n点「新对话」可在当前工作区重新开始，已有文件和对话历史会保留。";
+const pageSize = 8;
+
+function menu(data, page, notice, web) {
+  const sessions = data.sessions ?? [];
+  const current = sessions.find((s) => s.id === data.sessionId);
+  const label = (s) => s.name?.trim() || s.id;
+  const rows = [];
+  if (sessions.length) {
+    const pages = Math.ceil(sessions.length / pageSize);
+    const selectedPage = Math.floor(sessions.indexOf(current) / pageSize);
+    page = Math.max(0, Math.min(page ?? selectedPage, pages - 1));
+    const visible = sessions.slice(page * pageSize, (page + 1) * pageSize);
+    for (const s of visible) {
+      const name = label(s);
+      const duplicate = sessions.some((other) => other.id !== s.id && label(other) === name);
+      rows.push([button((s === current ? "✓  " : "") + name + (duplicate ? " · " + s.id : ""), "use:" + s.id)]);
+    }
+    if (pages > 1) {
+      const nav = [];
+      if (page > 0) nav.push(button("‹ 上一页", "page:" + (page - 1)));
+      if (page + 1 < pages) nav.push(button("下一页 ›", "page:" + (page + 1)));
+      rows.push(nav);
+    }
+  } else if (web) {
+    rows.push([{ text: "打开工作台", url: web + "/workbench" }]);
+  }
+  if (current) rows.push([button("＋ 新对话", "ask:" + current.id)]);
+  rows.push([button("刷新", "page:" + (page ?? 0)), button("使用说明", "help")]);
+  const title = current ? "当前工作区 · " + label(current) : sessions.length ? "选择工作区" : "暂无可用工作区";
+  const tip = !sessions.length
+    ? "请先在工作台创建或启动会话，再点刷新。"
+    : current
+      ? "直接发文字聊天，点下方名称切换工作区。"
+      : "点下方名称，选择要聊天的工作区。";
+  return { text: [notice, title, tip].filter(Boolean).join("\n"), markup: keyboard(...rows) };
 }
 
-export function handler({ gateway, send, wsUrl, turn = chat }) {
+// Keep the native menu small. Old private-chat and Chinese scopes take
+// precedence over the default menu and may still advertise retired commands.
+export async function installMenu(api) {
+  const commands = [{ command: "menu", description: "打开会话菜单" }];
+  for (const type of ["default", "all_private_chats"]) {
+    for (const language_code of [undefined, "zh"]) {
+      await api("setMyCommands", { commands, scope: { type }, language_code });
+    }
+  }
+  await api("setChatMenuButton", { menu_button: { type: "commands" } });
+}
+
+export function telegramUI(api) {
+  const payload = (id, text, markup) => ({
+    chat_id: id,
+    text,
+    reply_markup: markup,
+    link_preview_options: { is_disabled: true },
+  });
+  const send = (id, text, markup) => api("sendMessage", payload(id, text, markup));
+  return {
+    send,
+    async edit(id, messageId, text, markup) {
+      try {
+        await api("editMessageText", { ...payload(id, text, markup), message_id: messageId });
+      } catch (e) {
+        if (e.unchanged) return;
+        if (e.status !== 400) throw e;
+        // The original panel may no longer be editable.
+        await send(id, text, markup);
+      }
+    },
+    async answer(id, text) {
+      try {
+        await api("answerCallbackQuery", { callback_query_id: id, text });
+      } catch {
+        console.warn("Telegram button acknowledgement unavailable");
+      }
+    },
+  };
+}
+
+export function handler({ gateway, send, edit, answer, botId, publicBase, wsUrl, turn = chat }) {
   const busy = new Map();
+  const web = URL.canParse(publicBase) && new URL(publicBase).protocol === "https:" ? new URL(publicBase).origin : null;
   return async (update) => {
-    const msg = update?.message,
-      id = msg?.from?.id,
-      updateId = update?.update_id;
+    const cb = update?.callback_query;
+    const msg = cb ? cb.message : update?.message;
+    const sender = cb ? cb.from : msg?.from;
+    const id = sender?.id;
+    const updateId = update?.update_id;
     if (
       msg?.chat?.type !== "private" ||
-      msg.from?.is_bot ||
+      sender?.is_bot ||
       !Number.isSafeInteger(id) ||
       id <= 0 ||
       id !== msg.chat.id ||
-      !Number.isSafeInteger(updateId)
-    )
+      !Number.isSafeInteger(updateId) ||
+      updateId < 0 ||
+      (cb && (!cb.id || !botId || msg.from?.id !== botId || !Number.isSafeInteger(msg.message_id) || msg.date === 0))
+    ) {
+      if (cb?.id) await answer(cb.id, "请在机器人私聊中打开菜单。");
       return;
-    // Do not execute hours-old instructions after an outage.
-    if (msg.date && Date.now() / 1000 - msg.date > 1800) return;
-    const text = msg.text?.trim();
-    const reply = async (value) => {
-      for (const part of splitText(value)) await send(id, part);
-    };
-    if (!text) return reply("目前只支持文字消息。");
-    const [raw, arg] = text.split(/\s+/, 2);
-    const command = raw.split("@")[0].toLowerCase();
-    if (command === "/help") return reply(help);
+    }
+    // Callback message dates refer to the panel, not the time of the tap.
+    if (!cb && msg.date && Date.now() / 1000 - msg.date > 1800) return;
     if (busy.has(id)) {
-      if (busy.get(id) !== updateId) await reply("当前请求仍在处理中，请稍后再试。");
+      const wait = "当前请求仍在处理中，请稍后再试。";
+      if (cb) await answer(cb.id, wait);
+      else if (busy.get(id) !== updateId) await send(id, wait);
       return;
     }
     busy.set(id, updateId);
+    const key = cb?.data ?? "";
+    const known = /^(open|help|page:\d{1,6}|(?:use|ask):[a-f0-9]{12}|new:[a-f0-9]{12}:\d{1,16})$/.test(key);
+    const panel = cb && known && key !== "open";
+    // Never edit a Codex answer. Its shortcut opens a separate panel.
+    const show = (text, markup) => (panel ? edit(id, msg.message_id, text, markup) : send(id, text, markup));
     const request = (action, extra = {}) => gateway({ action, telegramUserId: id, updateId, ...extra });
+    const render = async (data, page, notice) => {
+      if (data.duplicate) return;
+      const view = menu(data, page, notice, web);
+      await show(view.text, view.markup);
+    };
     try {
-      if (command === "/start" && arg) {
+      if (cb) {
+        void answer(cb.id, !known ? "旧菜单已更新。" : undefined);
+        if (key === "help") return await show(help, back);
+        const [action, sid, version] = known ? key.split(":") : [];
+        if (action === "use") return await render(await request("select", { sessionId: sid }));
+        if (action === "new") {
+          const result = await request("new", { expectedSessionId: sid, expectedUpdateId: Number(version) });
+          return await render(result, undefined, "下一条消息将开启新对话。");
+        }
+        const data = await request("list");
+        if (data.duplicate) return;
+        if (action === "ask") {
+          const current = data.sessions.find((s) => s.id === sid && s.id === data.sessionId);
+          if (!current) return await render(data, undefined, "工作区已改变，请重新选择。");
+          if (!Number.isSafeInteger(data.menuVersion)) return await show("正在更新服务，请稍后再试。", back);
+          return await show(
+            "在 " + (current.name || sid) + " 开启新对话？\n当前对话历史和工作区文件都会保留。",
+            keyboard([button("确认新建", "new:" + sid + ":" + data.menuVersion), button("取消", "page:0")]),
+          );
+        }
+        return await render(data, action === "page" ? Number(sid) : undefined);
+      }
+
+      const text = msg.text?.trim();
+      if (!text) return await send(id, "目前只支持私聊文字。", openMenu);
+      const [raw, arg] = text.split(/\s+/, 2);
+      const command = raw.split("@")[0].toLowerCase();
+      if (command === "/start" && arg && arg !== "menu") {
         await request("link", { code: arg });
-        return await reply("绑定成功。发送 /sessions 查看并选择工作区。");
+        return await send(id, "绑定成功。点下方按钮选择工作区。", openMenu);
       }
-      if (["/menu", "/sessions", "/start", "/list"].includes(command)) {
-        const r = await request("list");
-        if (!r.duplicate) await reply(menu(r));
-        return;
-      }
-      if (command === "/use" || command.startsWith("/use_")) {
+      if (command === "/help") return await send(id, help, openMenu);
+      if ((command === "/use" && arg) || command.startsWith("/use_")) {
         const sessionId = command === "/use" ? arg : command.slice(5);
-        if (!sessionId) return await reply("请发送 /sessions 选择会话。");
-        const r = await request("select", { sessionId });
-        if (!r.duplicate) await reply("已切换到 " + r.sessionId + "。");
-        return;
+        return await render(await request("select", { sessionId }));
       }
       if (command === "/new") {
         const r = await request("new");
-        if (!r.duplicate) await reply(r.sessionId ? "下一条消息将在当前工作区开启新对话。" : menu(r));
+        if (!r.duplicate) await send(id, r.sessionId ? "下一条消息将开启新对话。" : "请先选择工作区。", openMenu);
         return;
       }
-      if (text.startsWith("/")) return await reply(help);
+      if (text.startsWith("/")) return await render(await request("list"));
       const r = await request("chat");
       if (r.duplicate) return;
-      if (!r.ticket) return await reply(menu(r));
+      if (!r.ticket) return await render(r);
       let threadId = r.threadId;
-      const output = await turn(wsUrl, r, msg.text, async (id) => {
-        threadId = id;
+      const output = await turn(wsUrl, r, msg.text, async (newThread) => {
+        threadId = newThread;
         await request("remember", { sessionId: r.sessionId, threadId });
       });
-      if ((await request("verify", { sessionId: r.sessionId, threadId })).ok) await reply(output);
-      else return;
+      if (!(await request("verify", { sessionId: r.sessionId, threadId })).ok) return;
+      const parts = splitText(output);
+      for (const [i, part] of parts.entries()) await send(id, part, i === parts.length - 1 ? openMenu : undefined);
       console.log("Telegram turn delivered");
     } catch (e) {
       console.warn("Telegram request failed", e.status || "turn");
+      if (e.telegram) return;
+      if (e.status === 403) {
+        const markup = web
+          ? keyboard([{ text: "前往 Argus 绑定", url: web + "/dashboard" }], [button("已绑定，打开菜单", "page:0")])
+          : openMenu;
+        return await show("当前 Telegram 账号尚未绑定。请在 Argus 概览页选择「绑定 Telegram」。", markup);
+      }
       const message =
-        e.status === 403
-          ? unlinked
-          : e.status === 409
-            ? "绑定或会话已改变，请检查概览页并重新获取指令。"
-            : e.status === 404
-              ? "会话不可用。请发送 /sessions 重新选择。"
-              : e.message === "thread/resume"
-                ? "原对话无法恢复，请发送 /new 开始新对话。"
-                : "请求未能完成，请在工作台检查对话状态后再试。";
-      await reply(message);
+        e.status === 409
+          ? cb
+            ? "菜单已过期，请重新打开。"
+            : "绑定或会话已改变，请检查概览页。"
+          : e.status === 404
+            ? "工作区不可用，请重新选择。"
+            : e.message === "thread/resume"
+              ? "原对话无法恢复。你可以在会话菜单中选择「新对话」。"
+              : "请求未能完成，请在工作台检查对话状态后再试。";
+      await show(message, panel ? back : openMenu);
     } finally {
       busy.delete(id);
     }
@@ -242,7 +346,7 @@ export async function receivePrivately(api, env) {
 }
 
 export async function pollOnce(api, handle, offset, timeout) {
-  const updates = await api("getUpdates", { offset, timeout, allowed_updates: ["message"] });
+  const updates = await api("getUpdates", { offset, timeout, allowed_updates: ["message", "callback_query"] });
   for (const update of updates) {
     if (!Number.isSafeInteger(update.update_id) || update.update_id < offset) continue;
     // Keep other chats responsive while Codex is running. The gateway
@@ -274,7 +378,11 @@ async function start() {
       signal: AbortSignal.timeout(35000),
       headers: { "Content-Type": "application/json", ...headers },
     });
-    if (!r.ok) throw Object.assign(new Error("request failed"), { status: r.status });
+    if (!r.ok) {
+      const unchanged =
+        r.status === 400 && (await r.json().catch(() => null))?.description?.includes("message is not modified");
+      throw Object.assign(new Error("request failed"), { status: r.status, unchanged });
+    }
     return await r.json();
   }
   const gateway = (body) =>
@@ -296,7 +404,11 @@ async function start() {
   if (!token) throw new Error("missing Telegram configuration");
   async function api(method, body = {}) {
     const response = await post("https://api.telegram.org/bot" + token + "/" + method, body).catch((e) => {
-      throw Object.assign(new Error("Telegram " + method), { status: e.status });
+      throw Object.assign(new Error("Telegram " + method), {
+        telegram: true,
+        status: e.status,
+        unchanged: e.unchanged,
+      });
     });
     if (!response.ok) throw new Error("Telegram unavailable");
     return response.result;
@@ -304,10 +416,15 @@ async function start() {
   const info = await api("getMe");
   if (!info.is_bot) throw new Error("expected a Telegram bot");
   await receivePrivately(api, env);
-  await api("setMyCommands", { commands });
+  await installMenu(api);
   await gateway({ action: "ready", username: info.username });
-  const send = (id, text) => api("sendMessage", { chat_id: id, text, link_preview_options: { is_disabled: true } });
-  const handle = handler({ gateway, send, wsUrl: env.ARGUS_GATEWAY_WS_URL });
+  const handle = handler({
+    gateway,
+    ...telegramUI(api),
+    botId: info.id,
+    publicBase: env.ARGUS_PUBLIC_BASE_URL,
+    wsUrl: env.ARGUS_GATEWAY_WS_URL,
+  });
   let healthyAt = 0;
   listener(() => Date.now() - healthyAt < 90000).listen(Number(env.PORT || 8080), "0.0.0.0");
   let offset = 0,
