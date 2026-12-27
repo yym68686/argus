@@ -269,6 +269,70 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(send("list", 7).status_code, 403)
         self.network.assert_not_called()
 
+    def test_legacy_telegram_selection_restores_one_owned_live_thread_only_once(self):
+        import hashlib
+        import hmac
+
+        uid, _ = self.register_and_bind()
+        self.client.portal.call(self.manager.reserve_session, OTHER, uid)
+        self.client.portal.call(self.manager.bind_runtime, OTHER, "app_unknown")
+        store = self.manager._store
+        with closing(sqlite3.connect(store._path)) as db, db:
+            db.execute(
+                "CREATE TABLE automation_chat_bindings(chat_key TEXT PRIMARY KEY, agent_id TEXT, updated_at_ms BIGINT)"
+            )
+            agent = gateway.PersistedAgentRuntime("old", SID, "/workspace", 1, owner_user_id=uid)
+            db.execute("INSERT INTO automation_agents VALUES(?,?,?)", ("old", json.dumps(agent.to_json()), 2))
+            session = json.loads(
+                db.execute("SELECT payload_json FROM automation_sessions WHERE session_id=?", (SID,)).fetchone()[0]
+            )
+            session.update(ownerUserId=None, mainThreadId="previous-main")
+            db.execute("UPDATE automation_sessions SET payload_json=? WHERE session_id=?", (json.dumps(session), SID))
+            for tid, owner, created, chat in [
+                ("42", uid, 1, "42"),
+                ("43", uid + 1, 1, "43"),
+                ("44", uid, 3, "44"),
+                ("45", uid, 1, "-123"),
+            ]:
+                db.execute("INSERT INTO automation_chat_bindings VALUES(?,?,?)", (tid, "old", 2))
+                # The earlier minimal bot already answered /start without a selection.
+                link = dict(
+                    telegramUserId=int(tid),
+                    consoleUserId=owner,
+                    chatKey=chat,
+                    createdAtMs=created,
+                    selectedSessionId=None,
+                    sessionThreads={},
+                    recentUpdates=[9],
+                )
+                db.execute("INSERT INTO automation_telegram_console_links VALUES(?,?,?)", (tid, json.dumps(link), 4))
+        self.client.portal.call(store.load)
+        for tid in ("43", "44", "45"):
+            self.assertIsNone(store.state.telegram_console_links[tid].legacy_selection)
+        headers = {
+            "Authorization": "Bearer " + hmac.new(b"gateway-fixture", b"argus-telegram-v1", hashlib.sha256).hexdigest()
+        }
+
+        def send(action, n, **fields):
+            response = self.client.post(
+                "/internal/telegram", headers=headers, json=dict(action=action, updateId=n, telegramUserId=42, **fields)
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        self.assertTrue(send("list", 9)["duplicate"])
+        result = send("list", 10)
+        self.assertEqual(len(result["sessions"]), 2)
+        self.assertEqual(result["sessionId"], SID)
+        self.assertEqual(send("chat", 11)["threadId"], "previous-main")
+        self.assertIsNone(send("new", 12)["threadId"])
+        self.client.portal.call(store.load)
+        self.assertIsNone(send("chat", 13)["threadId"])
+        self.assertEqual(send("select", 14, sessionId=OTHER)["sessionId"], OTHER)
+        self.client.portal.call(store.load)
+        self.assertEqual(send("list", 15)["sessionId"], OTHER)
+        self.network.assert_not_called()
+
     def test_owner_only_and_reconnect_is_not_provision(self):
         uid, owner = self.register_and_bind()
         _, stranger = self.register("second@example.test")

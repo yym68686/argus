@@ -21,7 +21,7 @@ The gateway forwards Codex JSON-RPC messages over `/ws`. A Session is created on
 
 The workbench stays at `/workbench`. Sign in to see `/dashboard`, `/my-sessions` and `/api-keys`. Custom model channels use public HTTPS endpoints. Administrators can also open `/users`, `/session-fleet`, `/usage` and `/settings`. The gateway checks roles on each protected request.
 
-The optional Telegram service handles private text messages for existing Sessions. Link from the dashboard using a one-time command valid for ten minutes. Existing account bindings still work. Use `/sessions` to list workspaces, `/use <id>` to switch, and `/new` to start a fresh conversation in the selected workspace. Switching back resumes its Telegram thread. Use the workbench to create a workspace and for interactive prompts. Unlinking on the dashboard revokes the connection.
+The optional Telegram service handles private text messages for existing Sessions. Link from the dashboard using a one-time command valid for ten minutes. Existing bindings retain the previous private workspace and main thread after ownership and availability checks. New selections take precedence. Use `/menu` or `/sessions` to list workspaces, `/use <id>` to switch, and `/new` to start a fresh conversation in the selected workspace. Switching back resumes its Telegram thread. Use the workbench to create a workspace and for interactive prompts. Unlinking on the dashboard revokes the connection.
 
 ## Fugue deployment
 

@@ -151,3 +151,35 @@ test("chat replies require the current binding, repeated updates stay silent", a
   await handle({ ...privateUpdate, message: { ...privateUpdate.message, text: "/sessions" } });
   assert.deepEqual(sent, ["message"]);
 });
+
+test("legacy /menu uses the current selection, binding guidance requires an unlinked account", async () => {
+  const sent = [];
+  let linked = true;
+  const handle = handler({
+    gateway: async ({ action }) => {
+      assert.equal(action, "list");
+      if (!linked) throw Object.assign(new Error("not linked"), { status: 403 });
+      return {
+        sessions: [
+          { id: "abc", name: "main" },
+          { id: "def", name: "other" },
+        ],
+        sessionId: "abc",
+      };
+    },
+    send: async (id, text) => sent.push(text),
+  });
+  const msg = (text) => handle({ ...privateUpdate, message: { ...privateUpdate.message, text } });
+  await msg("/menu");
+  await msg("/menu@arguschat_bot");
+  await msg("/start");
+  await msg("/help");
+  await msg("/unknown");
+  assert.equal(sent[0], sent[1]);
+  assert.equal(sent[0], sent[2]);
+  assert.match(sent[0], /main ✓/);
+  assert.doesNotMatch(sent.join(""), /绑定/);
+  linked = false;
+  await msg("/menu");
+  assert.match(sent.at(-1), /尚未绑定/);
+});

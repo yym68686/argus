@@ -2011,6 +2011,8 @@ class TelegramLink:
     session_id: Optional[str] = None
     threads: dict[str, str] = field(default_factory=dict)
     recent: tuple[int, ...] = ()
+    # Unconfirmed until an authenticated private message lists live workspaces.
+    legacy_selection: Optional[tuple[str, Optional[str]]] = None
 
     @classmethod
     def from_json(cls, obj):
@@ -2030,6 +2032,7 @@ class TelegramLink:
             "selectedSessionId": self.session_id,
             "sessionThreads": self.threads,
             "recentUpdates": list(self.recent),
+            "selectionMigrated": True,
         }
 
 
@@ -2114,6 +2117,52 @@ class SessionStore:
             finally:
                 db.close()
 
+    def _read_legacy_telegram_selections(self, db, state, raw):
+        """The old bot kept private chat selections separate from account links."""
+        if not state.telegram_console_links:
+            return
+        exists = (
+            "SELECT 1 WHERE to_regclass('automation_chat_bindings') IS NOT NULL"
+            if self._url
+            else "SELECT 1 FROM sqlite_master WHERE type='table' AND name='automation_chat_bindings'"
+        )
+        if not db.execute(exists).fetchone():
+            return
+        for row in db.execute("""SELECT b.chat_key, b.agent_id, b.updated_at_ms
+                FROM automation_chat_bindings b
+                JOIN automation_telegram_console_links l ON l.telegram_user_id=b.chat_key"""):
+            key = str(row["chat_key"])
+            link = state.telegram_console_links.get(key)
+            if not link or str(link.telegram_user_id) != key or link.session_id or link.threads:
+                continue
+            old = json.loads(raw["telegram_console_links", key])
+            created = old.get("createdAtMs")
+            # Fresh or re-linked accounts must never inherit an earlier binding.
+            if (
+                old.get("selectionMigrated")
+                or old.get("chatKey") != key
+                or type(created) is not int
+                or not 0 < created <= row["updated_at_ms"]
+            ):
+                continue
+            agent = state.agents.get(row["agent_id"])
+            if not agent or agent.agent_id != row["agent_id"] or agent.owner_user_id != link.console_user_id:
+                continue
+            sid = agent.session_id
+            session = state.sessions.get(sid)
+            if (
+                sid in state.blocked
+                or not session
+                or session.deletion_app_ids
+                or session.provisioning
+                or session.owner_user_id not in (None, link.console_user_id)
+            ):
+                continue
+            thread = json.loads(raw["sessions", sid]).get("mainThreadId")
+            if not isinstance(thread, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", thread):
+                thread = None
+            state.telegram_console_links[key] = replace(link, legacy_selection=(sid, thread))
+
     def _load(self):
         state = SessionState()
         raw = {}
@@ -2160,6 +2209,7 @@ class SessionStore:
                 if not session.managed:
                     state.blocked.add(sid)
             state.blocked.update(sid for sid, values in owners.items() if len(values) > 1)
+            self._read_legacy_telegram_selections(db, state, raw)
         return state, raw
 
     async def load(self):
@@ -5919,6 +5969,13 @@ async def telegram_bridge(request: Request, body: dict = Body(...)):
         ]
     ids = {s["id"] for s in sessions}
     sid = link.session_id
+    threads = dict(link.threads)
+    if link.legacy_selection:
+        previous, main_thread = link.legacy_selection
+        if previous in ids:
+            sid = previous
+            if main_thread:
+                threads[previous] = main_thread
     if action == "select":
         sid = body.get("sessionId")
         if sid not in ids:
@@ -5931,7 +5988,6 @@ async def telegram_bridge(request: Request, body: dict = Body(...)):
         sid = None
     if action == "list" and sid not in ids:
         sid = None
-    threads = dict(link.threads)
     if action == "new":
         threads.pop(sid, None)
 
@@ -5939,7 +5995,7 @@ async def telegram_bridge(request: Request, body: dict = Body(...)):
         if st.telegram_console_links.get(key) != link or manager.is_user_banned(uid):
             raise HTTPException(409, "Selection changed")
         st.telegram_console_links[key] = replace(
-            link, session_id=sid, threads=threads, recent=(*link.recent[-63:], update)
+            link, session_id=sid, threads=threads, recent=(*link.recent[-63:], update), legacy_selection=None
         )
 
     await manager._store.update(save)

@@ -5,13 +5,14 @@ import { pathToFileURL } from "node:url";
 import WebSocket from "ws";
 
 const commands = [
+  ["menu", "查看当前会话和切换菜单"],
   ["sessions", "查看我的会话"],
   ["use", "切换会话 /use 会话ID"],
   ["new", "在当前会话开始新对话"],
   ["help", "使用说明"],
 ].map(([command, description]) => ({ command, description }));
-const help =
-  "在 Argus 概览页绑定 Telegram，然后发送 /sessions 查看会话。\n/use 会话ID 切换工作区，/new 开始新对话。仅支持私聊文字。";
+const help = "发送 /menu 或 /sessions 查看会话，/use 会话ID 切换工作区，/new 开始新对话。仅支持私聊文字。";
+const unlinked = "当前 Telegram 账号尚未绑定。请在 Argus 概览页生成一次性指令，再私聊发给我。";
 
 export function splitText(text) {
   const parts = [];
@@ -137,7 +138,9 @@ export function chat(base, { ticket, sessionId, threadId }, text, remember) {
 
 function menu(data) {
   if (!data.sessions?.length) return "暂无可用会话，请先在 Argus 工作台创建或启动一个会话。";
+  const current = data.sessions.find((s) => s.id === data.sessionId);
   return [
+    current ? "当前会话为 " + (current.name || current.id) + "。直接发送文字即可继续对话。" : "请选择一个会话。",
     "点击切换会话，✓ 表示当前会话",
     ...data.sessions.map((s) => "/use_" + s.id + "  " + (s.name || "") + (s.id === data.sessionId ? " ✓" : "")),
   ].join("\n");
@@ -179,7 +182,7 @@ export function handler({ gateway, send, wsUrl, turn = chat }) {
         await request("link", { code: arg });
         return await reply("绑定成功。发送 /sessions 查看并选择工作区。");
       }
-      if (["/sessions", "/start", "/list"].includes(command)) {
+      if (["/menu", "/sessions", "/start", "/list"].includes(command)) {
         const r = await request("list");
         if (!r.duplicate) await reply(menu(r));
         return;
@@ -212,7 +215,7 @@ export function handler({ gateway, send, wsUrl, turn = chat }) {
       console.warn("Telegram request failed", e.status || "turn");
       const message =
         e.status === 403
-          ? help
+          ? unlinked
           : e.status === 409
             ? "绑定或会话已改变，请检查概览页并重新获取指令。"
             : e.status === 404
