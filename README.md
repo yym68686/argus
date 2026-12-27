@@ -4,7 +4,7 @@ Argus is a small gateway for persistent Codex workspaces.
 
 A user creates a Session and gets one Fugue-managed Pod with one durable workspace. Argus handles authentication, Session ownership, WebSocket transport, and the model proxy. Codex handles threads, history, files, shell commands, and tool calls. Fugue handles Pod lifecycle, CPU and memory limits, storage quotas, placement, migration, and network isolation.
 
-Argus does not run an Agent scheduler. It has no heartbeat, cron, system-event consumer, memory synchronizer, persona injector, MCP server, Telegram integration, Node Host, SSH server, or Docker runtime provisioner.
+Argus does not run an Agent scheduler. It has no heartbeat, cron, system-event consumer, memory synchronizer, persona injector, MCP server, Node Host, SSH server, or Docker runtime provisioner.
 
 ## Architecture
 
@@ -16,6 +16,12 @@ client -> Argus Gateway -> Fugue -> Session Pod
 ```
 
 The gateway forwards Codex JSON-RPC messages over `/ws`. A Session is created on the first connection without a `session` query parameter. Reconnect with `?session=<id>` to use the same workspace. The gateway never starts a turn without a client request.
+
+## Console and Telegram
+
+The workbench stays at `/workbench`. Sign in to see `/dashboard`, `/my-sessions` and `/api-keys`. Custom model channels use public HTTPS endpoints. Administrators can also open `/users`, `/session-fleet`, `/usage` and `/settings`. The gateway checks roles on each protected request.
+
+The optional Telegram service handles private text messages for existing Sessions. Link from the dashboard using a one-time command valid for ten minutes. Existing account bindings still work. Use `/sessions` to list workspaces, `/use <id>` to switch, and `/new` to start a fresh conversation in the selected workspace. Switching back resumes its Telegram thread. Use the workbench to create a workspace and for interactive prompts. Unlinking on the dashboard revokes the connection.
 
 ## Fugue deployment
 
@@ -31,6 +37,10 @@ The gateway needs these values from the deployment environment.
 - `ARGUS_FUGUE_HOME_PATH=/data/argus`
 
 `ARGUS_OPENAI_TOKEN` or `ARGUS_TOKEN` is used to derive a Session-scoped model proxy token. Bind the upstream model key only to the gateway. Set an invitation code or disable registration before making a shared model channel public.
+
+To run `telegram-bot`, bind the existing `ARGUS_TOKEN` privately to the gateway and bot. Set `TELEGRAM_BOT_TOKEN` on the gateway. A readable, previously stored bot token takes precedence. Configure the bot's service bindings separately, without the model or Fugue keys. The bot uses the internal gateway URLs in the manifest and registers `/telegram/webhook` under its own HTTPS `FUGUE_APP_URL`. Use `TELEGRAM_WEBHOOK_URL` for an explicit full URL. It will refuse to replace a different destination. Keep one gateway and one bot replica. The single-use attach tickets expire after 45 seconds and stay in gateway memory. Roll out the gateway before starting the bot. When omitting Telegram, deploy only the core services.
+
+Run `npm ci && npm test` inside `apps/telegram-bot`. Set `ARGUS_TEST_TELEGRAM=1` for `tests/codex_smoke.py` to add two local Telegram turns with a simulated model and real Codex process. These checks send no messages to Telegram.
 
 ## Codex over managed SSH
 

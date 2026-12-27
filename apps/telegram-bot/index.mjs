@@ -1,0 +1,327 @@
+import { createServer } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import WebSocket from "ws";
+
+const webhook = "/telegram/webhook";
+const commands = [
+  ["sessions", "查看我的会话"],
+  ["use", "切换会话 /use 会话ID"],
+  ["new", "在当前会话开始新对话"],
+  ["help", "使用说明"],
+].map(([command, description]) => ({ command, description }));
+const help =
+  "在 Argus 概览页绑定 Telegram，然后发送 /sessions 查看会话。\n/use 会话ID 切换工作区，/new 开始新对话。仅支持私聊文字。";
+
+export function splitText(text) {
+  const parts = [];
+  let part = "";
+  for (const char of text) {
+    if (part.length + char.length > 4000) {
+      parts.push(part);
+      part = "";
+    }
+    part += char;
+  }
+  if (part) parts.push(part);
+  return parts;
+}
+
+// One user-initiated turn on one already-owned Session. The shared gateway may
+// broadcast other turns, so never forward an item on thread ID alone.
+export function chat(base, { ticket, sessionId, threadId }, text, remember) {
+  const url = new URL(base);
+  url.searchParams.set("session", sessionId);
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, { headers: { Authorization: "Bearer " + ticket }, handshakeTimeout: 30000 });
+    let stage = "attach",
+      turnId,
+      seq = 0,
+      settled = false;
+    const early = [],
+      final = new Map();
+    const timer = setTimeout(() => finish(null, "timeout"), 15 * 60 * 1000);
+    function finish(value, reason) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (reason) reject(new Error(reason));
+      else resolve(value);
+      ws.close();
+    }
+    function rpc(method, params) {
+      stage = method;
+      ws.send(JSON.stringify({ id: ++seq, method, params }));
+    }
+    function event({ method, params: p }) {
+      if (!p || p.threadId !== threadId) return;
+      if (stage === "turn/start" && !turnId) {
+        if (method === "turn/completed" || method === "item/completed") early.push({ method, params: p });
+        return;
+      }
+      if (!turnId || (p.turnId ?? p.turn?.id) !== turnId) return;
+      if (
+        method === "item/completed" &&
+        p.item?.type === "agentMessage" &&
+        (!p.item.phase || p.item.phase === "final_answer") &&
+        p.item.text?.trim()
+      ) {
+        final.set(p.item.id, p.item.text);
+      }
+      if (method === "turn/completed") {
+        if (p.turn?.status !== "completed") return finish(null, "turn");
+        for (const item of p.turn.items ?? []) {
+          if (item.type === "agentMessage" && (!item.phase || item.phase === "final_answer") && item.text?.trim())
+            final.set(item.id, item.text);
+        }
+        finish([...final.values()].join("\n\n") || "已完成，没有文字回复。");
+      }
+    }
+    ws.on("error", () => finish(null, "transport"));
+    ws.on("close", () => finish(null, "disconnect"));
+    ws.on("message", async (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString());
+        if (settled) return;
+        if (msg.method === "argus/session") {
+          if (stage !== "attach" || !msg.params?.attached || msg.params.id !== sessionId)
+            return finish(null, "identity");
+          rpc("initialize", { clientInfo: { name: "argus_telegram", version: "1.0.0" } });
+          return;
+        }
+        if (msg.method) {
+          if (msg.id !== undefined) {
+            if (msg.params?.threadId === threadId && threadId)
+              ws.send(
+                JSON.stringify({
+                  id: msg.id,
+                  error: { code: -32601, message: "Use the web workbench for interactive requests" },
+                }),
+              );
+          } else event(msg);
+          return;
+        }
+        if (!seq || msg.id !== seq) return;
+        if (msg.error) return finish(null, stage);
+        if (stage === "initialize") {
+          ws.send(JSON.stringify({ method: "initialized" }));
+          if (threadId) rpc("thread/resume", { threadId });
+          else rpc("thread/start", { cwd: "/workspace", approvalPolicy: "never", sandbox: "danger-full-access" });
+        } else if (stage === "thread/start" || stage === "thread/resume") {
+          const id = msg.result?.thread?.id;
+          if (!id || (threadId && threadId !== id)) return finish(null, "thread");
+          if (!threadId) {
+            threadId = id;
+            await remember(threadId);
+            if (settled) return;
+          }
+          rpc("turn/start", {
+            threadId,
+            input: [{ type: "text", text }],
+            cwd: "/workspace",
+            approvalPolicy: "never",
+            sandboxPolicy: { type: "dangerFullAccess" },
+          });
+        } else if (stage === "turn/start") {
+          turnId = msg.result?.turn?.id;
+          if (!turnId) return finish(null, "turn");
+          stage = "running";
+          early.forEach(event);
+        }
+      } catch {
+        finish(null, "protocol");
+      }
+    });
+  });
+}
+
+function menu(data) {
+  if (!data.sessions?.length) return "暂无可用会话，请先在 Argus 工作台创建或启动一个会话。";
+  return [
+    "点击切换会话，✓ 表示当前会话",
+    ...data.sessions.map((s) => "/use_" + s.id + "  " + (s.name || "") + (s.id === data.sessionId ? " ✓" : "")),
+  ].join("\n");
+}
+
+export function handler({ gateway, send, wsUrl, turn = chat }) {
+  const busy = new Map();
+  return async (update) => {
+    const msg = update?.message,
+      id = msg?.from?.id,
+      updateId = update?.update_id;
+    if (
+      msg?.chat?.type !== "private" ||
+      msg.from?.is_bot ||
+      !Number.isSafeInteger(id) ||
+      id <= 0 ||
+      id !== msg.chat.id ||
+      !Number.isSafeInteger(updateId)
+    )
+      return;
+    const text = msg.text?.trim();
+    const reply = async (value) => {
+      for (const part of splitText(value)) await send(id, part);
+    };
+    if (!text) return reply("目前只支持文字消息。");
+    const [raw, arg] = text.split(/\s+/, 2);
+    const command = raw.split("@")[0].toLowerCase();
+    if (command === "/help") return reply(help);
+    if (busy.has(id)) {
+      if (busy.get(id) !== updateId) await reply("当前请求仍在处理中，请稍后再试。");
+      return;
+    }
+    busy.set(id, updateId);
+    const request = (action, extra = {}) => gateway({ action, telegramUserId: id, updateId, ...extra });
+    try {
+      if (command === "/start" && arg) {
+        await request("link", { code: arg });
+        return await reply("绑定成功。发送 /sessions 查看并选择工作区。");
+      }
+      if (["/sessions", "/start", "/list"].includes(command)) {
+        const r = await request("list");
+        if (!r.duplicate) await reply(menu(r));
+        return;
+      }
+      if (command === "/use" || command.startsWith("/use_")) {
+        const sessionId = command === "/use" ? arg : command.slice(5);
+        if (!sessionId) return await reply("请发送 /sessions 选择会话。");
+        const r = await request("select", { sessionId });
+        if (!r.duplicate) await reply("已切换到 " + r.sessionId + "。");
+        return;
+      }
+      if (command === "/new") {
+        const r = await request("new");
+        if (!r.duplicate) await reply(r.sessionId ? "下一条消息将在当前工作区开启新对话。" : menu(r));
+        return;
+      }
+      if (text.startsWith("/")) return await reply(help);
+      const r = await request("chat");
+      if (r.duplicate) return;
+      if (!r.ticket) return await reply(menu(r));
+      let threadId = r.threadId;
+      const output = await turn(wsUrl, r, msg.text, async (id) => {
+        threadId = id;
+        await request("remember", { sessionId: r.sessionId, threadId });
+      });
+      if ((await request("verify", { sessionId: r.sessionId, threadId })).ok) await reply(output);
+      else return;
+      console.log("Telegram turn delivered");
+    } catch (e) {
+      console.warn("Telegram request failed", e.status || "turn");
+      const message =
+        e.status === 403
+          ? help
+          : e.status === 409
+            ? "绑定或会话已改变，请检查概览页并重新获取指令。"
+            : e.status === 404
+              ? "会话不可用。请发送 /sessions 重新选择。"
+              : e.message === "thread/resume"
+                ? "原对话无法恢复，请发送 /new 开始新对话。"
+                : "请求未能完成，请在工作台检查对话状态后再试。";
+      await reply(message);
+    } finally {
+      busy.delete(id);
+    }
+  };
+}
+
+export function listener(secret, handle, ready) {
+  return createServer(async (req, res) => {
+    const done = (status) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: status === 200 }));
+    };
+    if (req.method === "GET" && ["/", "/healthz", "/readyz"].includes(req.url)) return done(ready() ? 200 : 503);
+    if (req.method !== "POST" || req.url !== webhook) return done(404);
+    const actual = Buffer.from(req.headers["x-telegram-bot-api-secret-token"] || "");
+    if (!secret || actual.length !== Buffer.byteLength(secret) || !timingSafeEqual(actual, Buffer.from(secret)))
+      return done(403);
+    if (!ready()) return done(503);
+    try {
+      const chunks = [];
+      let size = 0;
+      for await (const data of req) {
+        size += data.length;
+        if (size > 1048576) return done(413);
+        chunks.push(data);
+      }
+      const update = JSON.parse(Buffer.concat(chunks));
+      done(200);
+      void handle(update).catch(() => console.warn("Telegram message delivery unavailable"));
+    } catch {
+      done(400);
+    }
+  });
+}
+
+async function start() {
+  const env = process.env;
+  if (!env.ARGUS_TOKEN) throw new Error("missing service configuration");
+  const auth = createHmac("sha256", env.ARGUS_TOKEN).update("argus-telegram-v1").digest("hex");
+  async function post(url, body, headers = {}) {
+    const r = await fetch(url, {
+      method: "POST",
+      body: JSON.stringify(body),
+      redirect: "error",
+      signal: AbortSignal.timeout(35000),
+      headers: { "Content-Type": "application/json", ...headers },
+    });
+    if (!r.ok) throw Object.assign(new Error("request failed"), { status: r.status });
+    return await r.json();
+  }
+  const gateway = (body) =>
+    post(new URL("/internal/telegram", env.ARGUS_GATEWAY_HTTP_URL), body, { Authorization: "Bearer " + auth });
+  let token;
+  const socketURL = new URL(env.ARGUS_GATEWAY_WS_URL);
+  if (!["ws:", "wss:"].includes(socketURL.protocol)) throw new Error("invalid websocket configuration");
+  // A simultaneous gateway release can temporarily have no ready endpoint.
+  for (const delay of [0, 2000, 5000, 10000, 20000]) {
+    if (delay) await sleep(delay);
+    try {
+      token = (await gateway({ action: "config" })).token;
+      break;
+    } catch (e) {
+      if (delay === 20000 || (e.status && e.status < 500 && e.status !== 404))
+        throw Object.assign(new Error("gateway configuration"), { status: e.status });
+    }
+  }
+  const url = env.TELEGRAM_WEBHOOK_URL || new URL(webhook, env.FUGUE_APP_URL).href;
+  if (!token || new URL(url).protocol !== "https:" || new URL(url).pathname !== webhook)
+    throw new Error("invalid configuration");
+  const secret =
+    env.TELEGRAM_WEBHOOK_SECRET ||
+    createHash("sha256")
+      .update(token + ":" + (env.FUGUE_APP_ID || "telegram-bot"))
+      .digest("base64url");
+  async function api(method, body = {}) {
+    const response = await post("https://api.telegram.org/bot" + token + "/" + method, body).catch((e) => {
+      throw Object.assign(new Error("Telegram " + method), { status: e.status });
+    });
+    if (!response.ok) throw new Error("Telegram unavailable");
+    return response.result;
+  }
+  const info = await api("getMe");
+  const before = await api("getWebhookInfo");
+  if (before.url && before.url !== url) throw new Error("unexpected webhook destination");
+  let ready = false;
+  const send = (id, text) => api("sendMessage", { chat_id: id, text, link_preview_options: { is_disabled: true } });
+  const server = listener(secret, handler({ gateway, send, wsUrl: env.ARGUS_GATEWAY_WS_URL }), () => ready);
+  server.listen(Number(env.PORT || 8080), "0.0.0.0");
+  await api("setWebhook", { url, secret_token: secret, allowed_updates: ["message"], drop_pending_updates: false });
+  await api("setMyCommands", { commands });
+  const after = await api("getWebhookInfo");
+  if (after.url !== url || !info.is_bot) throw new Error("webhook verification failed");
+  await gateway({ action: "ready", username: info.username });
+  ready = true;
+  console.log(
+    "Telegram ready",
+    JSON.stringify({ username: info.username, pending: after.pending_update_count, webhookVerified: true }),
+  );
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  start().catch((err) => {
+    console.error("Telegram startup failed", err.constructor === Error ? err.message : err.name, err.status || "");
+    process.exit(1);
+  });

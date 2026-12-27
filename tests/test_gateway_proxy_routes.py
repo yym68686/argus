@@ -112,6 +112,21 @@ class GatewayProxyRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(caught.exception.status_code, status)
             get.assert_not_called()
 
+    def test_custom_channel_preserves_tls_identity_and_limits_network_scope(self):
+        url = "https://models.example.com/v1/responses"
+        with mock.patch.object(argus_app.socket, "getaddrinfo") as lookup, mock.patch.object(
+            argus_app.requests.Session, "post"
+        ) as post:
+            lookup.return_value = [(None, None, None, None, ("127.0.0.1", 443))]
+            with self.assertRaises(argus_app.requests.RequestException):
+                argus_app._post_custom_channel(url, headers={})
+            post.assert_not_called()
+            lookup.return_value = [(None, None, None, None, ("1.1.1.1", 443))]
+            argus_app._post_custom_channel(url, headers={})
+            post.assert_called_once_with(
+                "https://1.1.1.1:443/v1/responses", headers={"Host": "models.example.com"}, allow_redirects=False
+            )
+
     async def test_openai_compact_proxy_forwards_to_compact_child_path(self) -> None:
         request = self.make_request("/openai/v1/responses/compact", method="POST")
         upstream_payload = {"type": "response.completed", "response": {"id": "resp_1"}}

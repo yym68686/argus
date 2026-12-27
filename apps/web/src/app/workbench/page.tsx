@@ -733,7 +733,9 @@ export default function Page() {
     try {
       const list = await refreshSessions({ silent: true, throwOnError: true });
       if (!mounted.current) return;
-      const existing = list.find(canConnectSession)?.sessionId ?? null;
+      const requested = new URLSearchParams(window.location.search).get("session");
+      const existing = list.find(row => (!requested || row.sessionId === requested) && canConnectSession(row))?.sessionId ?? null;
+      if (requested && !existing) throw new Error(translateNow("Session unavailable"));
       if (existing) {
         // Expanding this session loads history and owns the initial connection.
         // A separate connection here could retry a fast failure before rendering it.

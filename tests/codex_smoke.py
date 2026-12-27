@@ -178,6 +178,7 @@ def gw(port):
 
 
 def run():
+    with_telegram = os.environ.get("ARGUS_TEST_TELEGRAM") == "1"
     import httpx
 
     received.clear()
@@ -278,6 +279,59 @@ def run():
                     == 9
                 )
                 print("OK fresh app-server read the original thread with no new model request")
+            if with_telegram:
+                import hmac, hashlib
+
+                headers = {"Authorization": "Bearer " + token}
+                issue = httpx.post(base + "/me/telegram-link", headers=headers).json()
+                bot = {
+                    "Authorization": "Bearer "
+                    + hmac.new(b"gateway-only", b"argus-telegram-v1", hashlib.sha256).hexdigest()
+                }
+
+                def send(action, n, **kwargs):
+                    out = httpx.post(
+                        base + "/internal/telegram",
+                        headers=bot,
+                        json=dict(action=action, telegramUserId=12345, updateId=n, **kwargs),
+                    )
+                    out.raise_for_status()
+                    return out.json()
+
+                assert send("link", 1, code=issue["command"].split()[1])["linked"]
+                assert send("select", 2, sessionId=sid)["sessionId"] == sid
+                for n in [3, 4]:
+                    ticket = send("chat", n)
+                    assert bool(ticket.get("threadId")) == (n == 4)
+                    cmd = """import {chat} from './index.mjs';
+                    const input=JSON.parse(process.argv[1]);
+                    let thread=input.threadId;
+                    const response=await chat(process.argv[2],input,"private TG test",async id=>{thread=id;});
+                    console.log(JSON.stringify({response,thread}))"""
+                    obj = json.loads(
+                        subprocess.check_output(
+                            [
+                                "node",
+                                "--input-type=module",
+                                "-e",
+                                cmd,
+                                json.dumps(ticket),
+                                f"ws://127.0.0.1:{gport}/ws",
+                            ],
+                            cwd=P / "apps/telegram-bot",
+                            text=True,
+                            timeout=35,
+                        )
+                    )
+                    assert obj["response"] == "mock model says hello", obj
+                    if n == 3:
+                        first = obj["thread"]
+                        assert send("remember", n, sessionId=sid, threadId=first)["ok"]
+                    else:
+                        assert obj["thread"] == first
+                    assert send("verify", n, sessionId=sid, threadId=obj["thread"])["ok"]
+                    assert send("chat", n)["duplicate"] and len(received) == n - 1
+                print("Telegram native roundtrip and resume with real Codex succeeded")
     model.shutdown()
     model.server_close()
 

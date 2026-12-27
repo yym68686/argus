@@ -4,6 +4,7 @@ import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { ArrowRight, Eye, EyeOff, LoaderCircle, LockKeyhole, Mail, Ticket } from "lucide-react";
 
+import { administration, pages } from "@/lib/pages";
 import type { ConsoleUser } from "@/lib/auth";
 import { SessionExpiredError, fetchAuthMe, fetchAuthStatus, loginWithPassword, logoutSession, registerWithPassword } from "@/lib/auth";
 import {
@@ -134,6 +135,11 @@ export function AdminGate({ children }: AdminGateProps) {
     router.replace("/workbench");
   }, [hydrated, pathname, router]);
 
+  const forbidden = Boolean(user && !user.isAdmin && administration.some(page => page.href === pathname));
+  React.useEffect(() => {
+    if (forbidden && !loading) router.replace("/dashboard");
+  }, [forbidden, loading, router]);
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting) return;
@@ -193,13 +199,13 @@ export function AdminGate({ children }: AdminGateProps) {
     [allowRegistration, hasUsers, hydrated, loading, logout, refresh, storedToken, user]
   );
 
-  if (!hydrated || loading || (!unavailable && storedToken !== checkedToken)) {
+  if (!hydrated || loading || forbidden || (!unavailable && storedToken !== checkedToken)) {
     return <AccessPending account={hydrated ? Boolean(storedToken) : undefined} />;
   }
 
   if (user) {
     return <AuthContext.Provider value={contextValue}>
-      <title>{`${t("Workbench")} · Argus`}</title>
+      <title>{`${t(pages.find(page => page.href === pathname)?.label ?? "Workbench")} · Argus`}</title>
       {children}
     </AuthContext.Provider>;
   }

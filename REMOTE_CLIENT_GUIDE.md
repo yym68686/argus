@@ -12,6 +12,12 @@ curl -sS -X POST "$ARGUS_HTTP/auth/login" \
 
 Use the returned `sessionToken` as `Authorization: Bearer <token>`. `GET /auth/me` returns the signed-in account. `POST /auth/logout` revokes the current console login. Never log tokens or full WebSocket URLs.
 
+## Console integration
+
+With a console login, use `GET /me/channels`, `GET /me/developer-keys`, `GET /me/usage` and `GET /me/telegram-link`. To link Telegram, POST to `/me/telegram-link` and show the returned private `command` and `expiresAtMs` to the signed-in user. The command is single-use. Generating another invalidates it. DELETE the same path to unlink. Keep binding codes out of logs and URLs on your own site.
+
+Use the account's `isAdmin` flag to display administration links. Admins can list `/admin/users`, `/admin/usage`, `/admin/overview` and `/admin/sessions`. A DELETE on `/admin/sessions/<id>` must include the exact `expectedContainerId` from the list. Developer keys cannot access console administration. Treat 401 as a sign-in failure, 403 as insufficient permission and 409 as a reason to refresh state before making changes.
+
 ## Open a workspace
 
 List owned Sessions with `GET /sessions` and read the `sessions` array. A WebSocket connection to `/ws` without a Session ID creates a new persistent workspace. Reuse a saved ID to reconnect. Browser clients can supply a URL-encoded token in the query when headers are unavailable.

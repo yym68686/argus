@@ -7,6 +7,7 @@ export interface ConsoleUser {
   email?: string | null;
   username?: string | null;
   isAdmin: boolean;
+  developerApiKeyCount?: number;
   createdAtMs: number;
   updatedAtMs: number;
   lastLoginAtMs?: number | null;

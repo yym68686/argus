@@ -1,9 +1,12 @@
 import asyncio
 import base64
 import codecs
+import copy
 import errno
 import hashlib
 import hmac
+import ipaddress
+import socket
 import json
 import logging
 import os
@@ -735,6 +738,8 @@ BUILTIN_ACCESS_MODE_ALLOW = "allow"
 
 
 BUILTIN_ACCESS_MODE_DENY = "deny"
+BUILTIN_ACCESS_MODES = {"inherit", "allow", "deny"}
+TELEGRAM_BOT_TOKEN_MAX_LEN = 512
 
 
 GATEWAY_OPENAI_DEFAULT_SOURCE_ADMIN = "admin"
@@ -1213,6 +1218,39 @@ def _normalize_openai_base_url(raw: Any) -> str:
             break
     normalized = urllib.parse.urlunparse((parsed.scheme, parsed.netloc, path, "", "", ""))
     return normalized.rstrip("/")
+
+
+def _custom_channel_endpoint(url: str):
+    # Requests normalizes IDNA, escapes and authority delimiters. Validate
+    # the same authority that will be used by the transport.
+    parsed = urllib.parse.urlsplit(requests.Request("POST", url).prepare().url)
+    if parsed.scheme != "https" or parsed.username is not None or not parsed.hostname or parsed.port == 0:
+        raise ValueError("Custom channels require a public HTTPS base URL without credentials")
+    return parsed
+
+
+def _post_custom_channel(url: str, **kwargs):
+    # The gateway also has private access to Fugue and all runtimes. Connect
+    # directly to a validated address, retaining the original TLS/HTTP identity.
+    try:
+        parsed = _custom_channel_endpoint(url)
+        ips = [
+            ipaddress.ip_address(row[4][0])
+            for row in socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+        ]
+        if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
+            raise ValueError("Non-public address")
+        ip = next((i for i in ips if i.version == 4), ips[0])
+    except (OSError, ValueError) as e:
+        raise requests.RequestException("Custom channel requires a public HTTPS address") from e
+    host = f"[{ip}]" if ip.version == 6 else str(ip)
+    pinned = parsed._replace(netloc=f"{host}:{parsed.port or 443}").geturl()
+    kwargs["headers"]["Host"] = parsed.netloc
+    with requests.Session() as session:
+        session.trust_env = False
+        adapter = session.get_adapter(pinned)
+        adapter.poolmanager.connection_pool_kw.update(server_hostname=parsed.hostname, assert_hostname=parsed.hostname)
+        return session.post(pinned, allow_redirects=False, **kwargs)
 
 
 def _responses_url_from_base_url(base_url: Any) -> str:
@@ -1966,8 +2004,52 @@ class SessionRecord:
         }
 
 
+@dataclass(frozen=True)
+class TelegramLink:
+    telegram_user_id: int
+    console_user_id: int
+    session_id: Optional[str] = None
+    threads: dict[str, str] = field(default_factory=dict)
+    recent: tuple[int, ...] = ()
+
+    @classmethod
+    def from_json(cls, obj):
+        return cls(
+            int(obj["telegramUserId"]),
+            int(obj["consoleUserId"]),
+            obj.get("selectedSessionId"),
+            dict(obj.get("sessionThreads") or {}),
+            tuple(obj.get("recentUpdates") or ()),
+        )
+
+    def to_json(self):
+        return {
+            "telegramUserId": self.telegram_user_id,
+            "consoleUserId": self.console_user_id,
+            "chatKey": str(self.telegram_user_id),
+            "selectedSessionId": self.session_id,
+            "sessionThreads": self.threads,
+            "recentUpdates": list(self.recent),
+        }
+
+
+@dataclass(frozen=True)
+class LinkCode:
+    digest: str
+    expires: int
+
+    @classmethod
+    def from_json(cls, obj):
+        return cls(**obj)
+
+    def to_json(self):
+        return {"digest": self.digest, "expires": self.expires}
+
+
 @dataclass
 class SessionState:
+    telegram_console_links: dict[str, TelegramLink] = field(default_factory=dict)
+    telegram_codes: dict[str, LinkCode] = field(default_factory=dict)
     sessions: dict[str, SessionRecord] = field(default_factory=dict)
     agents: dict[str, PersistedAgentRuntime] = field(default_factory=dict)
     user_channels: dict[str, PersistedUserChannelState] = field(default_factory=dict)
@@ -1977,8 +2059,17 @@ class SessionState:
     blocked: set[str] = field(default_factory=set)
     gateway_openai_default_enabled: bool = field(default_factory=_gateway_openai_default_enabled_env)
     gateway_openai_default_source: str = field(default_factory=_gateway_openai_default_source_env)
+    telegram_bot_token: Optional[str] = None
     gateway_openai_api_key: Optional[str] = None
     gateway_openai_base_url: Optional[str] = None
+
+    def edit_channels(self, key: str) -> Optional[PersistedUserChannelState]:
+        # Channel operations mutate nested indexes. Only copy the affected user's
+        # state, leaving the snapshot held by the store intact until commit.
+        current = self.user_channels.get(key)
+        if current is not None:
+            self.user_channels[key] = copy.deepcopy(current)
+        return self.user_channels.get(key)
 
 
 class SessionStore:
@@ -1989,6 +2080,8 @@ class SessionStore:
     """
 
     TABLES = {
+        "telegram_console_links": ("telegram_user_id", TelegramLink),
+        "telegram_codes": ("user_id", LinkCode),
         "sessions": ("session_id", SessionRecord),
         "agents": ("agent_id", PersistedAgentRuntime),
         "user_channels": ("user_id", PersistedUserChannelState),
@@ -2033,6 +2126,9 @@ class SessionStore:
                     meta.get("gateway_openai_default_enabled"), meta.get("gateway_openai_default_source")
                 )
             )
+            state.telegram_bot_token = meta.get("telegram_bot_token") or None
+            for key, value in meta.items():
+                raw["meta", key] = value
             state.gateway_openai_api_key = meta.get("gateway_openai_api_key") or None
             state.gateway_openai_base_url = _normalize_openai_base_url(meta.get("gateway_openai_base_url")) or None
             state.user_limits = _persisted_user_limits_dict_from_json(json.loads(meta.get("user_limits_json") or "{}"))
@@ -2077,6 +2173,38 @@ class SessionStore:
                 if db.execute(sql.replace("?", "%s") if self._url else sql, params).rowcount != 1:
                     raise RuntimeError("Session data changed on another gateway")
 
+            # Persist only changed console settings, retaining unrelated legacy metadata.
+            def settings(st):
+                return {
+                    "gateway_openai_default_enabled": "true" if st.gateway_openai_default_enabled else "false",
+                    "gateway_openai_default_source": st.gateway_openai_default_source,
+                    "gateway_openai_api_key": st.gateway_openai_api_key or "",
+                    "gateway_openai_base_url": st.gateway_openai_base_url or "",
+                    "telegram_bot_token": st.telegram_bot_token or "",
+                    "user_limits_json": json.dumps({k: v.to_json() for k, v in st.user_limits.items()}, sort_keys=True),
+                }
+
+            previous = settings(self.state)
+            for key, value in settings(state).items():
+                if value == previous[key]:
+                    continue
+                original = updated.get(("meta", key))
+                if original is None:
+                    write(
+                        "INSERT INTO automation_state_meta (key,value_text,updated_at_ms) VALUES (?,?,?)",
+                        key,
+                        value,
+                        _now_ms(),
+                    )
+                else:
+                    write(
+                        "UPDATE automation_state_meta SET value_text=?,updated_at_ms=? WHERE key=? AND value_text=?",
+                        value,
+                        _now_ms(),
+                        key,
+                        original,
+                    )
+                updated["meta", key] = value
             for name, (key, _) in self.TABLES.items():
                 old, new = getattr(self.state, name), getattr(state, name)
                 table = "automation_" + name
@@ -2109,8 +2237,8 @@ class SessionStore:
 
     async def update(self, fn, *, skip_unchanged=False):
         async with self._lock:
-            # All record modifications use replace(); copy the mutable indexes only.
             state = replace(self.state, **{name: dict(getattr(self.state, name)) for name in self.TABLES})
+            state.user_limits = dict(state.user_limits)
             changed = fn(state)
             if skip_unchanged and changed is False:
                 return self.state
@@ -2513,6 +2641,213 @@ class _SQLiteUsageLedgerStore:
         finally:
             conn.close()
 
+    def summarize(
+        self,
+        *,
+        owner_user_id: Optional[int] = None,
+        agent_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        channel_id: Optional[str] = None,
+        since_ms: Optional[int] = None,
+    ) -> dict[str, Any]:
+        self.initialize()
+        where, args = self._build_filters(
+            owner_user_id=owner_user_id,
+            agent_id=agent_id,
+            session_id=session_id,
+            channel_id=channel_id,
+            since_ms=since_ms,
+        )
+        query = f"""
+            SELECT
+                COUNT(*) AS request_count,
+                SUM(CASE WHEN error IS NULL OR error = '' THEN 1 ELSE 0 END) AS ok_count,
+                SUM(CASE WHEN error IS NOT NULL AND error != '' THEN 1 ELSE 0 END) AS error_count,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd,
+                MIN(created_at_ms) AS first_at_ms,
+                MAX(created_at_ms) AS last_at_ms
+            FROM usage_events
+            {where}
+        """
+        with self._connect() as conn:
+            row = conn.execute(query, args).fetchone()
+        if row is None:
+            return self._empty_summary()
+        return {
+            "requestCount": _usage_int(row["request_count"]),
+            "okCount": _usage_int(row["ok_count"]),
+            "errorCount": _usage_int(row["error_count"]),
+            "inputTokens": _usage_int(row["input_tokens"]),
+            "outputTokens": _usage_int(row["output_tokens"]),
+            "reasoningTokens": _usage_int(row["reasoning_tokens"]),
+            "totalTokens": _usage_int(row["total_tokens"]),
+            "estimatedCostUsd": _usage_float(row["estimated_cost_usd"]) or 0.0,
+            "firstAtMs": _usage_int(row["first_at_ms"]) or None,
+            "lastAtMs": _usage_int(row["last_at_ms"]) or None,
+        }
+
+    def list_events(
+        self,
+        *,
+        owner_user_id: Optional[int] = None,
+        agent_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        channel_id: Optional[str] = None,
+        since_ms: Optional[int] = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        self.initialize()
+        clamped_limit = max(1, min(int(limit or 100), 500))
+        where, args = self._build_filters(
+            owner_user_id=owner_user_id,
+            agent_id=agent_id,
+            session_id=session_id,
+            channel_id=channel_id,
+            since_ms=since_ms,
+        )
+        query = f"""
+            SELECT
+                created_at_ms,
+                session_id,
+                agent_id,
+                owner_user_id,
+                channel_id,
+                channel_name,
+                model,
+                requested_model,
+                provider,
+                upstream_url,
+                response_id,
+                status,
+                error,
+                request_stream,
+                input_tokens,
+                output_tokens,
+                reasoning_tokens,
+                total_tokens,
+                estimated_cost_usd
+            FROM usage_events
+            {where}
+            ORDER BY created_at_ms DESC, id DESC
+            LIMIT ?
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, [*args, clamped_limit]).fetchall()
+        return [self._row_to_event(row) for row in rows]
+
+    def summarize_by_user(self, *, since_ms: Optional[int] = None) -> dict[int, dict[str, Any]]:
+        self.initialize()
+        where = "WHERE owner_user_id IS NOT NULL"
+        args: list[Any] = []
+        if since_ms is not None and since_ms > 0:
+            where += " AND created_at_ms >= ?"
+            args.append(int(since_ms))
+        query = f"""
+            SELECT
+                owner_user_id,
+                COUNT(*) AS request_count,
+                SUM(CASE WHEN error IS NULL OR error = '' THEN 1 ELSE 0 END) AS ok_count,
+                SUM(CASE WHEN error IS NOT NULL AND error != '' THEN 1 ELSE 0 END) AS error_count,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd,
+                MAX(created_at_ms) AS last_at_ms
+            FROM usage_events
+            {where}
+            GROUP BY owner_user_id
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, args).fetchall()
+        out: dict[int, dict[str, Any]] = {}
+        for row in rows:
+            user_id = _usage_int(row["owner_user_id"])
+            if user_id <= 0:
+                continue
+            out[user_id] = {
+                "requestCount": _usage_int(row["request_count"]),
+                "okCount": _usage_int(row["ok_count"]),
+                "errorCount": _usage_int(row["error_count"]),
+                "inputTokens": _usage_int(row["input_tokens"]),
+                "outputTokens": _usage_int(row["output_tokens"]),
+                "reasoningTokens": _usage_int(row["reasoning_tokens"]),
+                "totalTokens": _usage_int(row["total_tokens"]),
+                "estimatedCostUsd": _usage_float(row["estimated_cost_usd"]) or 0.0,
+                "lastAtMs": _usage_int(row["last_at_ms"]) or None,
+            }
+        return out
+
+    def _empty_summary(self) -> dict[str, Any]:
+        return {
+            "requestCount": 0,
+            "okCount": 0,
+            "errorCount": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reasoningTokens": 0,
+            "totalTokens": 0,
+            "estimatedCostUsd": 0.0,
+            "firstAtMs": None,
+            "lastAtMs": None,
+        }
+
+    def _row_to_event(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "createdAtMs": _usage_int(row["created_at_ms"]),
+            "sessionId": str(row["session_id"] or "").strip() or None,
+            "agentId": str(row["agent_id"] or "").strip() or None,
+            "ownerUserId": _usage_int(row["owner_user_id"]) or None,
+            "channelId": str(row["channel_id"] or "").strip() or None,
+            "channelName": str(row["channel_name"] or "").strip() or None,
+            "model": str(row["model"] or "").strip() or None,
+            "requestedModel": str(row["requested_model"] or "").strip() or None,
+            "provider": str(row["provider"] or "").strip() or None,
+            "upstreamUrl": str(row["upstream_url"] or "").strip() or None,
+            "responseId": str(row["response_id"] or "").strip() or None,
+            "status": str(row["status"] or "").strip() or None,
+            "error": str(row["error"] or "").strip() or None,
+            "requestStream": bool(row["request_stream"]),
+            "inputTokens": _usage_int(row["input_tokens"]),
+            "outputTokens": _usage_int(row["output_tokens"]),
+            "reasoningTokens": _usage_int(row["reasoning_tokens"]),
+            "totalTokens": _usage_int(row["total_tokens"]),
+            "estimatedCostUsd": _usage_float(row["estimated_cost_usd"]),
+        }
+
+    def _build_filters(
+        self,
+        *,
+        owner_user_id: Optional[int] = None,
+        agent_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        channel_id: Optional[str] = None,
+        since_ms: Optional[int] = None,
+    ) -> tuple[str, list[Any]]:
+        clauses: list[str] = []
+        args: list[Any] = []
+        if isinstance(owner_user_id, int) and owner_user_id > 0:
+            clauses.append("owner_user_id = ?")
+            args.append(owner_user_id)
+        if isinstance(agent_id, str) and agent_id.strip():
+            clauses.append("agent_id = ?")
+            args.append(agent_id.strip())
+        if isinstance(session_id, str) and session_id.strip():
+            clauses.append("session_id = ?")
+            args.append(session_id.strip())
+        if isinstance(channel_id, str) and channel_id.strip():
+            clauses.append("channel_id = ?")
+            args.append(channel_id.strip())
+        if isinstance(since_ms, int) and since_ms > 0:
+            clauses.append("created_at_ms >= ?")
+            args.append(since_ms)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, args
+
 
 class _PostgresUsageLedgerStore:
     def __init__(self, database_url: str, *, sqlite_usage_path: Optional[Path]) -> None:
@@ -2764,6 +3099,190 @@ class _PostgresUsageLedgerStore:
     def _connect(self):
         return _connect_postgres(self._database_url)
 
+    def summarize(
+        self,
+        *,
+        owner_user_id: Optional[int] = None,
+        agent_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        channel_id: Optional[str] = None,
+        since_ms: Optional[int] = None,
+    ) -> dict[str, Any]:
+        self.initialize()
+        where, args = self._build_filters(
+            owner_user_id=owner_user_id,
+            agent_id=agent_id,
+            session_id=session_id,
+            channel_id=channel_id,
+            since_ms=since_ms,
+        )
+        query = f"""
+            SELECT
+                COUNT(*) AS request_count,
+                SUM(CASE WHEN error IS NULL OR error = '' THEN 1 ELSE 0 END) AS ok_count,
+                SUM(CASE WHEN error IS NOT NULL AND error != '' THEN 1 ELSE 0 END) AS error_count,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd,
+                MIN(created_at_ms) AS first_at_ms,
+                MAX(created_at_ms) AS last_at_ms
+            FROM usage_events
+            {where}
+        """
+        with self._connect() as conn:
+            row = conn.execute(query, args).fetchone()
+        if row is None:
+            return self._empty_summary()
+        return {
+            "requestCount": _usage_int(row["request_count"]),
+            "okCount": _usage_int(row["ok_count"]),
+            "errorCount": _usage_int(row["error_count"]),
+            "inputTokens": _usage_int(row["input_tokens"]),
+            "outputTokens": _usage_int(row["output_tokens"]),
+            "reasoningTokens": _usage_int(row["reasoning_tokens"]),
+            "totalTokens": _usage_int(row["total_tokens"]),
+            "estimatedCostUsd": _usage_float(row["estimated_cost_usd"]) or 0.0,
+            "firstAtMs": _usage_int(row["first_at_ms"]) or None,
+            "lastAtMs": _usage_int(row["last_at_ms"]) or None,
+        }
+
+    def list_events(
+        self,
+        *,
+        owner_user_id: Optional[int] = None,
+        agent_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        channel_id: Optional[str] = None,
+        since_ms: Optional[int] = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        self.initialize()
+        clamped_limit = max(1, min(int(limit or 100), 500))
+        where, args = self._build_filters(
+            owner_user_id=owner_user_id,
+            agent_id=agent_id,
+            session_id=session_id,
+            channel_id=channel_id,
+            since_ms=since_ms,
+        )
+        query = f"""
+            SELECT
+                created_at_ms,
+                session_id,
+                agent_id,
+                owner_user_id,
+                channel_id,
+                channel_name,
+                model,
+                requested_model,
+                provider,
+                upstream_url,
+                response_id,
+                status,
+                error,
+                request_stream,
+                input_tokens,
+                output_tokens,
+                reasoning_tokens,
+                total_tokens,
+                estimated_cost_usd
+            FROM usage_events
+            {where}
+            ORDER BY created_at_ms DESC, id DESC
+            LIMIT %s
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, [*args, clamped_limit]).fetchall()
+        return [self._row_to_event(row) for row in rows]
+
+    def summarize_by_user(self, *, since_ms: Optional[int] = None) -> dict[int, dict[str, Any]]:
+        self.initialize()
+        where = "WHERE owner_user_id IS NOT NULL"
+        args: list[Any] = []
+        if since_ms is not None and since_ms > 0:
+            where += " AND created_at_ms >= %s"
+            args.append(int(since_ms))
+        query = f"""
+            SELECT
+                owner_user_id,
+                COUNT(*) AS request_count,
+                SUM(CASE WHEN error IS NULL OR error = '' THEN 1 ELSE 0 END) AS ok_count,
+                SUM(CASE WHEN error IS NOT NULL AND error != '' THEN 1 ELSE 0 END) AS error_count,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd,
+                MAX(created_at_ms) AS last_at_ms
+            FROM usage_events
+            {where}
+            GROUP BY owner_user_id
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, args).fetchall()
+        out: dict[int, dict[str, Any]] = {}
+        for row in rows:
+            user_id = _usage_int(row["owner_user_id"])
+            if user_id <= 0:
+                continue
+            out[user_id] = {
+                "requestCount": _usage_int(row["request_count"]),
+                "okCount": _usage_int(row["ok_count"]),
+                "errorCount": _usage_int(row["error_count"]),
+                "inputTokens": _usage_int(row["input_tokens"]),
+                "outputTokens": _usage_int(row["output_tokens"]),
+                "reasoningTokens": _usage_int(row["reasoning_tokens"]),
+                "totalTokens": _usage_int(row["total_tokens"]),
+                "estimatedCostUsd": _usage_float(row["estimated_cost_usd"]) or 0.0,
+                "lastAtMs": _usage_int(row["last_at_ms"]) or None,
+            }
+        return out
+
+    def _empty_summary(self) -> dict[str, Any]:
+        return {
+            "requestCount": 0,
+            "okCount": 0,
+            "errorCount": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reasoningTokens": 0,
+            "totalTokens": 0,
+            "estimatedCostUsd": 0.0,
+            "firstAtMs": None,
+            "lastAtMs": None,
+        }
+
+    def _build_filters(
+        self,
+        *,
+        owner_user_id: Optional[int] = None,
+        agent_id: Optional[str] = None,
+        session_id: Optional[str] = None,
+        channel_id: Optional[str] = None,
+        since_ms: Optional[int] = None,
+    ) -> tuple[str, list[Any]]:
+        clauses: list[str] = []
+        args: list[Any] = []
+        if isinstance(owner_user_id, int) and owner_user_id > 0:
+            clauses.append("owner_user_id = %s")
+            args.append(owner_user_id)
+        if isinstance(agent_id, str) and agent_id.strip():
+            clauses.append("agent_id = %s")
+            args.append(agent_id.strip())
+        if isinstance(session_id, str) and session_id.strip():
+            clauses.append("session_id = %s")
+            args.append(session_id.strip())
+        if isinstance(channel_id, str) and channel_id.strip():
+            clauses.append("channel_id = %s")
+            args.append(channel_id.strip())
+        if isinstance(since_ms, int) and since_ms > 0:
+            clauses.append("created_at_ms >= %s")
+            args.append(since_ms)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, args
+
 
 class UsageLedgerStore:
     def __init__(self, db_path: Path, *, database_url: Optional[str] = None) -> None:
@@ -2790,6 +3309,15 @@ class UsageLedgerStore:
         # silently bypass the user's monthly limit.
         return self._backend.monthly_tokens(owner_user_id, since_ms)
 
+    def summarize(self, **filters):
+        return self._backend.summarize(**filters)
+
+    def list_events(self, **filters):
+        return self._backend.list_events(**filters)
+
+    def summarize_by_user(self, *, since_ms=None):
+        return self._backend.summarize_by_user(since_ms=since_ms)
+
 
 def _fugue_drain_started_sync() -> bool:
     # Local sidecar facts only; never call the control plane or initiate drain.
@@ -2803,6 +3331,48 @@ def _fugue_drain_started_sync() -> bool:
     except (OSError, ValueError):
         pass
     return False
+
+
+def _developer_max_api_keys() -> Optional[int]:
+    return _env_optional_int_any(["ARGUS_USER_MAX_API_KEYS", "ARGUS_DEVELOPER_MAX_API_KEYS"], default=10, minimum=1)
+
+
+def _developer_api_key_ttl_days() -> Optional[int]:
+    value = _env_optional_int("ARGUS_DEVELOPER_API_KEY_TTL_DAYS", default=0, minimum=0)
+    if value is None or value <= 0:
+        return None
+    return value
+
+
+def _issue_developer_api_key_token() -> tuple[str, str, Optional[int]]:
+    key_id = uuid.uuid4().hex[:16]
+    secret = _b64url_no_pad(secrets.token_bytes(24))
+    token = f"{DEVELOPER_API_KEY_TOKEN_PREFIX}.{key_id}.{secret}"
+    ttl_days = _developer_api_key_ttl_days()
+    expires_at_ms = _now_ms() + ttl_days * 24 * 60 * 60 * 1000 if isinstance(ttl_days, int) and ttl_days > 0 else None
+    return key_id, token, expires_at_ms
+
+
+def _new_custom_channel_id() -> str:
+    return f"ch-{uuid.uuid4().hex[:12]}"
+
+
+def _normalize_telegram_bot_token(raw: Any) -> Optional[str]:
+    if raw is None:
+        return None
+    value = str(raw).strip()
+    if not value:
+        return None
+    if value[:1] in ("'", '"') and value.endswith(value[0]):
+        value = value[1:-1].strip()
+    if len(value) > TELEGRAM_BOT_TOKEN_MAX_LEN:
+        return None
+    if ":" not in value:
+        return None
+    left, right = value.split(":", 1)
+    if not left or not right:
+        return None
+    return value
 
 
 class SessionManager:
@@ -2865,7 +3435,9 @@ class SessionManager:
             if sid in state.sessions or sid in state.blocked or self.get_agent_for_session(sid):
                 raise ValueError("Session already exists")
             if user_id:
-                limit = _developer_max_managed_sessions()
+                limit = (
+                    state.user_limits.get(str(user_id)) or PersistedUserLimits()
+                ).max_agents or _developer_max_managed_sessions()
                 if limit and limit > 0 and len(self.list_session_ids_for_user(user_id=user_id)) >= limit:
                     raise PermissionError("Managed session quota exceeded")
             mirror = _resolve_workspace_mirror_root_for_session(sid)
@@ -3684,6 +4256,591 @@ class SessionManager:
             "channel": dict(channel_entry),
         }
 
+    def count_active_developer_api_keys(self, *, user_id: int) -> int:
+        user = self.get_console_user(user_id)
+        if user is None:
+            return 0
+        return sum(
+            1
+            for api_key in (user.developer_api_keys or {}).values()
+            if isinstance(api_key, PersistedDeveloperApiKey) and api_key.is_active()
+        )
+
+    def list_developer_api_keys(self, *, user_id: int) -> list[dict[str, Any]]:
+        user = self.get_console_user(user_id)
+        if user is None:
+            return []
+        keys = [
+            api_key.to_public_json()
+            for api_key in (user.developer_api_keys or {}).values()
+            if isinstance(api_key, PersistedDeveloperApiKey)
+        ]
+        keys.sort(
+            key=lambda item: (
+                bool(item.get("revokedAtMs")),
+                -int(item.get("createdAtMs") or 0),
+                str(item.get("name") or ""),
+            )
+        )
+        return keys
+
+    async def issue_developer_api_key(self, *, user_id: int, name: str) -> tuple[PersistedDeveloperApiKey, str]:
+        if not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("Invalid userId")
+        user = self.get_console_user(user_id)
+        if user is None:
+            raise ValueError("Unknown user")
+        normalized_name = _normalize_developer_api_key_name(name)
+        max_api_keys = _developer_max_api_keys()
+        if (
+            isinstance(max_api_keys, int)
+            and max_api_keys > 0
+            and self.count_active_developer_api_keys(user_id=user_id) >= max_api_keys
+        ):
+            raise ValueError(f"Developer API key quota exceeded ({max_api_keys})")
+
+        created: Optional[PersistedDeveloperApiKey] = None
+        issued_token: Optional[str] = None
+        now_ms = _now_ms()
+
+        def _write(st: SessionState) -> None:
+            nonlocal created, issued_token
+            current = st.console_users.get(str(user_id))
+            if not isinstance(current, PersistedConsoleUser):
+                raise ValueError("Unknown user")
+            active_count = sum(
+                1
+                for api_key in (current.developer_api_keys or {}).values()
+                if isinstance(api_key, PersistedDeveloperApiKey) and api_key.is_active()
+            )
+            if isinstance(max_api_keys, int) and max_api_keys > 0 and active_count >= max_api_keys:
+                raise ValueError(f"Developer API key quota exceeded ({max_api_keys})")
+            key_id, token, expires_at_ms = _issue_developer_api_key_token()
+            developer_api_key = PersistedDeveloperApiKey(
+                key_id=key_id,
+                name=normalized_name,
+                token_hash=_hash_developer_api_key_token(token),
+                token_preview=_mask_secret(token),
+                created_at_ms=now_ms,
+                updated_at_ms=now_ms,
+                last_used_at_ms=None,
+                expires_at_ms=expires_at_ms,
+                revoked_at_ms=None,
+            )
+            next_keys = dict(current.developer_api_keys or {})
+            next_keys[key_id] = developer_api_key
+            st.console_users[str(user_id)] = replace(current, updated_at_ms=now_ms, developer_api_keys=next_keys)
+            created = developer_api_key
+            issued_token = token
+
+        await self._store.update(_write)
+        if created is None or issued_token is None:
+            raise RuntimeError("Failed to create developer API key")
+        return created, issued_token
+
+    async def revoke_developer_api_key(self, *, user_id: int, key_id: str) -> bool:
+        if not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("Invalid userId")
+        key_norm = str(key_id or "").strip().lower()
+        if not DEVELOPER_API_KEY_ID_RE.match(key_norm):
+            raise ValueError("Invalid keyId")
+        revoked = False
+        now_ms = _now_ms()
+
+        def _write(st: SessionState) -> None:
+            nonlocal revoked
+            current = st.console_users.get(str(user_id))
+            if not isinstance(current, PersistedConsoleUser):
+                raise ValueError("Unknown user")
+            current_api_key = (current.developer_api_keys or {}).get(key_norm)
+            if not isinstance(current_api_key, PersistedDeveloperApiKey):
+                raise ValueError("Unknown keyId")
+            if current_api_key.revoked_at_ms is not None:
+                return
+            next_keys = dict(current.developer_api_keys or {})
+            next_keys[key_norm] = replace(current_api_key, revoked_at_ms=now_ms, updated_at_ms=now_ms)
+            st.console_users[str(user_id)] = replace(current, updated_at_ms=now_ms, developer_api_keys=next_keys)
+            revoked = True
+
+        await self._store.update(_write)
+        return revoked
+
+    def list_channels_for_user(self, *, user_id: int) -> dict[str, Any]:
+        user_state = self._get_user_channel_state_for_user(user_id=user_id)
+        current_channel_id = self._current_channel_id_for_user_state(user_state=user_state)
+        channels: list[dict[str, Any]] = [
+            self._channel_entry_for_user_state(
+                user_state=user_state,
+                channel_id=CHANNEL_ID_GATEWAY,
+                current_channel_id=current_channel_id,
+            ),
+            self._channel_entry_for_user_state(
+                user_state=user_state,
+                channel_id=CHANNEL_ID_ZERO_ZERO_PRO,
+                current_channel_id=current_channel_id,
+            ),
+        ]
+        for channel in self._iter_custom_channels_for_user_state(user_state=user_state):
+            channels.append(
+                self._channel_entry_for_user_state(
+                    user_state=user_state,
+                    channel_id=channel.channel_id,
+                    current_channel_id=current_channel_id,
+                )
+            )
+        current_channel = next((dict(item) for item in channels if item.get("channelId") == current_channel_id), None)
+        return {
+            "ok": True,
+            "userId": user_id,
+            "currentChannelId": current_channel_id,
+            "currentChannel": current_channel,
+            "channels": channels,
+        }
+
+    def get_current_channel_for_user(self, *, user_id: int) -> Optional[dict[str, Any]]:
+        listed = self.list_channels_for_user(user_id=user_id)
+        current_channel = listed.get("currentChannel")
+        return dict(current_channel) if isinstance(current_channel, dict) else None
+
+    async def create_user_channel(
+        self, *, user_id: int, name: str, base_url: str, api_key: str
+    ) -> PersistedUserChannel:
+        if not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("Invalid userId")
+        channel_name = _normalize_channel_name(name)
+        if not channel_name:
+            raise ValueError("Invalid channel name")
+        if channel_name in CHANNEL_IDS_BUILTIN:
+            raise ValueError(f"Channel already exists: {channel_name}")
+        normalized_base_url = _normalize_openai_base_url(base_url)
+        if not normalized_base_url:
+            raise ValueError("Invalid baseUrl")
+        _custom_channel_endpoint(normalized_base_url)
+        normalized_api_key = _normalize_channel_api_key(api_key)
+        if not normalized_api_key:
+            raise ValueError("Missing apiKey")
+
+        created: Optional[PersistedUserChannel] = None
+
+        def _write(st: SessionState) -> None:
+            nonlocal created
+            user_key = str(user_id)
+            user_state = st.edit_channels(user_key)
+            if not isinstance(user_state, PersistedUserChannelState):
+                user_state = PersistedUserChannelState()
+                st.user_channels[user_key] = user_state
+            for existing in (user_state.custom_channels or {}).values():
+                if isinstance(existing, PersistedUserChannel) and existing.name == channel_name:
+                    raise ValueError(f"Channel already exists: {channel_name}")
+            channel_id = _new_custom_channel_id()
+            while channel_id in CHANNEL_IDS_BUILTIN or channel_id in (user_state.custom_channels or {}):
+                channel_id = _new_custom_channel_id()
+            now = _now_ms()
+            created = PersistedUserChannel(
+                channel_id=channel_id,
+                name=channel_name,
+                base_url=normalized_base_url,
+                api_key=normalized_api_key,
+                created_at_ms=now,
+                updated_at_ms=now,
+            )
+            user_state.custom_channels[channel_id] = created
+            if not _normalize_channel_id(getattr(user_state, "current_channel_id", None)):
+                user_state.current_channel_id = CHANNEL_ID_GATEWAY
+
+        await self._store.update(_write)
+        if created is None:
+            raise RuntimeError("Channel was not created")
+        return created
+
+    async def rename_user_channel(self, *, user_id: int, channel_id: str, new_name: str) -> PersistedUserChannel:
+        if not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("Invalid userId")
+        resolved_channel_id = self._resolve_user_channel_id(user_id=user_id, raw_channel=channel_id)
+        if not resolved_channel_id:
+            raise ValueError(f"Unknown channel: {channel_id}")
+        if resolved_channel_id in CHANNEL_IDS_BUILTIN:
+            raise ValueError("Builtin channel cannot be renamed")
+        normalized_name = _normalize_channel_name(new_name)
+        if not normalized_name:
+            raise ValueError("Invalid channel name")
+        if normalized_name in CHANNEL_IDS_BUILTIN:
+            raise ValueError(f"Channel already exists: {normalized_name}")
+
+        updated: Optional[PersistedUserChannel] = None
+
+        def _write(st: SessionState) -> None:
+            nonlocal updated
+            user_state = st.edit_channels(str(user_id))
+            if not isinstance(user_state, PersistedUserChannelState):
+                raise ValueError(f"Unknown channel: {channel_id}")
+            channel = (user_state.custom_channels or {}).get(resolved_channel_id)
+            if not isinstance(channel, PersistedUserChannel):
+                raise ValueError(f"Unknown channel: {channel_id}")
+            for existing in (user_state.custom_channels or {}).values():
+                if not isinstance(existing, PersistedUserChannel):
+                    continue
+                if existing.channel_id != resolved_channel_id and existing.name == normalized_name:
+                    raise ValueError(f"Channel already exists: {normalized_name}")
+            if channel.name == normalized_name:
+                updated = channel
+                return
+            updated = replace(channel, name=normalized_name, updated_at_ms=_now_ms())
+            user_state.custom_channels[resolved_channel_id] = updated
+
+        await self._store.update(_write)
+        if updated is None:
+            raise RuntimeError("Channel was not renamed")
+        return updated
+
+    async def delete_user_channel(self, *, user_id: int, channel_id: str) -> dict[str, Any]:
+        if not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("Invalid userId")
+        resolved_channel_id = self._resolve_user_channel_id(user_id=user_id, raw_channel=channel_id)
+        if not resolved_channel_id:
+            raise ValueError(f"Unknown channel: {channel_id}")
+        if resolved_channel_id in CHANNEL_IDS_BUILTIN:
+            raise ValueError("Builtin channel cannot be deleted")
+
+        deleted: Optional[PersistedUserChannel] = None
+
+        def _write(st: SessionState) -> None:
+            nonlocal deleted
+            user_state = st.edit_channels(str(user_id))
+            if not isinstance(user_state, PersistedUserChannelState):
+                raise ValueError(f"Unknown channel: {channel_id}")
+            selected_before = (
+                _normalize_channel_id(getattr(user_state, "current_channel_id", None)) == resolved_channel_id
+            )
+            deleted = (user_state.custom_channels or {}).pop(resolved_channel_id, None)
+            if not isinstance(deleted, PersistedUserChannel):
+                raise ValueError(f"Unknown channel: {channel_id}")
+            if selected_before:
+                user_state.current_channel_id = self._best_channel_fallback_id_for_user_state(user_state=user_state)
+
+        await self._store.update(_write)
+        listed = self.list_channels_for_user(user_id=user_id)
+        return {
+            "deletedChannelId": resolved_channel_id,
+            "deletedName": deleted.name if isinstance(deleted, PersistedUserChannel) else None,
+            "currentChannelId": listed.get("currentChannelId"),
+            "currentChannel": listed.get("currentChannel"),
+        }
+
+    async def select_user_channel(self, *, user_id: int, channel_id: str) -> dict[str, Any]:
+        if not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("Invalid userId")
+        resolved_channel_id = self._resolve_user_channel_id(user_id=user_id, raw_channel=channel_id)
+        if not resolved_channel_id:
+            raise ValueError(f"Unknown channel: {channel_id}")
+
+        def _write(st: SessionState) -> None:
+            user_key = str(user_id)
+            user_state = st.edit_channels(user_key)
+            if not isinstance(user_state, PersistedUserChannelState):
+                user_state = PersistedUserChannelState()
+                st.user_channels[user_key] = user_state
+            if resolved_channel_id not in CHANNEL_IDS_BUILTIN and resolved_channel_id not in (
+                user_state.custom_channels or {}
+            ):
+                raise ValueError(f"Unknown channel: {channel_id}")
+            channel_entry = self._channel_entry_for_user_state(
+                user_state=user_state,
+                channel_id=resolved_channel_id,
+                current_channel_id=None,
+            )
+            if not channel_entry.get("ready"):
+                raise ValueError(str(channel_entry.get("reason") or f"Channel is not ready: {resolved_channel_id}"))
+            user_state.current_channel_id = resolved_channel_id
+
+        await self._store.update(_write)
+        current_channel = self.get_current_channel_for_user(user_id=user_id)
+        return {
+            "currentChannelId": resolved_channel_id,
+            "currentChannel": current_channel,
+        }
+
+    async def set_user_channel_api_key(self, *, user_id: int, channel_id: str, api_key: str) -> dict[str, Any]:
+        if not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("Invalid userId")
+        resolved_channel_id = self._resolve_user_channel_id(user_id=user_id, raw_channel=channel_id)
+        if not resolved_channel_id:
+            raise ValueError(f"Unknown channel: {channel_id}")
+        normalized_api_key = _normalize_channel_api_key(api_key)
+        if not normalized_api_key:
+            raise ValueError("Missing apiKey")
+
+        def _write(st: SessionState) -> None:
+            user_key = str(user_id)
+            user_state = st.edit_channels(user_key)
+            if not isinstance(user_state, PersistedUserChannelState):
+                user_state = PersistedUserChannelState()
+                st.user_channels[user_key] = user_state
+            if resolved_channel_id == CHANNEL_ID_GATEWAY:
+                raise ValueError("Gateway channel key is managed by gateway env")
+            if resolved_channel_id == CHANNEL_ID_ZERO_ZERO_PRO:
+                user_state.builtin_api_keys[CHANNEL_ID_ZERO_ZERO_PRO] = normalized_api_key
+                return
+            channel = (user_state.custom_channels or {}).get(resolved_channel_id)
+            if not isinstance(channel, PersistedUserChannel):
+                raise ValueError(f"Unknown channel: {channel_id}")
+            user_state.custom_channels[resolved_channel_id] = replace(
+                channel,
+                api_key=normalized_api_key,
+                updated_at_ms=_now_ms(),
+            )
+
+        await self._store.update(_write)
+        listed = self.list_channels_for_user(user_id=user_id)
+        current_channel = listed.get("currentChannel")
+        selected_channel = next(
+            (
+                dict(item)
+                for item in listed.get("channels", [])
+                if isinstance(item, dict) and item.get("channelId") == resolved_channel_id
+            ),
+            None,
+        )
+        return {
+            "channelId": resolved_channel_id,
+            "channel": selected_channel,
+            "currentChannel": current_channel,
+            "currentChannelId": listed.get("currentChannelId"),
+        }
+
+    async def clear_user_channel_api_key(self, *, user_id: int, channel_id: str) -> dict[str, Any]:
+        if not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("Invalid userId")
+        resolved_channel_id = self._resolve_user_channel_id(user_id=user_id, raw_channel=channel_id)
+        if not resolved_channel_id:
+            raise ValueError(f"Unknown channel: {channel_id}")
+        if resolved_channel_id == CHANNEL_ID_GATEWAY:
+            raise ValueError("Gateway channel key is managed by gateway env")
+
+        def _write(st: SessionState) -> None:
+            user_state = st.edit_channels(str(user_id))
+            if not isinstance(user_state, PersistedUserChannelState):
+                raise ValueError(f"Unknown channel: {channel_id}")
+            selected_before = (
+                _normalize_channel_id(getattr(user_state, "current_channel_id", None)) == resolved_channel_id
+            )
+            if resolved_channel_id == CHANNEL_ID_ZERO_ZERO_PRO:
+                if CHANNEL_ID_ZERO_ZERO_PRO not in (user_state.builtin_api_keys or {}):
+                    raise ValueError(f"Unknown channel: {channel_id}")
+                user_state.builtin_api_keys.pop(CHANNEL_ID_ZERO_ZERO_PRO, None)
+            else:
+                channel = (user_state.custom_channels or {}).get(resolved_channel_id)
+                if not isinstance(channel, PersistedUserChannel):
+                    raise ValueError(f"Unknown channel: {channel_id}")
+                user_state.custom_channels[resolved_channel_id] = replace(
+                    channel,
+                    api_key=None,
+                    updated_at_ms=_now_ms(),
+                )
+            if selected_before:
+                user_state.current_channel_id = self._best_channel_fallback_id_for_user_state(user_state=user_state)
+
+        await self._store.update(_write)
+        listed = self.list_channels_for_user(user_id=user_id)
+        current_channel = listed.get("currentChannel")
+        selected_channel = next(
+            (
+                dict(item)
+                for item in listed.get("channels", [])
+                if isinstance(item, dict) and item.get("channelId") == resolved_channel_id
+            ),
+            None,
+        )
+        return {
+            "channelId": resolved_channel_id,
+            "channel": selected_channel,
+            "currentChannel": current_channel,
+            "currentChannelId": listed.get("currentChannelId"),
+        }
+
+    def get_gateway_openai_access_settings(self) -> dict[str, Any]:
+        st = self._store.state
+        default_enabled = self._gateway_openai_default_enabled()
+        stored_api_key_raw = getattr(st, "gateway_openai_api_key", None)
+        has_stored_api_key = bool(str(stored_api_key_raw or "").strip())
+        stored_api_key, stored_api_key_error = self._stored_gateway_openai_api_key()
+        env_api_key = _gateway_openai_env_api_key()
+        effective_api_key, api_key_source, api_key_error = self._effective_gateway_openai_api_key()
+        stored_base_url = self._stored_gateway_openai_base_url()
+        effective_base_url, base_url_source = self._effective_gateway_openai_base_url()
+        responses_url = self._effective_gateway_openai_responses_upstream_url()
+        allow_override_count = 0
+        deny_override_count = 0
+        for user_state in (getattr(st, "user_channels", None) or {}).values():
+            if not isinstance(user_state, PersistedUserChannelState):
+                continue
+            override = self._builtin_channel_access_override_for_user_state(
+                user_state=user_state,
+                channel_id=CHANNEL_ID_GATEWAY,
+            )
+            if override == BUILTIN_ACCESS_MODE_ALLOW:
+                allow_override_count += 1
+            elif override == BUILTIN_ACCESS_MODE_DENY:
+                deny_override_count += 1
+        return {
+            "ok": True,
+            "gatewayOpenaiDefaultEnabled": default_enabled,
+            "gatewayOpenaiDefaultSource": self._gateway_openai_default_source(),
+            "allowOverrideCount": allow_override_count,
+            "denyOverrideCount": deny_override_count,
+            "gatewayOpenaiConfigured": bool(effective_api_key),
+            "gatewayOpenaiApiKeySource": api_key_source,
+            "gatewayOpenaiApiKeyMasked": _mask_secret(effective_api_key),
+            "hasStoredGatewayOpenaiApiKey": has_stored_api_key,
+            "storedGatewayOpenaiApiKeyMasked": _mask_secret(stored_api_key),
+            "envGatewayOpenaiApiKeyMasked": _mask_secret(env_api_key),
+            "storedGatewayOpenaiApiKeyReadable": stored_api_key_error is None,
+            "gatewayOpenaiApiKeyError": api_key_error,
+            "gatewayOpenaiBaseUrl": effective_base_url,
+            "gatewayOpenaiBaseUrlSource": base_url_source,
+            "hasStoredGatewayOpenaiBaseUrl": bool(stored_base_url),
+            "storedGatewayOpenaiBaseUrl": stored_base_url,
+            "envGatewayOpenaiBaseUrl": _gateway_openai_env_base_url(),
+            "gatewayOpenaiResponsesUrl": responses_url,
+            "gatewayOpenaiModelsUrl": _models_url_from_base_url(effective_base_url),
+        }
+
+    async def set_gateway_openai_default_enabled(self, *, enabled: bool) -> dict[str, Any]:
+        return await self.set_gateway_openai_settings(enabled=bool(enabled))
+
+    async def set_gateway_openai_settings(
+        self,
+        *,
+        enabled: Optional[bool] = None,
+        api_key: Any = None,
+        update_api_key: bool = False,
+        base_url: Any = None,
+        update_base_url: bool = False,
+    ) -> dict[str, Any]:
+        enabled_provided = enabled is not None
+        enabled_flag = bool(enabled) if enabled_provided else None
+        if update_api_key:
+            normalized_api_key = None if api_key is None else _normalize_channel_api_key(api_key)
+            if api_key is not None and not normalized_api_key:
+                raise ValueError("Invalid apiKey")
+            stored_api_key = _secret_storage_prepare(normalized_api_key) if normalized_api_key else None
+        else:
+            stored_api_key = None
+        if update_base_url:
+            normalized_base_url = None if base_url is None else _normalize_openai_base_url(base_url)
+            if base_url is not None and not normalized_base_url:
+                raise ValueError("Invalid baseUrl")
+        else:
+            normalized_base_url = None
+
+        def _write(st: SessionState) -> None:
+            if enabled_provided:
+                st.gateway_openai_default_enabled = bool(enabled_flag)
+                st.gateway_openai_default_source = GATEWAY_OPENAI_DEFAULT_SOURCE_ADMIN
+            if update_api_key:
+                st.gateway_openai_api_key = stored_api_key
+            if update_base_url:
+                st.gateway_openai_base_url = normalized_base_url
+
+        await self._store.update(_write)
+        return self.get_gateway_openai_access_settings()
+
+    def _stored_telegram_bot_token(self) -> tuple[Optional[str], Optional[str]]:
+        raw = getattr(self._store.state, "telegram_bot_token", None)
+        token, err = _secret_storage_resolve(raw)
+        normalized = _normalize_telegram_bot_token(token)
+        if normalized:
+            return normalized, None
+        if err:
+            return None, err
+        if str(raw or "").strip():
+            return None, "Stored Telegram bot token is invalid"
+        return None, None
+
+    def get_effective_telegram_bot_token(self) -> Optional[str]:
+        stored_token, _stored_error = self._stored_telegram_bot_token()
+        if stored_token:
+            return stored_token
+        return _normalize_telegram_bot_token(os.getenv("TELEGRAM_BOT_TOKEN"))
+
+    def get_telegram_bot_token_settings(self) -> dict[str, Any]:
+        raw_stored = getattr(self._store.state, "telegram_bot_token", None)
+        has_stored_token = bool(str(raw_stored or "").strip())
+        stored_token, stored_error = self._stored_telegram_bot_token()
+        env_token = _normalize_telegram_bot_token(os.getenv("TELEGRAM_BOT_TOKEN"))
+        effective_token = stored_token or env_token
+        source = "stored" if stored_token else "env" if env_token else "unset"
+        result: dict[str, Any] = {
+            "ok": True,
+            "configured": bool(effective_token),
+            "source": source,
+            "hasStoredToken": has_stored_token,
+            "tokenMasked": _mask_secret(effective_token),
+            "storedTokenMasked": _mask_secret(stored_token),
+            "envTokenMasked": _mask_secret(env_token),
+            "storedTokenReadable": stored_error is None,
+            "error": stored_error,
+        }
+        return result
+
+    async def set_user_builtin_channel_access(
+        self, *, user_id: int, channel_id: str, access_mode: str
+    ) -> dict[str, Any]:
+        if not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("Invalid userId")
+        normalized_channel_id = _normalize_channel_id(channel_id)
+        if normalized_channel_id != CHANNEL_ID_GATEWAY:
+            raise ValueError(f"Unsupported builtin channel: {channel_id}")
+        normalized_access_mode = _normalize_builtin_access_mode(access_mode, allow_inherit=True)
+        if normalized_access_mode not in BUILTIN_ACCESS_MODES:
+            raise ValueError("Invalid access mode")
+
+        def _write(st: SessionState) -> None:
+            user_key = str(user_id)
+            user_state = st.edit_channels(user_key)
+            if not isinstance(user_state, PersistedUserChannelState):
+                user_state = PersistedUserChannelState()
+                st.user_channels[user_key] = user_state
+            overrides = {
+                cid: mode
+                for cid, mode in (user_state.builtin_access_overrides or {}).items()
+                if _normalize_channel_id(cid) in CHANNEL_IDS_BUILTIN
+                and _normalize_builtin_access_mode(mode) in {BUILTIN_ACCESS_MODE_ALLOW, BUILTIN_ACCESS_MODE_DENY}
+            }
+            if normalized_access_mode == BUILTIN_ACCESS_MODE_INHERIT:
+                overrides.pop(normalized_channel_id, None)
+            else:
+                overrides[normalized_channel_id] = normalized_access_mode
+            user_state.builtin_access_overrides = overrides
+            disabled = [
+                cid
+                for cid in (user_state.disabled_builtin_channels or [])
+                if _normalize_channel_id(cid) in CHANNEL_IDS_BUILTIN
+            ]
+            disabled = [cid for cid in disabled if cid != normalized_channel_id]
+            if normalized_access_mode == BUILTIN_ACCESS_MODE_DENY:
+                disabled.append(normalized_channel_id)
+            user_state.disabled_builtin_channels = disabled
+
+        await self._store.update(_write)
+        listed = self.list_channels_for_user(user_id=user_id)
+        selected_channel = next(
+            (
+                dict(item)
+                for item in listed.get("channels", [])
+                if isinstance(item, dict) and item.get("channelId") == normalized_channel_id
+            ),
+            None,
+        )
+        return {
+            "channelId": normalized_channel_id,
+            "accessMode": normalized_access_mode,
+            "enabled": bool(selected_channel.get("enabledForUser")) if isinstance(selected_channel, dict) else None,
+            "channel": selected_channel,
+            "currentChannel": listed.get("currentChannel"),
+            "currentChannelId": listed.get("currentChannelId"),
+        }
+
     def model_access_allowed(self, sid: str) -> bool:
         if self.session_deletion_pending(sid):
             return False
@@ -4177,6 +5334,8 @@ async def lifespan(app: FastAPI):
     root = Path(home) / "gateway"
     app.state.sessions_lock = asyncio.Lock()
     app.state.sessions = {}
+    app.state.telegram_tickets = {}
+    app.state.telegram_username = None
     app.state.session_provision_locks = {}
     app.state.manager = SessionManager(SessionStore(root / "state.db", database_url))
     app.state.usage_store = UsageLedgerStore(root / "usage.db", database_url=database_url)
@@ -4239,6 +5398,692 @@ async def _list_managed_sessions():
     return sorted(result, key=lambda item: item["sessionId"])
 
 
+def _admin_usage_since_ms(request: Request, *, default_hours: int = 24) -> Optional[int]:
+    raw_since = request.query_params.get("since_ms")
+    if raw_since:
+        try:
+            parsed = int(raw_since)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail="Invalid 'since_ms'") from e
+        return parsed if parsed > 0 else None
+    raw_hours = request.query_params.get("hours")
+    if raw_hours:
+        try:
+            hours = int(raw_hours)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail="Invalid 'hours'") from e
+        if hours <= 0:
+            return None
+        return _now_ms() - (hours * 60 * 60 * 1000)
+    return _now_ms() - (default_hours * 60 * 60 * 1000)
+
+
+def _http_require_admin(request: Request) -> RequestAuthPrincipal:
+    principal = _http_require_auth(request)
+    if principal.is_admin and principal.kind != "developer_api_key":
+        return principal
+    raise HTTPException(status_code=403, detail="Forbidden")
+
+
+def _console(request: Request):
+    principal = _http_require_auth(request)
+    if principal.kind != "console_session" or not principal.user_id:
+        raise HTTPException(403, "Console session required")
+    return principal
+
+
+@app.get("/me/developer-keys")
+async def me_developer_keys(request: Request):
+    principal = _console(request)
+    manager = _get_manager_or_500()
+    return {
+        "ok": True,
+        "userId": principal.user_id,
+        "keys": manager.list_developer_api_keys(user_id=principal.user_id),
+    }
+
+
+@app.post("/me/developer-keys")
+async def me_developer_key_create(request: Request):
+    principal = _console(request)
+    manager = _get_manager_or_500()
+    try:
+        body = await request.json()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail="Invalid JSON body") from e
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    try:
+        api_key, raw_token = await manager.issue_developer_api_key(
+            user_id=principal.user_id,
+            name=str(body.get("name") or "default"),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {
+        "ok": True,
+        "userId": principal.user_id,
+        "keys": manager.list_developer_api_keys(user_id=principal.user_id),
+        "issuedKey": {
+            **api_key.to_public_json(),
+            "token": raw_token,
+        },
+    }
+
+
+@app.delete("/me/developer-keys/{key_id}")
+async def me_developer_key_delete(key_id: str, request: Request):
+    principal = _console(request)
+    manager = _get_manager_or_500()
+    try:
+        await manager.revoke_developer_api_key(user_id=principal.user_id, key_id=key_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {
+        "ok": True,
+        "userId": principal.user_id,
+        "keys": manager.list_developer_api_keys(user_id=principal.user_id),
+    }
+
+
+@app.get("/me/channels")
+async def me_channels(request: Request):
+    principal = _console(request)
+    manager = _get_manager_or_500()
+    return manager.list_channels_for_user(user_id=principal.user_id)
+
+
+@app.post("/me/channels")
+async def me_channel_create(request: Request):
+    principal = _console(request)
+    manager = _get_manager_or_500()
+    try:
+        body = await request.json()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail="Invalid JSON body") from e
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    try:
+        created = await manager.create_user_channel(
+            user_id=principal.user_id,
+            name=str(body.get("name") or body.get("channelName") or ""),
+            base_url=str(body.get("baseUrl") or ""),
+            api_key=str(body.get("apiKey") or ""),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    listed = manager.list_channels_for_user(user_id=principal.user_id)
+    created_entry = next(
+        (
+            dict(item)
+            for item in listed.get("channels", [])
+            if isinstance(item, dict) and item.get("channelId") == created.channel_id
+        ),
+        None,
+    )
+    return {"ok": True, "channel": created_entry, **listed}
+
+
+@app.post("/me/channels/{channel_id}/select")
+async def me_channel_select(channel_id: str, request: Request):
+    principal = _console(request)
+    manager = _get_manager_or_500()
+    try:
+        await manager.select_user_channel(user_id=principal.user_id, channel_id=channel_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    listed = manager.list_channels_for_user(user_id=principal.user_id)
+    return {"ok": True, **listed}
+
+
+@app.patch("/me/channels/{channel_id}")
+async def me_channel_rename(channel_id: str, request: Request):
+    principal = _console(request)
+    manager = _get_manager_or_500()
+    try:
+        body = await request.json()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail="Invalid JSON body") from e
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    try:
+        updated = await manager.rename_user_channel(
+            user_id=principal.user_id,
+            channel_id=channel_id,
+            new_name=str(body.get("newName") or body.get("name") or ""),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    listed = manager.list_channels_for_user(user_id=principal.user_id)
+    updated_entry = next(
+        (
+            dict(item)
+            for item in listed.get("channels", [])
+            if isinstance(item, dict) and item.get("channelId") == updated.channel_id
+        ),
+        None,
+    )
+    return {"ok": True, "channel": updated_entry, **listed}
+
+
+@app.delete("/me/channels/{channel_id}")
+async def me_channel_delete(channel_id: str, request: Request):
+    principal = _console(request)
+    manager = _get_manager_or_500()
+    try:
+        deleted = await manager.delete_user_channel(user_id=principal.user_id, channel_id=channel_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    listed = manager.list_channels_for_user(user_id=principal.user_id)
+    return {"ok": True, **deleted, **listed}
+
+
+@app.put("/me/channels/{channel_id}/key")
+async def me_channel_key_set(channel_id: str, request: Request):
+    principal = _console(request)
+    manager = _get_manager_or_500()
+    try:
+        body = await request.json()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail="Invalid JSON body") from e
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    try:
+        result = await manager.set_user_channel_api_key(
+            user_id=principal.user_id,
+            channel_id=channel_id,
+            api_key=str(body.get("apiKey") or ""),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    listed = manager.list_channels_for_user(user_id=principal.user_id)
+    return {"ok": True, **result, **listed}
+
+
+@app.delete("/me/channels/{channel_id}/key")
+async def me_channel_key_clear(channel_id: str, request: Request):
+    principal = _console(request)
+    manager = _get_manager_or_500()
+    try:
+        result = await manager.clear_user_channel_api_key(user_id=principal.user_id, channel_id=channel_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    listed = manager.list_channels_for_user(user_id=principal.user_id)
+    return {"ok": True, **result, **listed}
+
+
+@app.get("/admin/settings/gateway-api-access")
+async def admin_gateway_api_access_get(request: Request):
+    _http_require_admin(request)
+    manager = _get_manager_or_500()
+    return manager.get_gateway_openai_access_settings()
+
+
+@app.put("/admin/settings/gateway-api-access")
+async def admin_gateway_api_access_set(request: Request):
+    _http_require_admin(request)
+    manager = _get_manager_or_500()
+    try:
+        body = await request.json()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail="Invalid JSON body") from e
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON body")
+    enabled: Optional[bool] = None
+    if "enabled" in body:
+        raw_enabled = body.get("enabled")
+        if isinstance(raw_enabled, bool):
+            enabled = raw_enabled
+        elif isinstance(raw_enabled, str):
+            lowered = raw_enabled.strip().lower()
+            if lowered in {"true", "1", "yes", "on"}:
+                enabled = True
+            elif lowered in {"false", "0", "no", "off"}:
+                enabled = False
+            else:
+                raise HTTPException(status_code=400, detail="Invalid 'enabled'")
+        else:
+            raise HTTPException(status_code=400, detail="Invalid 'enabled'")
+    update_api_key = "apiKey" in body
+    update_base_url = "baseUrl" in body
+    if enabled is None and not update_api_key and not update_base_url:
+        raise HTTPException(status_code=400, detail="Missing setting update")
+    try:
+        return await manager.set_gateway_openai_settings(
+            enabled=enabled,
+            api_key=None if body.get("apiKey") is None else str(body.get("apiKey") or ""),
+            update_api_key=update_api_key,
+            base_url=None if body.get("baseUrl") is None else str(body.get("baseUrl") or ""),
+            update_base_url=update_base_url,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+
+@app.get("/admin/usage")
+async def admin_usage(request: Request):
+    _http_require_admin(request)
+    usage_store = _get_usage_store_or_500()
+
+    owner_user_id: Optional[int] = None
+    raw_user_id = request.query_params.get("user_id")
+    if raw_user_id:
+        try:
+            owner_user_id = int(raw_user_id)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail="Invalid 'user_id'") from e
+        if owner_user_id <= 0:
+            owner_user_id = None
+
+    agent_id = str(request.query_params.get("agent_id") or "").strip() or None
+    session_id = str(request.query_params.get("session_id") or "").strip() or None
+    channel_id = str(request.query_params.get("channel_id") or "").strip() or None
+    since_ms = _admin_usage_since_ms(request)
+    raw_limit = request.query_params.get("limit") or ""
+    try:
+        limit = int(raw_limit) if raw_limit else 100
+    except Exception as e:
+        raise HTTPException(status_code=400, detail="Invalid 'limit'") from e
+
+    summary = await asyncio.to_thread(
+        usage_store.summarize,
+        owner_user_id=owner_user_id,
+        agent_id=agent_id,
+        session_id=session_id,
+        channel_id=channel_id,
+        since_ms=since_ms,
+    )
+    events = await asyncio.to_thread(
+        usage_store.list_events,
+        owner_user_id=owner_user_id,
+        agent_id=agent_id,
+        session_id=session_id,
+        channel_id=channel_id,
+        since_ms=since_ms,
+        limit=limit,
+    )
+    return {
+        "ok": True,
+        "filters": {
+            "userId": owner_user_id,
+            "agentId": agent_id,
+            "sessionId": session_id,
+            "channelId": channel_id,
+            "sinceMs": since_ms,
+            "limit": max(1, min(limit, 500)),
+        },
+        "summary": summary,
+        "events": events,
+    }
+
+
+def _user_link(uid, state=None):
+    links = (state or app.state.manager._store.state).telegram_console_links
+    return next((l for k, l in links.items() if l.console_user_id == uid and str(l.telegram_user_id) == k), None)
+
+
+@app.get("/me/telegram-link")
+async def my_telegram(request: Request):
+    uid = _console(request).user_id
+    link = _user_link(uid)
+    return {
+        "linked": bool(link),
+        "telegramUserId": link.telegram_user_id if link else None,
+        "sessionId": link.session_id if link else None,
+    }
+
+
+@app.post("/me/telegram-link")
+async def new_telegram_link(request: Request):
+    uid = _console(request).user_id
+    code = secrets.token_urlsafe(24)
+    expires = _now_ms() + 600000
+
+    def issue(st):
+        if _user_link(uid, st):
+            raise HTTPException(409, "Telegram already linked")
+        st.telegram_codes[str(uid)] = LinkCode(hashlib.sha256(code.encode()).hexdigest(), expires)
+
+    await app.state.manager._store.update(issue)
+    return JSONResponse(
+        {"command": "/start " + code, "expiresAtMs": expires, "username": app.state.telegram_username},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.delete("/me/telegram-link")
+async def unlink_telegram(request: Request):
+    uid = _console(request).user_id
+
+    def unlink(st):
+        st.telegram_codes.pop(str(uid), None)
+        st.telegram_console_links = {k: v for k, v in st.telegram_console_links.items() if v.console_user_id != uid}
+
+    await app.state.manager._store.update(unlink)
+    return {"ok": True}
+
+
+def _telegram_auth(request):
+    key = _admin_token()
+    if not key or not hmac.compare_digest(
+        request.headers.get("authorization", ""),
+        "Bearer " + hmac.new(key.encode(), b"argus-telegram-v1", hashlib.sha256).hexdigest(),
+    ):
+        raise HTTPException(401, "Service authentication required")
+
+
+def _telegram_owner(link):
+    manager = app.state.manager
+    if not link or manager.is_user_banned(link.console_user_id):
+        return None
+    return manager.get_console_user(link.console_user_id)
+
+
+def _telegram_ws_principal(ws):
+    # Short-lived single-use tickets are restricted to one pre-existing session.
+    token = _extract_token(ws)
+    if not token or not token.startswith("tg."):
+        return _resolve_auth_principal_from_token(token)
+    ticket = app.state.telegram_tickets.pop(token, None)
+    if not ticket:
+        return None
+    expires, tid, uid, sid = ticket
+    link = app.state.manager._store.state.telegram_console_links.get(str(tid))
+    user = _telegram_owner(link)
+    if (
+        not user
+        or user.user_id != uid
+        or expires <= time.monotonic()
+        or link.telegram_user_id != tid
+        or link.session_id != sid
+        or ws.query_params.get("session") != sid
+    ):
+        return None
+    return RequestAuthPrincipal(kind="telegram", user=user)
+
+
+@app.post("/internal/telegram")
+async def telegram_bridge(request: Request, body: dict = Body(...)):
+    _telegram_auth(request)
+    manager = app.state.manager
+    action = body.get("action")
+    if action == "config":
+        return JSONResponse(
+            {"token": manager.get_effective_telegram_bot_token()}, headers={"Cache-Control": "no-store"}
+        )
+    if action == "ready":
+        username = str(body.get("username") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", username):
+            raise HTTPException(400, "Invalid Telegram username")
+        app.state.telegram_username = username
+        return {"ok": True}
+    tid = body.get("telegramUserId")
+    update = body.get("updateId")
+    if type(tid) != int or tid <= 0 or type(update) != int or update < 0:
+        raise HTTPException(400, "Invalid Telegram update")
+    key = str(tid)
+    if action == "link":
+        digest = hashlib.sha256(str(body.get("code") or "").encode()).hexdigest()
+
+        def claim(st):
+            uid = next(
+                (
+                    int(k)
+                    for k, v in st.telegram_codes.items()
+                    if v.expires > _now_ms() and hmac.compare_digest(v.digest, digest)
+                ),
+                None,
+            )
+            if (
+                not uid
+                or key in st.telegram_console_links
+                or _user_link(uid, st)
+                or not manager.get_console_user(uid)
+                or manager.is_user_banned(uid)
+            ):
+                raise HTTPException(409, "Link unavailable")
+            st.telegram_codes.pop(str(uid))
+            st.telegram_console_links[key] = TelegramLink(tid, uid, recent=(update,))
+
+        await manager._store.update(claim)
+        return {"linked": True}
+    link = manager._store.state.telegram_console_links.get(key)
+    user = _telegram_owner(link)
+    if not user or link.telegram_user_id != tid:
+        raise HTTPException(403, "Link required")
+    uid = user.user_id
+    if action == "verify":
+        # Linking can change while an inference is running. Only deliver to
+        # the original binding and the selected thread.
+        sid = link.session_id
+        if (
+            not sid
+            or body.get("sessionId") != sid
+            or update not in link.recent
+            or not body.get("threadId")
+            or link.threads.get(sid) != body["threadId"]
+            or not manager.can_user_access_session(user_id=uid, session_id=sid)
+            or manager.session_deletion_pending(sid)
+        ):
+            raise HTTPException(409, "Selection changed")
+        return {"ok": True}
+    if action == "remember":
+        sid = body.get("sessionId")
+        thread = body.get("threadId")
+        if (
+            not sid
+            or sid != link.session_id
+            or update not in link.recent
+            or not isinstance(thread, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", thread)
+            or not manager.can_user_access_session(user_id=uid, session_id=sid)
+        ):
+            raise HTTPException(409, "Selection changed")
+
+        def remember(st):
+            if st.telegram_console_links.get(key) != link:
+                raise HTTPException(409, "Selection changed")
+            st.telegram_console_links[key] = replace(link, threads={**link.threads, sid: thread})
+
+        await manager._store.update(remember)
+        return {"ok": True}
+    if action not in ("list", "select", "new", "chat"):
+        raise HTTPException(400, "Unknown action")
+    if update in link.recent:
+        return {"duplicate": True}
+    sessions = []
+    if action in ("list", "select") or not link.session_id:
+        sessions = [
+            {"id": r["sessionId"], "name": r.get("name") or ""}
+            for r in await _list_managed_sessions()
+            if manager.can_user_access_session(user_id=uid, session_id=r["sessionId"])
+            and r.get("status") not in ("disabled", "deleting", "delete_failed")
+        ]
+    ids = {s["id"] for s in sessions}
+    sid = link.session_id
+    if action == "select":
+        sid = body.get("sessionId")
+        if sid not in ids:
+            raise HTTPException(404, "Unknown session")
+    if not sid and len(ids) == 1:
+        sid = next(iter(ids))
+    if sid and (
+        not manager.can_user_access_session(user_id=uid, session_id=sid) or manager.session_deletion_pending(sid)
+    ):
+        sid = None
+    if action == "list" and sid not in ids:
+        sid = None
+    threads = dict(link.threads)
+    if action == "new":
+        threads.pop(sid, None)
+
+    def save(st):
+        if st.telegram_console_links.get(key) != link or manager.is_user_banned(uid):
+            raise HTTPException(409, "Selection changed")
+        st.telegram_console_links[key] = replace(
+            link, session_id=sid, threads=threads, recent=(*link.recent[-63:], update)
+        )
+
+    await manager._store.update(save)
+    result = {"sessions": sessions, "sessionId": sid, "threadId": threads.get(sid)}
+    if action == "chat" and sid:
+        now = time.monotonic()
+        ticket = "tg." + secrets.token_urlsafe(32)
+        app.state.telegram_tickets = {k: v for k, v in app.state.telegram_tickets.items() if v[0] > now}
+        app.state.telegram_tickets[ticket] = (now + 45, tid, uid, sid)
+        result["ticket"] = ticket
+    return result
+
+
+@app.get("/admin/sessions")
+async def admin_sessions(request: Request):
+    _http_require_admin(request)
+    manager = app.state.manager
+    return {
+        "sessions": [
+            {**row, "ownerUserId": manager.get_owner_user_id_for_session(row["sessionId"])}
+            for row in await _list_managed_sessions()
+        ]
+    }
+
+
+@app.delete("/admin/sessions/{session_id}")
+async def admin_delete_session(session_id: str, request: Request):
+    return await _delete_session(session_id, request, admin=True)
+
+
+def _user_summary(manager, user, usage):
+    uid = user.user_id
+    limits = manager._store.state.user_limits.get(str(uid)) or PersistedUserLimits()
+    state = manager._get_user_channel_state_for_user(user_id=uid)
+    link = _user_link(uid)
+    return {
+        **user.to_public_json(),
+        "banned": limits.banned,
+        "maxSessions": limits.max_agents,
+        "defaultMaxSessions": _developer_max_managed_sessions(),
+        "sessionCount": len(manager.list_session_ids_for_user(user_id=uid)),
+        "gatewayAccess": manager._builtin_channel_access_override_for_user_state(
+            user_state=state, channel_id=CHANNEL_ID_GATEWAY
+        )
+        or "inherit",
+        "usage24h": usage.get(uid, {"requestCount": 0, "totalTokens": 0}),
+        "telegramProfile": {"userId": link.telegram_user_id} if link else None,
+    }
+
+
+@app.get("/admin/users")
+async def admin_users(request: Request):
+    _http_require_admin(request)
+    manager = app.state.manager
+    usage = await asyncio.to_thread(app.state.usage_store.summarize_by_user, since_ms=_now_ms() - 86400000)
+    return {
+        "ok": True,
+        "users": [_user_summary(manager, user, usage) for user in manager._store.state.console_users.values()],
+    }
+
+
+@app.get("/admin/overview")
+async def admin_overview(request: Request):
+    _http_require_admin(request)
+    manager = app.state.manager
+    day = await asyncio.to_thread(app.state.usage_store.summarize, since_ms=_now_ms() - 86400000)
+    state = manager._store.state
+    return {
+        "ok": True,
+        "version": ARGUS_VERSION,
+        "totals": {
+            "userCount": len(state.console_users),
+            "sessionCount": len(
+                {sid for sid in state.sessions if sid not in state.blocked}
+                | {a.session_id for a in state.agents.values() if a.session_id not in state.blocked}
+            ),
+            "channelCount": len(CHANNEL_IDS_BUILTIN)
+            + sum(len(s.custom_channels) for s in state.user_channels.values()),
+        },
+        "usage24h": day,
+    }
+
+
+@app.get("/me/usage")
+async def my_usage(request: Request):
+    user_id = _console(request).user_id
+    summary = await asyncio.to_thread(
+        app.state.usage_store.summarize, owner_user_id=user_id, since_ms=_now_ms() - 86400000
+    )
+    return {"ok": True, "summary": summary}
+
+
+def _admin_target(request: Request, user_id: int):
+    _http_require_admin(request)
+    manager = app.state.manager
+    user = manager.get_console_user(user_id)
+    if not user:
+        raise HTTPException(404, "Unknown user")
+    return manager, user
+
+
+@app.patch("/admin/users/{user_id}/limits")
+async def update_limits(request: Request, user_id: int, body: dict = Body(...)):
+    manager, user = _admin_target(request, user_id)
+    limit = body.get("maxSessions", body.get("maxAgents"))
+    if not set(body).intersection({"maxSessions", "maxAgents"}) or (
+        limit is not None and (type(limit) != int or not 1 <= limit <= 100000)
+    ):
+        raise HTTPException(400, "Expected a positive session limit or null")
+
+    def write(st):
+        prev = st.user_limits.get(str(user_id)) or PersistedUserLimits()
+        st.user_limits[str(user_id)] = replace(prev, max_agents=limit, updated_at_ms=_now_ms())
+
+    await manager._store.update(write)
+    return {"ok": True, "maxSessions": limit}
+
+
+@app.put("/admin/users/{user_id}/ban")
+async def update_ban(request: Request, user_id: int, body: dict = Body(...)):
+    manager, user = _admin_target(request, user_id)
+    flag = body.get("banned")
+    if type(flag) != bool:
+        raise HTTPException(400, "Expected a boolean")
+    if flag and user.is_admin:
+        raise HTTPException(403, "Cannot suspend an administrator")
+
+    def write(st):
+        prev = st.user_limits.get(str(user_id)) or PersistedUserLimits()
+        st.user_limits[str(user_id)] = replace(prev, banned=flag, updated_at_ms=_now_ms())
+        if flag:
+            st.console_sessions = {k: v for k, v in st.console_sessions.items() if v.user_id != user_id}
+
+    await manager._store.update(write)
+    if flag:
+        for sid in manager.list_session_ids_for_user(user_id=user_id):
+            live = app.state.sessions.get(sid)
+            if live:
+                await live.close_attached_websockets(code=1008, reason="Account suspended")
+    return {"ok": True, "banned": flag}
+
+
+@app.put("/admin/users/{user_id}/channels/{channel_id}/access")
+async def set_channel_access(request: Request, user_id: int, channel_id: str, body: dict = Body(...)):
+    manager, _ = _admin_target(request, user_id)
+    mode = body.get("accessMode")
+    if mode not in ("inherit", "allow", "deny"):
+        raise HTTPException(400, "Invalid access mode")
+    try:
+        return await manager.set_user_builtin_channel_access(user_id=user_id, channel_id=channel_id, access_mode=mode)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/admin/settings/telegram-bot-token")
+async def telegram_status(request: Request):
+    _http_require_admin(request)
+    return app.state.manager.get_telegram_bot_token_settings()
+
+
 @app.get("/sessions")
 async def list_sessions(request: Request):
     principal = _http_require_auth(request)
@@ -4248,10 +6093,20 @@ async def list_sessions(request: Request):
 
 @app.delete("/sessions/{session_id}")
 async def delete_session(session_id: str, request: Request):
-    principal = _http_require_auth(request)
+    return await _delete_session(session_id, request, admin=False)
+
+
+async def _delete_session(session_id: str, request: Request, *, admin: bool):
+    principal = _http_require_admin(request) if admin else _http_require_auth(request)
+    if admin and not (request.query_params.get("expectedContainerId") or "").strip():
+        raise HTTPException(400, "A pinned container ID is required")
     sid = _normalize_runtime_session_id(session_id)
     manager = app.state.manager
-    if not sid or sid in manager._store.state.blocked or not _principal_can_access_session(principal, sid):
+    if (
+        not sid
+        or sid in manager._store.state.blocked
+        or (not admin and not _principal_can_access_session(principal, sid))
+    ):
         raise HTTPException(status_code=404, detail="Session not found")
     if manager._draining:
         raise HTTPException(status_code=503, detail="Gateway rolling deployment")
@@ -4590,7 +6445,8 @@ def _forward_openai_responses_request(request: Request, body: Any, *, child_path
     )
 
     try:
-        upstream = requests.post(
+        post = requests.post if target.get("channelId") in CHANNEL_IDS_BUILTIN else _post_custom_channel
+        upstream = post(
             forwarded_upstream_url,
             json=body,
             headers=forward_headers,
@@ -5872,7 +7728,11 @@ def _fugue_create_session_app_sync(cfg: FugueProvisionConfig, session_id: str) -
 
     request_body.update(template_app_id=image_resolution.runtime_app_id, expected_image=image_resolution.image_ref)
     payload = _fugue_request_json_sync(
-        cfg, "POST", "/v1/sandboxes", body=request_body, expected_statuses=(202,),
+        cfg,
+        "POST",
+        "/v1/sandboxes",
+        body=request_body,
+        expected_statuses=(202,),
         idempotency_key="session-" + session_id,
     )
     sandbox = payload.get("sandbox") if isinstance(payload, dict) else None
@@ -5889,7 +7749,9 @@ def _fugue_create_session_app_sync(cfg: FugueProvisionConfig, session_id: str) -
         raise RuntimeError("Invalid Fugue sandbox binding")
     log.info(
         "Bound Fugue sandbox session=%s workspace=%s operation_id=%s",
-        session_id, sandbox["workspace_id"], payload["operation_id"],
+        session_id,
+        sandbox["workspace_id"],
+        payload["operation_id"],
     )
     return sandbox
 
@@ -6740,7 +8602,7 @@ def _get_usage_store_or_500() -> UsageLedgerStore:
 @app.websocket("/ws")
 async def ws_proxy(ws: WebSocket):
     manager = app.state.manager
-    principal = _resolve_auth_principal_from_token(_extract_token(ws))
+    principal = _telegram_ws_principal(ws)
     await ws.accept()
     if principal is None:
         await ws.close(code=1008, reason="Unauthorized")

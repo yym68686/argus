@@ -2,33 +2,26 @@
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ConfirmOptions } from "@/components/confirm-dialog";
-import type { SessionRow } from "@/app/workbench/workbench-view";
-import { gatewayFetchJson } from "@/lib/gateway";
+import { deleteAdminSession, fetchAdminSessions, type AdminSessionRow } from "@/lib/admin";
+import { deleteMySession, fetchMySessions } from "@/lib/self";
 import { translateNow } from "@/lib/i18n";
 import { toast } from "./notifications";
 
-function list(wsUrl: string, signal?: AbortSignal) {
-  return gatewayFetchJson<{ sessions: SessionRow[] }>(wsUrl, "/sessions", { signal });
-}
-
-function remove(wsUrl: string, id: string, expected?: string) {
-  const path = "/sessions/" + encodeURIComponent(id);
-  return gatewayFetchJson<{ ok: boolean; status?: string }>(
-    wsUrl, expected ? path + "?expectedContainerId=" + encodeURIComponent(expected) : path, { method: "DELETE" }
-  );
-}
-
 interface SessionDeletionOptions {
   wsUrl: string;
-  sessions: SessionRow[] | null;
-  setSessions: Dispatch<SetStateAction<SessionRow[] | null>>;
+  admin?: boolean;
+  sessions: AdminSessionRow[] | null;
+  setSessions: Dispatch<SetStateAction<AdminSessionRow[] | null>>;
   confirm: (options: ConfirmOptions, trigger?: HTMLElement) => Promise<boolean>;
   loading: boolean;
 }
 
-export function useSessionDeletion({ wsUrl, sessions, setSessions, confirm, loading }: SessionDeletionOptions) {
+export function useSessionDeletion({ wsUrl, admin = false, sessions, setSessions, confirm, loading }: SessionDeletionOptions) {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const pending = useRef(new Set<string>());
+  const list = admin ? fetchAdminSessions : fetchMySessions;
+  const remove = admin ? deleteAdminSession : deleteMySession;
+
   useEffect(() => {
     if (!sessions) return;
     const byId = new Map(sessions.map((row) => [row.sessionId, row]));
@@ -60,9 +53,9 @@ export function useSessionDeletion({ wsUrl, sessions, setSessions, confirm, load
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [sessions, wsUrl, setSessions, loading, deletingId]);
+  }, [sessions, wsUrl, setSessions, list, loading, deletingId]);
 
-  async function handleDelete(session: SessionRow, trigger?: HTMLElement) {
+  async function handleDelete(session: AdminSessionRow, trigger?: HTMLElement) {
     const id = session.sessionId?.trim();
     if (!id || !wsUrl.trim() || deletingId || session.status === "deleting") return false;
     const confirmed = await confirm({

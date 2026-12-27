@@ -59,3 +59,17 @@ services:
       ARGUS_GATEWAY_HTTP_URL: http://gateway:8080
     depends_on:
       - gateway
+
+  telegram-bot:
+    public: true
+    port: 8080
+    build:
+      strategy: dockerfile
+      context: .
+      dockerfile: apps/telegram-bot/Dockerfile
+    env:
+      ARGUS_GATEWAY_HTTP_URL: http://gateway:8080
+      ARGUS_GATEWAY_WS_URL: ws://gateway:8080/ws
+      TELEGRAM_DELIVERY_MODE: webhook
+    depends_on:
+      - gateway

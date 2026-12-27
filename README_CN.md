@@ -4,7 +4,7 @@ Argus 是一个托管持久化 Codex 工作区的轻量网关。
 
 用户创建一个 Session 后，Fugue 为它提供一个独立 Pod 和持久化工作区。Argus 只负责鉴权、Session 归属、WebSocket 转发和模型代理。Codex 负责 Thread、历史、文件、Shell 和工具调用。Fugue 负责 Pod 生命周期、CPU、内存、容量、迁移和网络隔离。
 
-Argus 不再运行 Agent 调度器，不包含 heartbeat、cron、system event、记忆同步、人格注入、MCP 服务、Telegram、Node Host、内置 SSH 服务或 Docker runtime 调度器。
+Argus 不再运行 Agent 调度器，不包含 heartbeat、cron、system event、记忆同步、人格注入、MCP 服务、Node Host、内置 SSH 服务或 Docker runtime 调度器。
 
 ## 架构
 
@@ -16,6 +16,12 @@ Argus 不再运行 Agent 调度器，不包含 heartbeat、cron、system event�
 ```
 
 网关通过 `/ws` 转发 Codex JSON-RPC。第一次连接不带 `session` 参数时创建 Session。之后使用 `?session=<id>` 重新连接同一工作区。没有客户端请求时，Argus 不会主动发起 turn。
+
+## 控制台与 Telegram
+
+登录后可从工作台前往概览、我的会话和 API 密钥。自定义模型渠道使用公网 HTTPS 地址。管理员菜单提供用户、全部会话、用量和设置。网关对管理接口单独鉴权。
+
+在概览页生成十分钟内有效的一次性绑定指令，私聊发送给机器人。原有绑定继续有效。发送 `/sessions` 查看自己的工作区，点击列表中的命令或发送 `/use 会话ID` 切换。切回时会续接该工作区的 TG 对话。发送 `/new` 在当前工作区开启新对话。只支持私聊文本。创建工作区和处理交互式授权请使用 Web 工作台。概览页也可解除绑定。
 
 ## Fugue 部署
 
@@ -31,6 +37,10 @@ Argus 不再运行 Agent 调度器，不包含 heartbeat、cron、system event�
 - `ARGUS_FUGUE_HOME_PATH=/data/argus`
 
 `ARGUS_OPENAI_TOKEN` 或 `ARGUS_TOKEN` 用于派生 Session 级模型代理令牌，真实模型密钥只绑定到网关。对外开放共享模型前，建议设置邀请码或关闭注册。
+
+启用 `telegram-bot` 时，将同一个 `ARGUS_TOKEN` 私下绑定到网关和 Bot，在网关配置 `TELEGRAM_BOT_TOKEN`。数据库中可读取的原有 Bot 令牌优先。单独给 Bot 绑定所需变量，避免传入模型和 Fugue 凭据。Bot 使用清单中的内网网关地址，在自己的 HTTPS 域名 `FUGUE_APP_URL` 下注册 `/telegram/webhook`。也可用 `TELEGRAM_WEBHOOK_URL` 指定完整地址。已有回调指向其他地址时会停止注册。网关和 Bot 各使用一个副本，先升级网关。一次性连接票据在网关内存中保留 45 秒。无需 TG 时只部署核心服务。
+
+在 `apps/telegram-bot` 执行 `npm ci && npm test`。运行 `tests/codex_smoke.py` 时设置 `ARGUS_TEST_TELEGRAM=1` 可在本地使用模拟模型和真实 Codex 进程验证两轮 TG 聊天，无需向 Telegram 发消息。
 
 ## 通过托管 SSH 连接 Codex
 

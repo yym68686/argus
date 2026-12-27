@@ -23,7 +23,7 @@ class RuntimeTests(unittest.TestCase):
     def test_fugue_only(self):
         manifest = yaml.safe_load((ROOT / "fugue.yaml").read_text())
         services = manifest["services"]
-        self.assertEqual(set(services), {"web", "gateway", "postgres", "runtime"})
+        self.assertEqual(set(services), {"web", "gateway", "postgres", "runtime", "telegram-bot"})
         self.assertEqual(manifest["env_file"], ".env.fugue.example")
         shared = (ROOT / manifest["env_file"]).read_text()
         self.assertFalse(any(line.strip() and not line.lstrip().startswith("#") for line in shared.splitlines()))

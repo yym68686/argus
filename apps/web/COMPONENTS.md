@@ -1,6 +1,6 @@
 # Argus workbench
 
-The static export has a single authenticated workspace at `/workbench`. The root redirects to it. The account menu, language switch and theme control remain available on narrow screens.
+The root redirects to `/workbench`. [Console navigation](src/lib/pages.ts) groups the dashboard, personal sessions and keys separately from admin-only users, sessions, usage and settings. [AdminGate](src/components/admin-gate.tsx) prevents unauthorized pages from mounting. The gateway enforces access on every admin endpoint. The account menu, language switch and theme control remain available on narrow screens.
 
 - [Access](src/components/admin-gate.tsx) handles sign-in, registration, expired credentials and sign-out.
 - [Workbench](src/app/workbench/page.tsx) owns per-Session WebSockets, Codex RPCs, approval prompts and per-Thread state.

@@ -89,6 +89,25 @@ class LifecycleTests(unittest.TestCase):
             "/sessions",
             "/sessions/{session_id}",
             "/ws",
+            "/admin/users",
+            "/admin/users/{user_id}/limits",
+            "/admin/users/{user_id}/ban",
+            "/admin/users/{user_id}/channels/{channel_id}/access",
+            "/admin/overview",
+            "/admin/settings/gateway-api-access",
+            "/admin/settings/telegram-bot-token",
+            "/admin/sessions",
+            "/admin/sessions/{session_id}",
+            "/admin/usage",
+            "/me/usage",
+            "/me/developer-keys",
+            "/me/developer-keys/{key_id}",
+            "/me/telegram-link",
+            "/me/channels",
+            "/me/channels/{channel_id}",
+            "/me/channels/{channel_id}/select",
+            "/me/channels/{channel_id}/key",
+            "/internal/telegram",
             "/auth/me",
             "/auth/login",
             "/auth/logout",
@@ -100,8 +119,153 @@ class LifecycleTests(unittest.TestCase):
         }
         self.assertEqual({r.path for r in gateway.app.routes if getattr(r, "include_in_schema", True)}, expected)
         self.assertEqual(self.client.get("/sessions").status_code, 401)
-        for path in ("/mcp", "/nodes", "/admin/overview", "/automation", "/host-agent/enroll-token", "/me/agents"):
+        for path in (
+            "/mcp",
+            "/nodes",
+            "/admin/users/1/agents",
+            "/automation",
+            "/host-agent/enroll-token",
+            "/me/agents",
+        ):
             self.assertEqual(self.client.post(path).status_code, 404)
+        self.network.assert_not_called()
+
+    def test_console_pages_and_authority(self):
+        admin, auth = self.register_and_bind()
+        uid, member = self.register("member@example.test")
+        gateway.app.state.usage_store.record(
+            {
+                "ownerUserId": uid,
+                "totalTokens": 28,
+                "createdAtMs": gateway._now_ms(),
+                "sessionId": "demo",
+                "status": "ok",
+            }
+        )
+        for path in [
+            "/admin/overview",
+            "/admin/sessions",
+            "/admin/users",
+            "/admin/usage",
+            "/admin/settings/gateway-api-access",
+            "/admin/settings/telegram-bot-token",
+        ]:
+            self.assertEqual(self.client.get(path).status_code, 401)
+            self.assertEqual(self.client.get(path, headers=member).status_code, 403)
+            r = self.client.get(path, headers=auth)
+            self.assertEqual(r.status_code, 200, path)
+            self.assertNotIn("passwordHash", r.text)
+            self.assertNotIn("model-fixture", r.text)
+        self.assertEqual(
+            self.client.get("/admin/usage?user_id=" + str(uid), headers=auth).json()["summary"]["totalTokens"], 28
+        )
+        self.assertEqual(self.client.get("/me/usage", headers=auth).json()["summary"]["totalTokens"], 0)
+        self.assertEqual(self.client.get("/me/usage", headers=member).json()["summary"]["totalTokens"], 28)
+        self.assertEqual(self.client.get("/sessions", headers=member).json()["sessions"], [])
+        self.assertEqual(
+            self.client.delete("/admin/sessions/" + SID + "?expectedContainerId=" + APP_ID, headers=member).status_code,
+            403,
+        )
+        self.assertEqual(self.client.delete("/admin/sessions/" + SID, headers=auth).status_code, 400)
+        key = self.client.post("/me/developer-keys", headers=auth, json={"name": "work"}).json()["issuedKey"]
+        self.assertNotIn(key["token"], self.client.get("/me/developer-keys", headers=auth).text)
+        key_auth = {"Authorization": "Bearer " + key["token"]}
+        self.assertEqual(self.client.get("/sessions", headers=key_auth).status_code, 200)
+        for path in ["/admin/overview", "/me/developer-keys", "/me/telegram-link"]:
+            self.assertEqual(self.client.get(path, headers=key_auth).status_code, 403)
+        self.assertEqual(self.client.delete("/me/developer-keys/" + key["keyId"], headers=auth).status_code, 200)
+        self.assertEqual(self.client.get("/sessions", headers=key_auth).status_code, 401)
+        self.assertEqual(
+            self.client.put(f"/admin/users/{admin}/ban", headers=auth, json={"banned": True}).status_code, 403
+        )
+        self.assertEqual(
+            self.client.put(f"/admin/users/{uid}/ban", headers=auth, json={"banned": True}).status_code, 200
+        )
+        self.assertEqual(self.client.get("/auth/me", headers=member).status_code, 401)
+
+    def test_session_limits_and_channels_persist(self):
+        uid, auth = self.register_and_bind()
+        self.assertEqual(
+            self.client.patch(f"/admin/users/{uid}/limits", headers=auth, json={"maxSessions": 1}).status_code, 200
+        )
+        with self.assertRaises(PermissionError):
+            self.client.portal.call(self.manager.reserve_session, OTHER, uid)
+        route = "/admin/settings/gateway-api-access"
+        r = self.client.put(
+            route,
+            headers=auth,
+            json={"enabled": False, "apiKey": "secret-override-abcdefgh", "baseUrl": "https://models.example.com/v1"},
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn("secret-override-abcdefgh", r.text)
+        self.assertEqual(
+            self.client.put(
+                f"/admin/users/{uid}/channels/gateway/access", headers=auth, json={"accessMode": "allow"}
+            ).status_code,
+            200,
+        )
+        r = self.client.post(
+            "/me/channels",
+            headers=auth,
+            json={"name": "fixture", "apiKey": "secret-custom-abcdefgh", "baseUrl": "https://example.com/v1"},
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertNotIn("secret-custom-abcdefgh", r.text)
+        cid = r.json()["channel"]["channelId"]
+        self.assertEqual(self.client.post("/me/channels/" + cid + "/select", headers=auth).status_code, 200)
+        self.client.portal.call(self.manager._store.load)
+        self.assertFalse(self.client.get(route, headers=auth).json()["gatewayOpenaiDefaultEnabled"])
+        self.assertEqual(self.manager._store.state.user_limits[str(uid)].max_agents, 1)
+        self.assertEqual(self.manager.resolve_openai_proxy_target_for_session(SID)["apiKey"], "secret-custom-abcdefgh")
+        self.assertEqual(self.client.delete("/me/channels/" + cid, headers=auth).status_code, 200)
+        self.assertEqual(
+            self.manager.resolve_openai_proxy_target_for_session(SID)["apiKey"], "secret-override-abcdefgh"
+        )
+
+    def test_telegram_identity_replay_and_session_ticket(self):
+        import hashlib, hmac
+
+        uid, auth = self.register_and_bind()
+        other, _ = self.register("second@example.test")
+        self.client.portal.call(self.manager.reserve_session, OTHER, other)
+        self.client.portal.call(self.manager.bind_runtime, OTHER, "app_unknown")
+        endpoint = "/internal/telegram"
+        self.assertEqual(self.client.post(endpoint, headers=auth, json={"action": "config"}).status_code, 401)
+        headers = {
+            "Authorization": "Bearer " + hmac.new(b"gateway-fixture", b"argus-telegram-v1", hashlib.sha256).hexdigest()
+        }
+
+        def send(action, update=3, tid=123, **args):
+            return self.client.post(
+                endpoint, headers=headers, json=dict(action=action, updateId=update, telegramUserId=tid, **args)
+            )
+
+        self.assertEqual(send("list", tid=uid).status_code, 403)
+        self.assertEqual(send("ready", username="fixture_bot").status_code, 200)
+        invitation = self.client.post("/me/telegram-link", headers=auth).json()
+        self.assertEqual(invitation["username"], "fixture_bot")
+        code = invitation["command"].split()[1]
+        self.assertEqual(send("link", 1, code=code).status_code, 200)
+        self.assertEqual(send("link", 2, tid=456, code=code).status_code, 409)
+        self.assertNotIn(OTHER, send("list", 2).text)
+        self.assertEqual(send("select", 3, sessionId=OTHER).status_code, 404)
+        ticket = send("chat", 4).json()["ticket"]
+        self.assertEqual(send("chat", 4).json(), {"duplicate": True})
+        self.assertEqual(self.client.get("/sessions", headers={"Authorization": "Bearer " + ticket}).status_code, 401)
+        for sid in (OTHER, SID):
+            with self.assertRaises(WebSocketDisconnect):
+                with self.client.websocket_connect(
+                    "/ws?session=" + sid, headers={"Authorization": "Bearer " + ticket}
+                ) as ws:
+                    ws.receive_json()
+        self.assertEqual(send("remember", 4, sessionId=SID, threadId="thread-id").status_code, 200)
+        self.client.portal.call(self.manager._store.load)
+        self.assertEqual(send("chat", 5).json()["threadId"], "thread-id")
+        self.assertEqual(send("verify", 5, sessionId=SID, threadId="thread-id").status_code, 200)
+        self.assertIsNone(send("new", 6).json()["threadId"])
+        self.assertEqual(send("verify", 5, sessionId=SID, threadId="thread-id").status_code, 409)
+        self.assertEqual(self.client.delete("/me/telegram-link", headers=auth).status_code, 200)
+        self.assertEqual(send("list", 7).status_code, 403)
         self.network.assert_not_called()
 
     def test_owner_only_and_reconnect_is_not_provision(self):
