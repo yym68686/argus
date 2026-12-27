@@ -268,6 +268,7 @@ test("answer shortcut keeps the original text and opens a separate menu; lists p
   const sessions = Array.from({ length: 19 }, (_, i) => ({ id: String(i + 1).padStart(12, "0"), name: "s" + i }));
   const api = async (method, data) => {
     if (method !== "answerCallbackQuery") sent.push({ method, data });
+    if (method === "sendMessage") return { message_id: sent.length };
   };
   const handle = handler({
     botId: 72,
@@ -280,8 +281,10 @@ test("answer shortcut keeps the original text and opens a separate menu; lists p
     },
   });
   await handle(privateUpdate);
-  assert.equal(sent.length, 2);
-  assert.ok(!sent[0].data.reply_markup);
+  assert.deepEqual(sent.map((r) => r.method), ["sendMessage", "editMessageText", "sendMessage"]);
+  assert.equal(sent[1].data.message_id, 1);
+  assert.equal(sent[1].data.text + sent[2].data.text, "x".repeat(4300));
+  assert.ok(!sent[1].data.reply_markup);
   const keyboard = () => sent.at(-1).data.reply_markup.inline_keyboard.flat();
   await handle(tap(keyboard()[0].callback_data));
   assert.equal(sent.at(-1).method, "sendMessage");
@@ -371,4 +374,120 @@ test("API menu opens account-scoped web authorization and switches providers wit
   await handle(tap(buttons().find((b) => b.text === "刷新").callback_data, 4));
   assert.equal(buttons()[0].callback_data, "provider:" + "a".repeat(32));
   assert.doesNotMatch(JSON.stringify(calls), /secret-fixture/);
+});
+
+test("say test: a lost Telegram edit response retries the same message, never the Codex turn", async () => {
+  const writes = [], actions = [], waits = [];
+  let turns = 0;
+  const api = async (method, data) => {
+    writes.push({ method, data });
+    if (method === "sendMessage") return { message_id: 42 };
+    if (writes.length === 2) throw Object.assign(new Error("network"), { telegram: true, code: "ECONNRESET" });
+    throw Object.assign(new Error("already applied"), { telegram: true, status: 400, unchanged: true });
+  };
+  const handle = handler({
+    ...telegramUI(api, async (ms) => waits.push(ms)),
+    gateway: async ({ action }) => {
+      actions.push(action);
+      return action === "chat" ? { ticket: "once", sessionId: "abc", threadId: "thread" } : { ok: true };
+    },
+    turn: async (_, session, text) => {
+      turns++;
+      assert.equal(text, "say test");
+      assert.equal(session.threadId, "thread");
+      assert.match(writes[0].data.text, /正在处理/);
+      return "test";
+    },
+  });
+  await handle({ ...privateUpdate, message: { ...privateUpdate.message, text: "say test" } });
+  assert.equal(turns, 1);
+  assert.deepEqual(actions, ["chat", "verify", "verify"]);
+  assert.deepEqual(writes.map((r) => r.method), ["sendMessage", "editMessageText", "editMessageText"]);
+  assert.equal(writes[1].data.text, "test");
+  assert.equal(writes[1].data.message_id, 42);
+  assert.deepEqual(writes[1], writes[2]);
+  assert.equal(waits.length, 1);
+});
+
+test("a binding change during Telegram backoff prevents any further answer delivery", async () => {
+  const sent = [];
+  let authorized = true;
+  const handle = handler({
+    ...telegramUI(async (method, data) => {
+      sent.push(data.text);
+      if (method === "sendMessage") return { message_id: 7 };
+      if (data.text === "private answer") throw Object.assign(new Error(), { telegram: true, status: 502 });
+    }, async () => { authorized = false; }),
+    gateway: async ({ action }) => action === "chat"
+      ? { ticket: "once", sessionId: "abc", threadId: "thread" }
+      : { ok: authorized },
+    turn: async () => "private answer",
+  });
+  await handle(privateUpdate);
+  assert.equal(authorized, false);
+  assert.equal(sent.filter((s) => s === "private answer").length, 1);
+  assert.match(sent.at(-1), /绑定或会话已改变/);
+});
+
+test("an unconfirmed progress send does not delay attach or replay the prompt", async () => {
+  const calls = [];
+  let rejectProgress;
+  const handle = handler({
+    ...telegramUI(async (method, body) => {
+      calls.push([method, body.text]);
+      if (calls.length === 1) await new Promise((_, reject) => { rejectProgress = reject; });
+    }),
+    gateway: async ({ action }) => action === "chat"
+      ? { ticket: "once", sessionId: "abc", threadId: "thread" }
+      : { ok: true },
+    turn: async () => {
+      rejectProgress(Object.assign(new Error("lost ack"), { telegram: true, code: "ECONNRESET" }));
+      return "test";
+    },
+  });
+  await handle(privateUpdate);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], ["sendMessage", "test"]);
+});
+
+test("delivery respects Telegram rate limits, caps attempts and never replays ambiguous sends", async () => {
+  for (const [editing, error, expected] of [
+    [true, { status: 429, retryAfter: 3 }, [3000, 3000, 4500]],
+    [true, { status: 503 }, [500, 1500, 4500]],
+    [true, { status: 403 }, []],
+    [true, { status: 429, retryAfter: 120 }, []],
+    [false, { code: "ECONNREFUSED" }, [500, 1500, 4500]],
+    [false, { code: "ECONNRESET" }, []],
+    [false, { status: 502 }, []],
+  ]) {
+    const waits = [];
+    let attempts = 0;
+    const ui = telegramUI(async () => {
+      attempts++;
+      throw Object.assign(new Error("fixture"), { telegram: true, ...error });
+    }, async (ms) => waits.push(ms));
+    await assert.rejects(editing ? ui.edit(1, 2, "hello") : ui.send(1, "hello"), /fixture/);
+    assert.deepEqual(waits, expected);
+    assert.equal(attempts, expected.length + 1);
+  }
+});
+
+test("a failed turn replaces its processing notice and a duplicate update never starts another one", async () => {
+  const sent = [];
+  let turns = 0;
+  const handle = handler({
+    ...telegramUI(async (method, body) => {
+      sent.push([method, body]);
+      return { message_id: 72 };
+    }),
+    gateway: async () => turns ? { duplicate: true } : { ticket: "once", sessionId: "abc" },
+    turn: async () => { turns++; throw new Error("thread/resume"); },
+  });
+  await handle(privateUpdate);
+  await handle(privateUpdate);
+  assert.equal(turns, 1);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1][0], "editMessageText");
+  assert.equal(sent[1][1].message_id, 72);
+  assert.match(sent[1][1].text, /原对话无法恢复/);
 });

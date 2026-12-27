@@ -52,6 +52,8 @@ The gateway needs these values from the deployment environment.
 
 To run `telegram-bot`, bind the existing `ARGUS_TOKEN` privately to the gateway and bot. Set `TELEGRAM_BOT_TOKEN` on the gateway. A readable, previously stored bot token takes precedence. Configure the bot's service bindings separately, without the model or Fugue keys. The bot uses the manifest's private gateway endpoints and receives private messages over outbound Telegram long polling. No public callback is required. On upgrade, the bot removes a webhook only when it matches its previous `FUGUE_APP_URL` plus `/telegram/webhook` or the configured `TELEGRAM_WEBHOOK_URL`. The transition preserves pending updates. Messages older than 30 minutes are ignored to avoid executing stale instructions. Keep one gateway and one bot replica. The single-use attach tickets expire after 45 seconds and stay in gateway memory. Roll out the gateway before starting the bot. When omitting Telegram, deploy only the core services.
 
+The bot posts a progress message while Codex works and edits it with the first part of the answer. A temporary delivery failure can retry that edit up to three times. Each retry rechecks the binding and thread. It never replays the Codex turn. If the progress message stays unchanged, check the thread in the workbench before sending the prompt again.
+
 Run `npm ci && npm test` inside `apps/telegram-bot`. Set `ARGUS_TEST_TELEGRAM=1` for `tests/codex_smoke.py` to add two local Telegram turns with a simulated model and real Codex process. These checks send no messages to Telegram.
 
 ## Codex over managed SSH
