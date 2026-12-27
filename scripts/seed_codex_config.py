@@ -2,6 +2,7 @@
 """Prepare a Codex home without installing project instructions or tools."""
 
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -86,21 +87,70 @@ def remove_legacy_tool(text: str, proxy: str) -> str:
     return text
 
 
-def reconcile_config_text(text: str, *, model: str, proxy_base_url: str, catalog: bool = False) -> str:
+def _discover_catalog(proxy: str) -> str | None:
+    """Ask only the configured Argus gateway. Never follow redirects or use a shell HTTP proxy."""
+    token = os.getenv("ARGUS_OPENAI_TOKEN")
+    if not proxy or not token:
+        return None
+    try:
+        url = urlsplit(proxy)
+        if (
+            url.scheme not in ("http", "https")
+            or not url.hostname
+            or url.username is not None
+            or url.query or url.fragment
+        ):
+            return None
+        client = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        conn = client(url.hostname, url.port, timeout=2)
+        try:
+            conn.request("HEAD", url.path + "/models", headers={"Authorization": "Bearer " + token})
+            with conn.getresponse() as response:
+                scope = response.getheader("X-Argus-Catalog", "")
+                if response.status == 204 and re.fullmatch(r"[a-f0-9]{32}", scope):
+                    return proxy + "/models?argus_catalog=" + scope
+        finally:
+            conn.close()
+    except (OSError, ValueError, http.client.HTTPException):
+        # Unavailable gateway or older deployment. Leave the bundled picker usable.
+        pass
+    return None
+
+
+def _managed_catalog(data: dict, provider: dict, proxy: str) -> str | None:
+    current = provider.get("model_catalog_url")
+    if current is not None:
+        old_base = str(provider.get("base_url", "")).rstrip("/")
+        if not any(
+            re.fullmatch(re.escape(base) + r"/models(?:\?argus_catalog=[a-f0-9]{32})?", current)
+            for base in (old_base, proxy)
+            if base
+        ):
+            return current  # A user-supplied URL is not managed by Argus.
+    if data.get("model_catalog_json") or data.get("features", {}).get("api_key_model_discovery") is False:
+        return None
+    return _discover_catalog(proxy)
+
+
+def reconcile_config_text(text: str, *, model: str, proxy_base_url: str, catalog_only: bool = False) -> str:
     proxy = proxy_base_url.strip().rstrip("/")
-    text = remove_legacy_tool(text, proxy)
+    if not catalog_only:
+        text = remove_legacy_tool(text, proxy)
     data = tomllib.loads(text)
-    defaults = {"model": model, "model_reasoning_effort": "high"}
-    if proxy:
-        defaults["model_provider"] = "OpenAI"
-    prefix = "".join(f"{k} = {json.dumps(v)}\n" for k, v in defaults.items() if k not in data)
-    text = prefix + text
+    if not catalog_only:
+        defaults = {"model": model, "model_reasoning_effort": "high"}
+        if proxy:
+            defaults["model_provider"] = "OpenAI"
+        text = "".join(f"{k} = {json.dumps(v)}\n" for k, v in defaults.items() if k not in data) + text
 
     if proxy and data.get("model_provider", "OpenAI") == "OpenAI":
-        catalog_line = f"model_catalog_url = {json.dumps(proxy + '/models')}\n" if catalog else ""
         providers = data.get("model_providers", {})
         existing = providers.get("OpenAI")
+        if catalog_only and (not existing or existing.get("base_url") != proxy):
+            return text
         if existing is None:
+            catalog = _managed_catalog(data, {}, proxy)
+            catalog_line = f"model_catalog_url = {json.dumps(catalog)}\n" if catalog else ""
             text += (
                 '\n[model_providers.OpenAI]\nname = "OpenAI"\n'
                 f"base_url = {json.dumps(proxy)}\n"
@@ -111,12 +161,8 @@ def reconcile_config_text(text: str, *, model: str, proxy_base_url: str, catalog
         elif existing.get("env_key") == "ARGUS_OPENAI_TOKEN":
             # Older managed providers have no model catalog. Update just
             # managed URLs, checking the full parse before committing.
-            for key, value in (("base_url", proxy), ("model_catalog_url", proxy + "/models")):
-                if key == "model_catalog_url" and not catalog:
-                    # Remove only the default URL that Argus previously set.
-                    if existing.get(key) != str(existing.get("base_url", "")).rstrip("/") + "/models":
-                        continue
-                    value = None
+            catalog = _managed_catalog(data, existing, proxy)
+            for key, value in (("base_url", proxy), ("model_catalog_url", catalog)):
                 if existing.get(key) == value:
                     continue
                 expected = tomllib.loads(text)
@@ -124,7 +170,9 @@ def reconcile_config_text(text: str, *, model: str, proxy_base_url: str, catalog
                     del expected["model_providers"]["OpenAI"][key]
                 else:
                     expected["model_providers"]["OpenAI"][key] = value
-                header = re.search(r"(?m)^\[model_providers\.OpenAI\][ \t]*\r?$", text)
+                header = re.search(
+                    r"""(?m)^[ \t]*\[model_providers\.(?:OpenAI|"OpenAI"|'OpenAI')\][ \t]*(?:#.*)?\r?$""", text
+                )
                 if header is None:
                     continue
                 start = header.end()
@@ -136,23 +184,31 @@ def reconcile_config_text(text: str, *, model: str, proxy_base_url: str, catalog
                     changed = text[: start + match.start()] + "\n" + line + text[start + match.end() :]
                 else:
                     continue
-                if tomllib.loads(changed) == expected:
-                    text = changed
+                try:
+                    if tomllib.loads(changed) == expected:
+                        text = changed
+                except tomllib.TOMLDecodeError:
+                    # An apparent header in a multiline string is not a TOML table.
+                    continue
     tomllib.loads(text)
     return text
 
 
-def seed_codex_config(home: Path, *, env_model: str = "", proxy_base_url: str = "", catalog: bool = False) -> None:
-    home.mkdir(parents=True, exist_ok=True)
+def seed_codex_config(home: Path, *, env_model: str = "", proxy_base_url: str = "", catalog_only: bool = False) -> None:
     path = home / "config.toml"
+    if catalog_only and (not path.is_file() or path.is_symlink()):
+        return
+    home.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
         raise ValueError("Refusing to rewrite a linked config.toml")
     original = path.read_bytes().decode() if path.exists() else ""
     legacy = home / "argus-agent-model"
-    model = (legacy.read_text() if legacy.is_file() and not legacy.is_symlink() else env_model).strip()
+    if not catalog_only and legacy.is_file() and not legacy.is_symlink():
+        env_model = legacy.read_text()
+    model = env_model.strip()
     if not re.fullmatch(r"[A-Za-z0-9._:/+-]{1,128}", model):
         model = DEFAULT_MODEL
-    rendered = reconcile_config_text(original, model=model, proxy_base_url=proxy_base_url, catalog=catalog)
+    rendered = reconcile_config_text(original, model=model, proxy_base_url=proxy_base_url, catalog_only=catalog_only)
     if original == rendered:
         return
     with tempfile.NamedTemporaryFile(dir=home, delete=False) as handle:
@@ -160,6 +216,9 @@ def seed_codex_config(home: Path, *, env_model: str = "", proxy_base_url: str = 
         try:
             handle.write(rendered.encode())
             handle.close()
+            # A user or a second launcher can edit the file during discovery.
+            if path.is_symlink() or (path.read_bytes().decode() if path.exists() else "") != original:
+                return
             if path.exists():
                 tmp.chmod(path.stat().st_mode & 0o777)
             os.replace(tmp, path)
@@ -168,10 +227,14 @@ def seed_codex_config(home: Path, *, env_model: str = "", proxy_base_url: str = 
 
 
 if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[2:] not in ([], ["--catalog-only"]):
+        sys.exit("usage: seed_codex_config.py CODEX_HOME [--catalog-only]")
+    only_catalog = "--catalog-only" in sys.argv[2:]
     seed_codex_config(
         Path(sys.argv[1]),
-        catalog=os.getenv("ARGUS_CODEX_MODEL_CATALOG") == "1",
+        catalog_only=only_catalog,
         env_model=os.getenv("ARGUS_CODEX_MODEL", ""),
         proxy_base_url=os.getenv("ARGUS_CODEX_OPENAI_PROXY_BASE_URL", ""),
     )
-    retire_generated_instructions(Path(os.getenv("APP_WORKSPACE", "/workspace")))
+    if not only_catalog:
+        retire_generated_instructions(Path(os.getenv("APP_WORKSPACE", "/workspace")))

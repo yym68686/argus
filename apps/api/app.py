@@ -275,6 +275,16 @@ class FugueRuntimeImageMissingError(RuntimeError):
         self.last_message = last_message
 
 
+def _has_runtime_work(live: "LiveRuntimeSession") -> bool:
+    return bool(
+        live.pending_internal_requests
+        or live.pending_client_requests
+        or live.pending_server_requests
+        or live.active_threads
+        or live.pending_client_turn_starts
+    )
+
+
 @dataclass
 class LiveRuntimeSession:
     session_id: str
@@ -318,6 +328,7 @@ class LiveRuntimeSession:
 
     active_threads: set[str] = field(default_factory=set)
     approval_owners: dict[str, WebSocket] = field(default_factory=dict)
+    catalog_scope: Optional[str] = None
 
     def accept_server_reply(self, ws: WebSocket, rid: str) -> bool:
         if rid not in self.pending_server_requests or self.approval_owners.get(rid) is not ws:
@@ -693,19 +704,6 @@ DEVELOPER_API_KEY_ID_RE = re.compile(r"^[a-f0-9]{16}$")
 ARGUS_AGENT_MODEL_DEFAULT = "gpt-5.5"
 
 
-ARGUS_GATEWAY_AGENT_MODELS = (
-    "gpt-5.2",
-    "gpt-5.4",
-    "gpt-5.5",
-    "gpt-5.6-sol",
-    "gpt-5.6-terra",
-    "gpt-5.6-luna",
-)
-
-
-ARGUS_GATEWAY_AGENT_MODELS_SET = frozenset(ARGUS_GATEWAY_AGENT_MODELS)
-
-
 ARGUS_AGENT_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}$")
 
 
@@ -724,13 +722,7 @@ CHANNEL_ZERO_ZERO_PRO_BASE_URL = zerozero.ENDPOINTS[0]
 CHANNEL_ZERO_ZERO_PRO_PROMO_URL = "https://0-0.pro"
 
 
-ZERO_ZERO_CODEX_CATALOG_BASE_URLS = frozenset(
-    (
-        CHANNEL_ZERO_ZERO_PRO_BASE_URL,
-        "https://0-0.pro/v1",
-        "https://i00.pro/v1",
-    )
-)
+ZERO_ZERO_CODEX_CATALOG_BASE_URLS = frozenset((*zerozero.ENDPOINTS, zerozero.ISSUER + "/v1"))
 
 
 GATEWAY_OPENAI_DEFAULT_RESPONSES_UPSTREAM_URL = "https://api.openai.com/v1/responses"
@@ -3576,39 +3568,10 @@ class SessionManager:
     def _has_drain_work(self):
         if self._active_work or self._deletions:
             return True
-        return any(
-            s.pending_internal_requests
-            or s.pending_client_requests
-            or s.pending_server_requests
-            or s.active_threads
-            or s.pending_client_turn_starts
-            for s in getattr(app.state, "sessions", {}).values()
-        )
-
-    def _channel_adjusted_agent_model(self, agent: Optional[PersistedAgentRuntime]) -> str:
-        model = _effective_agent_model(agent)
-        if not isinstance(agent, PersistedAgentRuntime):
-            return model
-        owner_user_id = getattr(agent, "owner_user_id", None)
-        if not isinstance(owner_user_id, int) or owner_user_id <= 0:
-            return model
-        user_state = self._get_user_channel_state_for_user(user_id=owner_user_id)
-        current_channel_id = self._current_channel_id_for_user_state(user_state=user_state)
-        if current_channel_id != CHANNEL_ID_GATEWAY:
-            return model
-        return model if model in ARGUS_GATEWAY_AGENT_MODELS_SET else ARGUS_AGENT_MODEL_DEFAULT
+        return any(_has_runtime_work(s) for s in getattr(app.state, "sessions", {}).values())
 
     def get_effective_model_for_session(self, session_id: str) -> str:
-        sid = session_id.strip() if isinstance(session_id, str) else ""
-        if not sid:
-            return ARGUS_AGENT_MODEL_DEFAULT
-        st = self._store.state
-        for agent in (st.agents or {}).values():
-            if not isinstance(agent, PersistedAgentRuntime):
-                continue
-            if agent.session_id == sid:
-                return self._channel_adjusted_agent_model(agent)
-        return ARGUS_AGENT_MODEL_DEFAULT
+        return _effective_agent_model(self.get_agent_for_session(session_id))
 
     def get_agent_for_session(self, session_id: str) -> Optional[PersistedAgentRuntime]:
         sid = session_id.strip() if isinstance(session_id, str) else ""
@@ -6577,17 +6540,59 @@ def _resolve_request_openai_proxy_target(request: Request) -> tuple[SessionManag
     return manager, target
 
 
+def _catalog_scope(sid: str, target: dict[str, Any]) -> Optional[str]:
+    # Codex caches by provider URL and credential. The Pod's own credential stays
+    # constant when the user switches channels or rotates the upstream key.
+    if target.get("baseUrl") not in ZERO_ZERO_CODEX_CATALOG_BASE_URLS or not target.get("apiKey"):
+        return None
+    master = os.getenv("ARGUS_OPENAI_TOKEN") or os.getenv("ARGUS_TOKEN")
+    if not master:
+        return None
+    identity = [sid, target.get("ownerUserId"), target.get("channelId"), target["baseUrl"], target["apiKey"]]
+    message = b"argus/catalog/v1\0" + json.dumps(identity, separators=(",", ":")).encode()
+    return hmac.digest(master.encode(), message, "sha256").hex()[:32]
+
+
+def _current_catalog_scope(sid: str) -> Optional[str]:
+    manager = getattr(app.state, "manager", None)
+    if manager is None:
+        return None
+    try:
+        return _catalog_scope(sid, manager.resolve_openai_proxy_target_for_session(sid))
+    except (ValueError, RuntimeError):
+        return None
+
+
+@app.head("/openai/v1/models")
+def openai_codex_catalog_capability(request: Request) -> Response:
+    """Check the current channel without calling a provider or returning its credentials."""
+    _openai_proxy_require_token(request)
+    _, target = _resolve_request_openai_proxy_target(request)
+    scope = _catalog_scope(request.state.openai_scoped_session_id, target)
+    headers = {"Cache-Control": "private, no-store"}
+    if scope:
+        headers["X-Argus-Catalog"] = scope
+    return Response(status_code=204, headers=headers)
+
+
 @app.get("/openai/v1/models")
 def openai_codex_models_proxy(request: Request) -> Response:
     _openai_proxy_require_token(request)
-    query = request.query_params.multi_items()
-    if len(query) != 1 or query[0][0] != "client_version":
-        raise HTTPException(status_code=400, detail="Expected one valid client_version")
-    client_version = query[0][1]
-    if not re.fullmatch(r"[A-Za-z0-9._+-]{1,80}", client_version):
+    query = request.query_params
+    client_version = query.get("client_version", "")
+    scope = query.get("argus_catalog")
+    if (
+        len(query.multi_items()) != (2 if scope is not None else 1)
+        or not re.fullmatch(r"[A-Za-z0-9._+-]{1,80}", client_version)
+        or (scope is not None and not re.fullmatch(r"[a-f0-9]{32}", scope))
+    ):
         raise HTTPException(status_code=400, detail="Expected one valid client_version")
 
     _, target = _resolve_request_openai_proxy_target(request)
+    # Older runtimes send only client_version. A scoped request must never
+    # populate an earlier provider's cache with another provider's catalog.
+    if scope is not None and scope != _catalog_scope(request.state.openai_scoped_session_id, target):
+        raise HTTPException(status_code=403, detail="Model channel changed. Reconnect Codex.")
     base_url = target.get("baseUrl")
     if base_url not in ZERO_ZERO_CODEX_CATALOG_BASE_URLS:
         raise HTTPException(status_code=404, detail="No Codex catalog for this channel")
@@ -7364,16 +7369,6 @@ def _fugue_build_runtime_env(cfg: FugueProvisionConfig, session_id: str) -> dict
     if master:
         env["ARGUS_OPENAI_TOKEN"] = _openai_proxy_derive_session_token(master, session_id)
         env["ARGUS_CODEX_OPENAI_PROXY_BASE_URL"] = f"http://{cfg.gateway_internal_host}:8080/openai/v1"
-        manager = getattr(app.state, "manager", None)
-        if manager is not None:
-            try:
-                target = manager.resolve_openai_proxy_target_for_session(session_id)
-            except (ValueError, RuntimeError):
-                # The user's provider may be unavailable at provision time.
-                pass
-            else:
-                if target.get("baseUrl") in ZERO_ZERO_CODEX_CATALOG_BASE_URLS:
-                    env["ARGUS_CODEX_MODEL_CATALOG"] = "1"
     return env
 
 
@@ -8559,13 +8554,15 @@ async def _ensure_live_fugue_session_unlocked(
         except Exception:
             writer_closing = False
         if not existing.closed and not writer_closing:
-            return existing, False
-        log.info(
-            "Ignoring stale live session for %s (closed=%s, writer_closing=%s)",
-            session_id,
-            existing.closed,
-            writer_closing,
-        )
+            if (
+                existing.attached_wss
+                or _has_runtime_work(existing)
+                or existing.catalog_scope == _current_catalog_scope(session_id)
+            ):
+                return existing, False
+            # Re-read the provider settings on the next idle attach. Leave the
+            # Pod, running turns, approvals and all persistent files alone.
+            await _close_live_session(session_id)
 
     cfg = _fugue_cfg()
     workspace_root = _resolve_workspace_mirror_root_for_session(session_id)
@@ -8655,6 +8652,7 @@ async def _connect_fugue_runtime(
     live = LiveRuntimeSession(
         session_id=session_id,
         provider="fugue",
+        catalog_scope=_current_catalog_scope(session_id),
         runtime_id=str(app_data.get("id") or ""),
         runtime_name=str(app_data.get("name") or _fugue_app_name(cfg, session_id)),
         workspace_runtime_path=cfg.workspace_mount_path,

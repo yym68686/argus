@@ -23,6 +23,12 @@ Argus 不再运行 Agent 调度器，不包含 heartbeat、cron、system event�
 
 在概览页生成十分钟内有效的一次性绑定指令，私聊发送给机器人。原有绑定继续有效。首次私聊时，在确认归属和运行状态后续接旧版私聊选中的工作区及主对话，已有新选择优先。点击 Telegram 左下角的菜单入口或回复下方的「会话菜单」。直接点击工作区名称切换，✓ 标记当前工作区。切回时续接原对话。点「新对话」并确认，下条消息会在当前工作区开启新对话。旧命令仍可使用。只支持私聊文本。创建工作区和处理交互式授权请使用 Web 工作台。概览页也可解除绑定。
 
+## 模型目录
+
+通过托管 SSH 或网关启动 Codex 时，运行时用 Session 令牌向网关发送 `HEAD /openai/v1/models`，确认当前渠道是否支持模型目录。接入受支持的 0-0 渠道后，Codex 通过网关获取原生模型目录。切换渠道或更换密钥会改变目录地址，让 Codex 区分缓存。其他渠道使用内置模型列表。保留用户自定义的供应商、目录和显式关闭模型发现的设置。
+
+切换渠道后，重新打开远程 Codex，或在 Session 空闲后重新连接工作台以刷新列表。进行中的任务和待审批请求会保持连接。每次模型请求仍按当前渠道鉴权。
+
 ## Fugue 部署
 
 [fugue.yaml](./fugue.yaml) 定义网关、PostgreSQL、运行时镜像来源和 Web 工作台。新部署时将仅含注释的 [.env.fugue.example](./.env.fugue.example) 复制为私有的 `.env.fugue`。Fugue 源码导入时传入 `--service-env-file gateway=.env.fugue`，只为网关设置私有变量。清单引用空示例，避免 CLI 自动把本地 Docker 的 `.env` 应用到全部服务。7777 端口仅限内网使用。
@@ -52,11 +58,13 @@ Argus 不再运行 Agent 调度器，不包含 heartbeat、cron、system event�
 
 新运行时保留 `/workspace/.codex` 和用户文件。只有与已知 Argus 模板逐字节一致的工作区根目录 `AGENTS.md` 会在原卷改存为 `.argus-legacy-instructions-<sha256>.md`。仅移除可精确识别的旧 Argus MCP 配置，保留用户改写的指令和自定义工具。历史对话仍包含旧上下文，可新建 Thread 从空白上下文开始。
 
+先发布网关，再更新存量 Session 镜像以启用自动发现。新运行时无需 `ARGUS_CODEX_MODEL_CATALOG`。对于暂时无法重启的 0.174.0 工作区，可在新版仓库根目录执行 `ssh HOST 'python3 - /workspace/.codex --catalog-only' < scripts/seed_codex_config.py`，将 HOST 换成该 Session 的托管 SSH 别名。该操作仅刷新受管模型目录，重新打开 Codex 即可读取。升级镜像前，切换渠道或更换密钥后需重新执行。
+
 ## 本地调试和检查
 
 仅在本地将 `.env.example` 复制为 `.env`。运行 `docker compose up --build`，工作台和网关分别监听 localhost 的 3000、8080 端口。Compose 使用单独的开发卷。真实创建 Pod 需要独立的 Fugue 开发项目、可用的运行时镜像及网关与 Pod 间的内网连通性。
 
-使用 Python 3.12 及以上版本和 Node 22。单元测试使用临时状态。可选的 `tests.codex_smoke` 需要 PATH 中有 Codex CLI 0.174.0，它在本机运行真实网关、TCP 桥接器和 Codex，使用模拟 Fugue 和流式模型，并在重启后验证对话恢复。
+使用 Python 3.12 及以上版本和 Node 22。单元测试使用临时状态。可选的 `tests.codex_smoke` 需要 PATH 中有 Codex CLI 0.180.0。它在本机运行真实网关、TCP 桥接器和 Codex，通过模拟 Fugue 和流式模型验证对话恢复、目录发现、密钥轮换和内置列表回退。
 
 ```bash
 python3 -m pip install -r tests/requirements.txt

@@ -654,6 +654,7 @@ class LifecycleTests(unittest.TestCase):
     def test_runtime_configuration_contains_only_scoped_proxy_credentials(self):
         self.register_and_bind()
         env = gateway._fugue_build_runtime_env(gateway._fugue_cfg(), SID)
+        self.assertNotIn("ARGUS_CODEX_MODEL_CATALOG", env)
         self.assertEqual(
             gateway._openai_proxy_verify_derived_session_token("gateway-fixture", env["ARGUS_OPENAI_TOKEN"]), SID
         )
@@ -670,6 +671,56 @@ class LifecycleTests(unittest.TestCase):
         )
         self.assertNotIn("model-fixture", env.values())
         self.assertNotIn("gateway-fixture", env.values())
+
+    def test_legacy_workspace_keeps_its_model_on_the_gateway_channel(self):
+        uid, _ = self.register_and_bind()
+        self.manager._store.state.agents["old"] = gateway.PersistedAgentRuntime(
+            "old", SID, "/workspace", 1, owner_user_id=uid, model="gpt-6.3-astra"
+        )
+        env = gateway._fugue_build_runtime_env(gateway._fugue_cfg(), SID)
+        self.assertEqual(env["ARGUS_CODEX_MODEL"], "gpt-6.3-astra")
+
+    def test_catalog_capability_tracks_the_bound_session_without_upstream_calls(self):
+        uid, auth = self.register_and_bind()
+        path = "/openai/v1/models"
+        env = gateway._fugue_build_runtime_env(gateway._fugue_cfg(), SID)
+        headers = {"Authorization": "Bearer " + env["ARGUS_OPENAI_TOKEN"]}
+        other = {"Authorization": "Bearer " + gateway._openai_proxy_derive_session_token("gateway-fixture", OTHER)}
+        with patch.object(gateway.requests, "get", side_effect=AssertionError("unexpected upstream call")):
+            self.assertEqual(self.client.head(path, headers=auth).status_code, 401)
+            self.assertEqual(self.client.head(path, headers=other).status_code, 403)
+            response = self.client.head(path, headers=headers)
+            self.assertEqual(response.status_code, 204)
+            self.assertNotIn("X-Argus-Catalog", response.headers)
+            original = None
+            for key in ("first-fixture-credential", "second-fixture-credential"):
+                settings = {"enabled": True, "apiKey": key, "baseUrl": "https://api.0-0.pro/v1"}
+                result = self.client.put("/admin/settings/gateway-api-access", headers=auth, json=settings)
+                self.assertEqual(result.status_code, 200)
+                response = self.client.head(path, headers=headers)
+                self.assertEqual(response.status_code, 204)
+                self.assertEqual(response.content, b"")
+                self.assertEqual(response.headers["cache-control"], "private, no-store")
+                self.assertNotIn(key, str(response.headers))
+                scope = response.headers["X-Argus-Catalog"]
+                self.assertRegex(scope, "^[a-f0-9]{32}$")
+                self.assertEqual(self.client.head(path, headers=headers).headers["X-Argus-Catalog"], scope)
+                self.assertNotEqual(scope, original)
+                if original:
+                    query = {"client_version": "0.180.0", "argus_catalog": original}
+                    self.assertEqual(self.client.get(path, params=query, headers=headers).status_code, 403)
+                original = scope
+            self.client.portal.call(self.manager.reserve_session, OTHER, uid)
+            self.client.portal.call(self.manager.bind_runtime, OTHER, "app_other")
+            self.assertNotEqual(scope, self.client.head(path, headers=other).headers["X-Argus-Catalog"])
+            channel = self.client.post(
+                "/me/channels", headers=auth,
+                json={"name": "custom", "apiKey": "custom-fixture-credential", "baseUrl": "https://example.org/v1"},
+            ).json()["channel"]["channelId"]
+            self.assertEqual(self.client.post("/me/channels/" + channel + "/select", headers=auth).status_code, 200)
+            self.assertNotIn("X-Argus-Catalog", self.client.head(path, headers=headers).headers)
+            query = {"client_version": "0.180.0", "argus_catalog": scope}
+            self.assertEqual(self.client.get(path, params=query, headers=headers).status_code, 403)
 
     def test_failed_preflight_releases_only_an_unused_reservation(self):
         uid, headers = self.register()

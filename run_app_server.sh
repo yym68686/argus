@@ -25,4 +25,8 @@ python3 "$scripts/seed_codex_config.py" "$CODEX_HOME" >&2
 python3 "$scripts/codex_log_maintenance.py" "$CODEX_HOME" >&2 || true
 
 cd "$workspace"
+# In the image, bypass the SSH launcher since we already prepared this home.
+if [ -x /opt/codex/bin/codex ]; then
+    exec /opt/codex/bin/codex app-server
+fi
 exec codex app-server

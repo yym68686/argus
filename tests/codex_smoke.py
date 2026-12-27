@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import uvicorn
 from websockets.sync.client import connect
@@ -26,6 +27,18 @@ received = []
 class Model(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        assert url.path == "/v1/codex/models"
+        assert parse_qs(url.query) == {"client_version": [self.server.client_version]}
+        assert self.headers["Authorization"] == "Bearer " + self.server.catalog_key
+        body = json.dumps({"models": [self.server.catalog_model]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-length"])))
@@ -175,6 +188,38 @@ def gw(port):
         server.should_exit = True
         worker.join(6)
         assert not worker.is_alive()
+
+
+def check_catalog(model, base, gport, sid, token, home):
+    """Use a real Codex catalog entry, changing only the fixture identifier."""
+    import httpx
+
+    env = {"HOME": str(home), "PATH": os.environ["PATH"]}
+    bundled = json.loads(subprocess.check_output(["codex", "debug", "models", "--bundled"], env=env))
+    model.client_version = subprocess.check_output(["codex", "--version"], text=True, env=env).split()[-1]
+    entry = next(m for m in bundled["models"] if m["slug"] == "gpt-6.3-astra")
+    upstream = f"http://127.0.0.1:{model.server_port}/v1"
+    headers = {"Authorization": "Bearer " + token}
+
+    def visible_models():
+        with Client(gport, "/ws?session=" + sid, token) as ws:
+            assert init(ws) == sid
+            return [m["id"] for m in rpc(ws, 2, "model/list", {})["data"]]
+
+    with patch.object(g, "ZERO_ZERO_CODEX_CATALOG_BASE_URLS", {upstream}):
+        for channel in ("one", "two"):
+            model.catalog_key = "fixture-credential-" + channel
+            model.catalog_model = {**entry, "slug": "fixture-" + channel}
+            result = httpx.put(
+                base + "/admin/settings/gateway-api-access",
+                headers=headers,
+                json={"enabled": True, "apiKey": model.catalog_key, "baseUrl": upstream},
+            )
+            result.raise_for_status()
+            assert visible_models() == ["fixture-" + channel]
+    models = visible_models()
+    assert "gpt-6.3-astra" in models and "fixture-two" not in models
+    print("OK discovery, key rotation and bundled fallback in a single workspace")
 
 
 def run():
@@ -332,6 +377,9 @@ def run():
                     assert send("verify", n, sessionId=sid, threadId=obj["thread"])["ok"]
                     assert send("chat", n)["duplicate"] and len(received) == n - 1
                 print("Telegram native roundtrip and resume with real Codex succeeded")
+            before = len(received)
+            check_catalog(model, base, gport, sid, token, home)
+            assert len(received) == before and len(apps) == 1
     model.shutdown()
     model.server_close()
 

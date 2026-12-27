@@ -76,6 +76,12 @@ class GatewayProxyRouteTests(unittest.IsolatedAsyncioTestCase):
                 stream=True,
                 timeout=(3, 10),
             )
+            scope = argus_app._catalog_scope("sess_123", manager.resolve_openai_proxy_target_for_session.return_value)
+            scoped = self.make_request(
+                "/openai/v1/models", query=f"argus_catalog={scope}&client_version=0.180.0".encode(), token=token
+            )
+            self.assertEqual(argus_app.openai_codex_models_proxy(scoped).body, metadata)
+            self.assertEqual(get.call_args.kwargs["params"], {"client_version": "0.180.0"})
             upstream.iter_content.return_value = [b'{"data":[{"id":"only-an-id"}]}']
             with self.assertRaises(argus_app.HTTPException) as caught:
                 argus_app.openai_codex_models_proxy(request)
@@ -105,6 +111,8 @@ class GatewayProxyRouteTests(unittest.IsolatedAsyncioTestCase):
                 (token, b"", 400),
                 (token, b"client_version=0.173.0&client_version=0.171.0", 400),
                 (token, b"client_version=0.173.0&url=other", 400),
+                (token, b"argus_catalog=bad&client_version=0.180.0", 400),
+                (token, b"argus_catalog=" + b"a" * 32 + b"&argus_catalog=" + b"a" * 32 + b"&client_version=0.180.0", 400),
                 (token, b"client_version=0.173.0", 404),
             ):
                 with self.subTest(query=query, status=status), self.assertRaises(argus_app.HTTPException) as caught:

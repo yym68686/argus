@@ -134,12 +134,107 @@ trust_level = "trusted"
             self.assertFalse((workspace / ".codex" / "skills").exists())
             self.assertNotIn("mcp_servers", tomllib.loads((workspace / ".codex" / "config.toml").read_text()))
 
-    def test_only_supported_providers_get_catalog_url(self):
-        first = seed.reconcile_config_text("", model="default", proxy_base_url=PROXY)
-        self.assertNotIn("model_catalog_url", first)
-        with_catalog = seed.reconcile_config_text(first, model="default", proxy_base_url=PROXY, catalog=True)
-        self.assertEqual(
-            tomllib.loads(with_catalog)["model_providers"]["OpenAI"]["model_catalog_url"], PROXY + "/models"
-        )
-        without_catalog = seed.reconcile_config_text(with_catalog, model="default", proxy_base_url=PROXY)
-        self.assertEqual(tomllib.loads(first), tomllib.loads(without_catalog))
+    def test_old_workspace_follows_current_channel_without_provisioning_flag(self):
+        def render(text):
+            return seed.reconcile_config_text(text, model="default", proxy_base_url=PROXY)
+
+        def catalog(text):
+            return tomllib.loads(text)["model_providers"]["OpenAI"].get("model_catalog_url")
+
+        with patch.dict(os.environ, {}, clear=True), patch.object(seed, "_discover_catalog", return_value=None) as probe:
+            first = render('model = "keep"\nmodel_reasoning_effort = "xhigh"\n')
+            self.assertIsNone(catalog(first))
+            probe.return_value = PROXY + "/models?argus_catalog=" + "a" * 32
+            upgraded = render(first)
+            self.assertEqual(catalog(upgraded), probe.return_value)
+            self.assertEqual(catalog(render("")), probe.return_value)
+            self.assertEqual(render(upgraded), upgraded)
+            previous = upgraded.replace(probe.return_value, PROXY + "/models")
+            self.assertEqual(catalog(render(previous)), probe.return_value)
+            probe.return_value = PROXY + "/models?argus_catalog=" + "b" * 32
+            rotated = render(upgraded)
+            self.assertEqual(catalog(rotated), probe.return_value)
+            os.environ["ARGUS_CODEX_MODEL_CATALOG"] = "1"  # A stale Pod declaration cannot override the gateway.
+            probe.return_value = None
+            self.assertEqual(tomllib.loads(render(rotated)), tomllib.loads(first))
+
+    def test_explicit_catalogs_and_opt_out_survive_reconciliation(self):
+        with patch.object(seed, "_discover_catalog", side_effect=AssertionError("unexpected lookup")):
+            for text in (
+                'model_catalog_json = "/workspace/models.json"\n',
+                "[features]\napi_key_model_discovery = false\n",
+                '[model_providers.OpenAI]\nname = "Custom"\nenv_key = "MY_KEY"\n',
+                '[model_providers.OpenAI]\nenv_key = "ARGUS_OPENAI_TOKEN"\n'
+                'model_catalog_url = "https://example.org/custom"\n',
+            ):
+                rendered = seed.reconcile_config_text(text, model="m", proxy_base_url=PROXY)
+                self.assertTrue(all(line in rendered.splitlines() for line in text.splitlines()))
+                self.assertNotIn(PROXY + "/models", rendered)
+
+    def test_ssh_refresh_changes_only_the_managed_catalog(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(seed, "_discover_catalog") as probe:
+            home = Path(tmp)
+            path = home / "config.toml"
+
+            def refresh():
+                seed.seed_codex_config(home, proxy_base_url=PROXY, catalog_only=True)
+
+            refresh()
+            self.assertFalse(path.exists())
+            for text in ("", "[features]\n", 'model_provider = "other"\n', 'model = "gpt-5.5"\n' + GENERATED):
+                path.write_text(text)
+                refresh()
+                self.assertEqual(path.read_text(), text)
+            probe.assert_not_called()
+            text = (
+                '[model_providers."OpenAI"] # managed\n'
+                f'base_url = "{PROXY}"\nenv_key = "ARGUS_OPENAI_TOKEN"\n' + GENERATED
+            )
+            path.write_text(text)
+            probe.return_value = PROXY + "/models?argus_catalog=" + "a" * 32
+            refresh()
+            cfg = tomllib.loads(path.read_text())
+            self.assertEqual(cfg["model_providers"]["OpenAI"].pop("model_catalog_url"), probe.return_value)
+            self.assertEqual(cfg, tomllib.loads(text))
+            symlink = home / "other"
+            path.rename(symlink)
+            path.symlink_to(symlink)
+            probe.reset_mock()
+            refresh()
+            self.assertTrue(path.is_symlink())
+            probe.assert_not_called()
+
+    def test_discovery_only_accepts_a_gateway_scope_and_never_follows_redirects(self):
+        with (
+            patch.dict(os.environ, {"ARGUS_OPENAI_TOKEN": "session-only"}, clear=True),
+            patch.object(seed.http.client, "HTTPConnection") as client,
+        ):
+            conn = client.return_value
+            response = conn.getresponse.return_value.__enter__.return_value
+            response.status = 204
+            response.getheader.return_value = "a" * 32
+            self.assertEqual(seed._discover_catalog(PROXY), PROXY + "/models?argus_catalog=" + "a" * 32)
+            conn.request.assert_called_once_with("HEAD", "/openai/v1/models", headers={"Authorization": "Bearer session-only"})
+            response.status = 302
+            self.assertIsNone(seed._discover_catalog(PROXY))
+            self.assertEqual(conn.request.call_count, 2)
+            response.status = 204
+            response.getheader.return_value = "https://other.invalid/"
+            self.assertIsNone(seed._discover_catalog(PROXY))
+            conn.request.side_effect = TimeoutError()
+            self.assertIsNone(seed._discover_catalog(PROXY))
+            self.assertEqual(conn.close.call_count, 4)
+
+    def test_edit_while_checking_catalog_is_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            path = home / "config.toml"
+            path.write_text('model = "initial"\n')
+
+            def edit(_):
+                path.write_text('model = "new"\n')
+                return None
+
+            with patch.object(seed, "_discover_catalog", side_effect=edit):
+                seed.seed_codex_config(home, proxy_base_url=PROXY)
+            self.assertEqual(path.read_text(), 'model = "new"\n')

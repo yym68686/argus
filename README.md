@@ -31,6 +31,10 @@ Use **API settings** on the web or in Telegram's private session menu. Switch am
 
 The registered client is `argus` with the exact callback `https://argus.fugue.pro/api-keys`. Pending PKCE requests live for ten minutes on the single gateway. Restart authorization after a gateway restart. The gateway encrypts new OAuth keys with `ARGUS_STATE_ENCRYPTION_KEY` when configured, otherwise with a domain-separated key derived from `ARGUS_TOKEN`. Keep these secrets stable. Rotating the relevant secret without migrating encrypted state requires reauthorization. The installation identifier also depends on the gateway token, so rotating it may create a new connection.
 
+Managed SSH and gateway launches check the current Session's model channel with `HEAD /openai/v1/models`. For supported 0-0 channels, Codex fetches its native catalog through that gateway using the Session token. The catalog URL changes when the channel or key changes so Codex can separate its caches. Other channels use Codex's bundled list. User-defined providers, custom catalogs and explicit discovery opt-outs are preserved.
+
+After switching providers, restart the remote Codex process or reconnect the workbench once the Session is idle. Existing turns and approval requests stay connected. The gateway resolves inference credentials for each request.
+
 ## Fugue deployment
 
 The [manifest](./fugue.yaml) defines the gateway, PostgreSQL, a runtime image source and the web frontend. For a new deployment, copy the comment-only [.env.fugue.example](./.env.fugue.example) to a private `.env.fugue` and configure the gateway. Pass `--service-env-file gateway=.env.fugue` to Fugue's source import. Keep shared environment settings empty. The manifest points to the example to prevent a CLI fallback to the local Docker `.env`. Keep the runtime's TCP port 7777 private.
@@ -60,11 +64,13 @@ Keep the current database, state directory, signing keys and encryption key. Exi
 
 At startup the new runtime preserves `/workspace/.codex` and user files. It archives an unmodified, known Argus `AGENTS.md` as `.argus-legacy-instructions-<sha256>.md` on the same volume and removes the exact legacy Argus MCP table from the Codex configuration. Modified instructions and user-defined tools remain. Existing threads retain their history. Start a new thread for fresh context.
 
+Deploy the gateway first. Upgrade existing Session images for automatic catalog discovery. The former `ARGUS_CODEX_MODEL_CATALOG` provisioning flag is no longer needed. For a running 0.174.0 workspace awaiting its image upgrade, the new script can refresh just the managed catalog once without restarting the Pod. Run `ssh HOST 'python3 - /workspace/.codex --catalog-only' < scripts/seed_codex_config.py` from this checkout with the Session's managed SSH alias. Reopen Codex to load the result. Until the image upgrade, repeat after switching the channel or rotating its key.
+
 ## Local development and checks
 
 Copy `.env.example` to `.env` for local use only. Run `docker compose up --build` to serve the workbench on localhost:3000 and the gateway on localhost:8080. Creating a real Pod requires a separate Fugue development project, a runtime image and private connectivity between the gateway and Pods. Compose uses its own development volume.
 
-Use Python 3.12 or later and Node 22. Unit tests use temporary local state. The optional smoke test needs Codex CLI 0.174.0 on PATH. It starts a real gateway, TCP bridge and Codex process against local Fugue fixtures and a simulated streaming model, then reopens the saved thread.
+Use Python 3.12 or later and Node 22. Unit tests use temporary local state. The optional smoke test needs Codex CLI 0.180.0 on PATH. It starts a real gateway, TCP bridge and Codex process against local Fugue fixtures and a simulated streaming model, then checks thread recovery, model discovery, key rotation and bundled fallback.
 
 ```bash
 python3 -m pip install -r tests/requirements.txt

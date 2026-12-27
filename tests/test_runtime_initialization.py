@@ -368,6 +368,26 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
         await self.manager._ensure_initialized(self.live)
         self.assertEqual(sum(m["method"] == "initialize" for m in self.writer.messages), 1)
 
+    async def test_channel_change_preserves_clients_turns_and_approvals(self):
+        async def reuse():
+            live, created = await gateway._ensure_live_fugue_session_unlocked(self.live.session_id, allow_create=False)
+            self.assertIs(live, self.live)
+            self.assertFalse(created)
+            self.assertFalse(self.writer.closed)
+
+        with mock.patch.object(gateway, "_current_catalog_scope", return_value="new"):
+            self.live.attached_wss.add("client")
+            await reuse()
+            self.live.attached_wss.clear()
+            self.live.active_threads.add("thread")
+            await reuse()
+            self.live.active_threads.clear()
+            self.live.pending_server_requests["approval"] = "request"
+            await reuse()
+            self.live.pending_server_requests.clear()
+            self.live.catalog_scope = "new"
+            await reuse()
+
     async def test_gateway_opt_in_preserves_other_client_parameters(self):
         params = {
             "clientInfo": {"name": "stable-client", "version": "1"},
