@@ -232,6 +232,50 @@ def check_catalog(model, base, gport, sid, token, home):
     print("OK discovery, key rotation and bundled fallback in a single workspace")
 
 
+def check_forwarded_photo(gport, workspace, bot):
+    # A private forward has a fresh delivery time and an older origin.
+    # Simulate a catalog outage, without replacing the gateway, WS or Codex.
+    script = """
+        import {chat, handler} from "./index.mjs";
+        const [base,workspace,headers] = process.argv.slice(1);
+        const sent = [];
+        const handle = handler({
+          gateway: async body => {
+            const r = await fetch(base+"/internal/telegram", {method:"POST",
+              headers:{...JSON.parse(headers),"Content-Type":"application/json"},body:JSON.stringify(body)});
+            if (!r.ok) throw Object.assign(new Error("gateway"), {status:r.status});
+            return r.json();
+          },
+          wsUrl:base.replace("http:", "ws:")+"/ws",
+          turn:(url,r,text,remember,options) => chat(url,r,text,remember,{...options,workspace}),
+          download:async () => Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"),
+          send:(_, text) => sent.push(text),
+        });
+        await handle({update_id:14,message:{from:{id:12345},chat:{id:12345,type:"private"},date:Math.floor(Date.now()/1000),
+          forward_origin:{type:"user",date:1,sender_user:{id:88}},photo:[{file_id:"photo",width:1,height:1}],caption:"这个图片有什么？"}});
+        if (sent.length!==1 || sent[0]!=="mock model says hello") throw Error("Message not delivered");
+    """
+    manager = g.app.state.manager
+    original = manager._rpc
+
+    async def empty_listing(live, method, params):
+        if method == "model/list":
+            return {"data": []}
+        return await original(live, method, params)
+
+    before = len(received)
+    with patch.object(manager, "_rpc", side_effect=empty_listing):
+        subprocess.run(
+            ["node", "--input-type=module", "-e", script, f"http://127.0.0.1:{gport}", str(workspace), json.dumps(bot)],
+            cwd=P / "apps/telegram-bot", timeout=30, check=True,
+        )
+    assert len(received) == before + 1
+    last = [item for item in received[-1]["input"] if item.get("role") == "user"][-1]
+    assert any(part["type"] == "input_image" for part in last["content"])
+    assert "这个图片有什么？" in json.dumps(last, ensure_ascii=False)
+    print("OK forwarded photo, caption and one reply with empty model list")
+
+
 def check_telegram_media_and_interrupt(model, send, gport, workspace):
     # Exercise the real app-server's fs and localImage inputs. Only the
     # Telegram download and model provider are simulated.
@@ -459,6 +503,20 @@ def run():
                     assert send("chat", n)["duplicate"] and len(received) == n // 2 - 1
                 print("Telegram native Persistent, resume, effort switch and default reset with real Codex succeeded")
                 check_telegram_media_and_interrupt(model, send, gport, workspace)
+                check_forwarded_photo(gport, workspace, bot)
+                # A global model is only a default, and is evaluated against
+                # the actual workspace catalog before starting a web thread.
+                policy = {"order": ["gpt-6.3-astra"], "defaultModel": "gpt-6.3-astra"}
+                endpoint = base + "/admin/settings/models"
+                httpx.put(endpoint, headers=headers, json=policy).raise_for_status()
+                assert send("chat", 15)["model"] == "gpt-6.3-astra"
+                with Client(gport, "/ws?session=" + sid, token) as ws:
+                    assert init(ws) == sid
+                    for n, args in enumerate([{}, {"model": "gpt-5.5"}], 2):
+                        started = rpc(ws, n, "thread/start", {"cwd": str(workspace), **args})
+                        assert started["model"] == args.get("model", "gpt-6.3-astra")
+                httpx.put(endpoint, headers=headers, json={"order": [], "defaultModel": None}).raise_for_status()
+                print("OK platform model defaults and explicit override")
             before = len(received)
             check_catalog(model, base, gport, sid, token, home)
             assert len(received) == before and len(apps) == 1

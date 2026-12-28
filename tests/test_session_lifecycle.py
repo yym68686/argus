@@ -103,6 +103,7 @@ class LifecycleTests(unittest.TestCase):
             "/admin/overview",
             "/admin/settings/gateway-api-access",
             "/admin/settings/telegram-bot-token",
+            "/admin/settings/models",
             "/admin/sessions",
             "/admin/sessions/{session_id}",
             "/admin/usage",
@@ -232,7 +233,13 @@ class LifecycleTests(unittest.TestCase):
                 row["status"] = "deleting"
             rows.append(row)
         with patch.object(gateway, "_fugue_list_argus_sessions_sync", return_value=rows) as inventory:
-            users = self.client.get("/admin/users", headers=auth).json()["users"]
+            data = self.client.get("/admin/users", headers=auth).json()
+            users = data["users"]
+            self.assertEqual(data["sessionTotals"], {
+                "sessionCount": 5,
+                "resourceUsage": {"diskBytes": 40, "cpuMillicores": 8, "memoryBytes": 28},
+                "resourceSamples": {"cpuMillicores": 4, "memoryBytes": 4},
+            })
             inventory.assert_called_once_with(include_usage=True)
             self.assertNotIn("resourceUsage", self.client.get("/admin/users?includeResources=false", headers=auth).text)
             inventory.assert_called_with(include_usage=False)
@@ -691,6 +698,13 @@ class LifecycleTests(unittest.TestCase):
         send("select", sessionId=SID)
         send("new")
         self.assertEqual(send("chat")["effort"], "persistent")
+        with patch.object(self.manager, "_rpc", return_value={"data": []}):
+            fallback = send("chat")
+            self.assertEqual((fallback["model"], fallback["effort"]), (astra["model"], "persistent"))
+            self.assertTrue(fallback["ticket"])
+            send("models", sessionId=SID, status=503)
+            with patch.object(self.manager, "_current_channel_id_for_user_state", return_value="another"):
+                self.assertNotIn("model", send("chat"))
         with patch.object(self.manager, "_current_channel_id_for_user_state", return_value="another"):
             send("select_model", sessionId=SID, choice=selected["defaultChoice"], status=409)
             self.assertEqual(send("chat")["model"], "basic")
@@ -700,6 +714,42 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(refreshed["supportsPersistent"])
         send("select_model", sessionId=SID, choice=refreshed["defaultChoice"])
         self.assertEqual(send("chat")["effort"], "high")
+
+    def test_admin_model_settings_persist_filter_and_respect_owner_selections(self):
+        uid, admin = self.register_and_bind()
+        _, member = self.register("second@example.test")
+        path = "/admin/settings/models"
+        settings = {"order": ["other", "astra", "basic"], "defaultModel": "astra"}
+        self.assertEqual(self.client.put(path, headers=member, json=settings).status_code, 403)
+        self.assertEqual(self.client.get(path + "?sessionId=" + SID, headers=member).status_code, 403)
+        self.assertEqual(self.client.get(path + "?sessionId=" + OTHER, headers=admin).status_code, 404)
+        for invalid in (["one", "one"], ["astra", ""], ["invalid name"], [None], [], ["basic"]):
+            self.assertEqual(self.client.put(path, json={**settings, "order": invalid}, headers=admin).status_code, 400)
+        self.assertEqual(self.client.put(path, headers=admin, json=settings).json(), settings)
+        self.client.portal.call(self.manager._store.load)
+        overview = self.client.get("/admin/overview", headers=admin).json()
+        self.assertEqual(overview["modelSettings"], settings)
+        self.assertEqual([r["id"] for r in overview["modelSources"]], [SID])
+        items = [{"model": m, "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}
+                 for m in ("basic", "next", "astra", "last")]
+        self.enterContext(patch.object(gateway, "_ensure_live_fugue_session", return_value=(SimpleNamespace(catalog_scope=None), False)))
+        self.enterContext(patch.object(self.manager, "_ensure_initialized"))
+        async def rpc(_, method, params):
+            return {"data": items} if method == "model/list" else {"config": {"model": "basic"}}
+        self.enterContext(patch.object(self.manager, "_rpc", side_effect=rpc))
+        self.assertEqual(self.client.get(path + "?sessionId=" + SID, headers=admin).json(),
+                         {"models": ["astra", "basic", "next", "last"]})
+        link = gateway.TelegramLink(42, uid, SID)
+        def models(link):
+            return self.client.portal.call(gateway._telegram_models, self.manager, link, SID, {"action": "chat"})
+        scope, _, result = models(link)
+        self.assertEqual(result["model"], "astra")
+        link.session_models[SID] = {"scope": scope, "model": "next", "effort": "high"}
+        self.assertEqual(models(link)[2]["model"], "next")
+        link.session_models.clear()
+        items.pop(2)
+        self.assertEqual(models(link)[2]["model"], "basic")
+        self.assertEqual(self.client.put(path, headers=admin, json={"order": [], "defaultModel": None}).status_code, 200)
 
     def test_telegram_identity_replay_and_session_ticket(self):
         import hashlib, hmac

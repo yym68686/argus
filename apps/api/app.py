@@ -2081,6 +2081,8 @@ class SessionState:
     gateway_openai_default_source: str = field(default_factory=_gateway_openai_default_source_env)
     telegram_bot_token: Optional[str] = None
     telegram_bot_identity: str = ""
+    model_order: tuple[str, ...] = ()
+    default_model: Optional[str] = None
     gateway_openai_api_key: Optional[str] = None
     gateway_openai_base_url: Optional[str] = None
 
@@ -2195,6 +2197,8 @@ class SessionStore:
             )
             state.telegram_bot_token = meta.get("telegram_bot_token") or None
             state.telegram_bot_identity = meta.get("telegram_bot_identity") or ""
+            state.model_order = tuple(json.loads(meta.get("model_order_json") or "[]"))
+            state.default_model = meta.get("default_model") or None
             for key, value in meta.items():
                 raw["meta", key] = value
             state.gateway_openai_api_key = meta.get("gateway_openai_api_key") or None
@@ -2251,6 +2255,8 @@ class SessionStore:
                     "gateway_openai_base_url": st.gateway_openai_base_url or "",
                     "telegram_bot_token": st.telegram_bot_token or "",
                     "telegram_bot_identity": st.telegram_bot_identity,
+                    "model_order_json": json.dumps(st.model_order),
+                    "default_model": st.default_model or "",
                     "user_limits_json": json.dumps({k: v.to_json() for k, v in st.user_limits.items()}, sort_keys=True),
                 }
 
@@ -5947,14 +5953,20 @@ def _telegram_ws_principal(ws):
     return RequestAuthPrincipal(kind="telegram", user=user)
 
 
-async def _telegram_catalog(manager, sid):
+class CatalogUnavailable(HTTPException):
+    def __init__(self):
+        super().__init__(503, "Codex model catalog unavailable")
+
+
+async def _codex_catalog(manager, sid, *, live=None):
     """Use the same provider and model capabilities as the attached Codex client."""
     if manager._draining:
         raise HTTPException(503, "Gateway rolling deployment")
     manager._active_work += 1
     try:
         async with asyncio.timeout(30):
-            live, _ = await _ensure_live_fugue_session(sid, allow_create=False)
+            if live is None:
+                live, _ = await _ensure_live_fugue_session(sid, allow_create=False)
             if live.catalog_scope != _current_catalog_scope(sid):
                 raise HTTPException(409, "Provider changed")
             await manager._ensure_initialized(live)
@@ -5965,7 +5977,7 @@ async def _telegram_catalog(manager, sid):
             while True:
                 page = await manager._rpc(live, "model/list", {"cursor": cursor, "limit": 100})
                 for item in page["data"]:
-                    model = _normalize_agent_model(item.get("model"))
+                    model = _normalize_agent_model(item.get("model") or item.get("id"))
                     if not model or item.get("hidden"):
                         continue
                     efforts = [
@@ -5984,12 +5996,21 @@ async def _telegram_catalog(manager, sid):
                     raise ValueError("Invalid catalog pagination")
                 seen.add(cursor)
             if not models:
-                raise ValueError("No selectable models")
+                log.warning("Codex returned no selectable models session=%s", sid)
+                raise CatalogUnavailable()
+            native_default = default or next(iter(models))
+            policy = manager._store.state
+            # Keep native order for unranked entries. Never advertise a model
+            # absent from the workspace's provider, even a global default.
+            if policy.model_order:
+                models = {m: models[m] for m in policy.model_order if m in models} | models
+            if policy.default_model in models:
+                return models, policy.default_model, models[policy.default_model][1]
             # Only the model and effort leave the gateway, never the full config.
             config = (await manager._rpc(live, "config/read", {"cwd": "/workspace", "excludeOrigins": True}))["config"]
             model = config.get("model")
             if model not in models:
-                model = default or next(iter(models))
+                model = native_default
             efforts, effort = models[model]
             if config.get("model_reasoning_effort") in efforts:
                 effort = config["model_reasoning_effort"]
@@ -5997,8 +6018,8 @@ async def _telegram_catalog(manager, sid):
     except HTTPException:
         raise
     except Exception as exc:
-        log.warning("Telegram catalog unavailable session=%s error=%s", sid, type(exc).__name__)
-        raise HTTPException(503, "Codex model catalog unavailable") from None
+        log.warning("Codex catalog unavailable session=%s error=%s", sid, type(exc).__name__)
+        raise CatalogUnavailable() from None
     finally:
         manager._active_work -= 1
 
@@ -6012,8 +6033,18 @@ def _telegram_model_scope(manager, uid, sid):
 async def _telegram_models(manager, link, sid, body):
     uid = link.console_user_id
     scope = _telegram_model_scope(manager, uid, sid)
-    catalog, default_model, default_effort = await _telegram_catalog(manager, sid)
     saved = link.session_models.get(sid, {})
+    try:
+        catalog, default_model, default_effort = await _codex_catalog(manager, sid)
+    except CatalogUnavailable:
+        # A catalog outage must not discard a chat. Only reuse an explicit
+        # selection for this same binding, workspace and provider. A successful
+        # catalog that no longer offers the selection still requires reselecting.
+        if body["action"] != "chat":
+            raise
+        if saved.get("scope") == scope and saved.get("model"):
+            return scope, saved, {"model": saved["model"], "effort": saved.get("effort")}
+        return scope, saved, {}
     model, effort = default_model, default_effort
     if saved.get("scope") == scope and saved.get("model"):
         selected, level = saved["model"], saved.get("effort")
@@ -6229,7 +6260,7 @@ async def telegram_bridge(request: Request, body: dict = Body(...)):
     picking = action in ("models", "select_model")
     if picking and (not sid or sid != link.session_id or sid != body.get("sessionId")):
         raise HTTPException(409, "Workspace changed")
-    if picking or (action == "chat" and sid in settings):
+    if picking or (action == "chat" and sid and (sid in settings or manager._store.state.default_model)):
         scope, saved, selection = await _telegram_models(manager, link, sid, body)
         if action == "select_model":
             settings = {**settings, sid: saved}
@@ -6340,8 +6371,14 @@ async def admin_users(request: Request, includeResources: bool = True):
         asyncio.to_thread(app.state.usage_store.summarize_by_user, since_ms=_now_ms() - 86400000),
         _sessions_by_owner(include_usage=includeResources),
     )
+    totals = None
+    if includeResources and grouped is not None:
+        # Include unowned sessions too, independently of user/token filters.
+        rows = [row for group in grouped.values() for row in group]
+        totals = {"sessionCount": len(rows), **_resource_totals(rows)}
     return {
         "ok": True,
+        "sessionTotals": totals,
         "users": [
             _user_summary(manager, user, usage, grouped, includeResources)
             for user in manager._store.state.console_users.values()
@@ -6351,7 +6388,7 @@ async def admin_users(request: Request, includeResources: bool = True):
 
 @app.get("/admin/overview")
 async def admin_overview(request: Request):
-    _http_require_admin(request)
+    principal = _http_require_admin(request)
     manager = app.state.manager
     day, grouped = await asyncio.gather(
         asyncio.to_thread(app.state.usage_store.summarize, since_ms=_now_ms() - 86400000),
@@ -6361,6 +6398,12 @@ async def admin_overview(request: Request):
     return {
         "ok": True,
         "version": ARGUS_VERSION,
+        "modelSettings": {"order": state.model_order, "defaultModel": state.default_model},
+        "modelSources": [
+            {"id": row["sessionId"], "name": row.get("name") or row["sessionId"]}
+            for row in (grouped or {}).get(principal.user_id, [])
+            if principal.user_id and row.get("status") not in ("disabled", "delete_failed")
+        ],
         "totals": {
             "userCount": len(state.console_users),
             "sessionCount": sum(map(len, grouped.values())) if grouped is not None else None,
@@ -6378,6 +6421,40 @@ async def my_usage(request: Request):
         app.state.usage_store.summarize, owner_user_id=user_id, since_ms=_now_ms() - 86400000
     )
     return {"ok": True, "summary": summary}
+
+
+@app.get("/admin/settings/models")
+async def admin_model_catalog(request: Request, sessionId: str):
+    user = _http_require_admin(request)
+    manager = app.state.manager
+    sid = _normalize_runtime_session_id(sessionId)
+    if not sid or not manager.can_user_access_session(user_id=user.user_id, session_id=sid) or manager.session_deletion_pending(sid):
+        raise HTTPException(404, "Workspace unavailable")
+    catalog, _, _ = await _codex_catalog(manager, sid)
+    return {"models": list(catalog)}
+
+
+@app.put("/admin/settings/models")
+async def admin_model_settings(request: Request, body: dict = Body(...)):
+    _http_require_admin(request)
+    order = body.get("order")
+    default = body.get("defaultModel")
+    if (
+        set(body) != {"order", "defaultModel"}
+        or not isinstance(order, list)
+        or len(order) > 500
+        or any(not isinstance(m, str) or not m or m != _normalize_agent_model(m) for m in order)
+        or len(set(order)) != len(order)
+        or (default is not None and default not in order)
+    ):
+        raise HTTPException(400, "Invalid model settings")
+
+    def save(st):
+        st.model_order = tuple(order)
+        st.default_model = default
+
+    await app.state.manager._store.update(save)
+    return {"order": order, "defaultModel": default}
 
 
 def _admin_target(request: Request, user_id: int):
@@ -8887,6 +8964,21 @@ async def ws_proxy(ws: WebSocket):
                 if not live.accept_server_reply(ws, rid):
                     continue
             elif "id" in msg:
+                # Defaults apply to new console threads. Keep resumed threads
+                # and explicit client choices intact.
+                if method == "thread/start" and principal.kind == "console_session" and manager._store.state.default_model:
+                    params = msg.get("params")
+                    if isinstance(params, dict) and not params.get("model"):
+                        try:
+                            models, _, _ = await _codex_catalog(manager, sid, live=live)
+                        except CatalogUnavailable:
+                            models = {}
+                        except HTTPException as exc:
+                            await ws.send_json(_jsonrpc_error(request_id=msg["id"], code=-32000, message=exc.detail))
+                            continue
+                        default = manager._store.state.default_model
+                        if default in models:
+                            params["model"] = default
                 upstream_id = await live.reserve_upstream_id(ws, msg["id"])
                 msg["id"] = upstream_id
                 params = msg.get("params")

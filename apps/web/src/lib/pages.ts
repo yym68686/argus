@@ -10,7 +10,7 @@ export const workspace: NavItem[] = [
   { href: "/api-keys", label: "API settings", icon: KeyRound },
 ];
 export const administration: NavItem[] = [
-  { href: "/usage", label: "Usage", icon: AreaChart },
+  { href: "/usage", label: "Platform overview", icon: AreaChart },
   { href: "/session-fleet", label: "All sessions", icon: Server },
   { href: "/users", label: "Users", icon: Users },
   { href: "/settings", label: "Settings", icon: Settings2 },

@@ -578,3 +578,77 @@ test("admin API settings handle loading errors and keep drafts isolated on narro
     await expect(dialog).toHaveCount(0);
   }
 });
+
+test("platform overview always shows all sessions independently of usage filters", async ({ page }) => {
+  const { errors } = await setup(page);
+  let available = true;
+  await page.route("**/admin/users", route => route.fulfill({ json: {
+    users: [{userId: 45, email: "one@example.org", usage24h: { totalTokens: 1 }}],
+    sessionTotals: available ? { sessionCount: 14, resourceUsage: { cpuMillicores: 0, memoryBytes: 1024 ** 3, diskBytes: 9 * 1024 ** 3 },
+      resourceSamples: { cpuMillicores: 13 } } : null,
+  } }));
+  await page.goto("/usage");
+  const stats = page.getByRole("region", { name: "Current session resources" });
+  await expect(page.getByRole("heading", { name: "Platform overview", exact: true })).toBeVisible();
+  await expect(stats).toContainText("0 mCPU");
+  await expect(stats).toContainText("Measured 13 of 14 sessions");
+  await expect(stats).toContainText("9 GiB");
+  await page.getByRole("button", { name: /one@example.org/ }).click();
+  await expect(page.getByRole("button", {name:"All users"})).toBeVisible();
+  await expect(stats).toContainText("Measured 13 of 14 sessions");
+  await expect(stats).toContainText("1 GiB");
+  available = false;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(stats).toContainText("No measurement");
+  await expect(stats).not.toContainText("0 mCPU");
+  await expect(page.getByRole("heading", { name: "Recent calls" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("admin can import, reorder, choose a default, retry and clear model priorities", async ({ page }) => {
+  const { errors } = await setup(page);
+  let saved: { order: string[]; defaultModel: string | null } = { order: ["first"], defaultModel: null };
+  let tries = 0;
+  await page.route("**/admin/overview", route => route.fulfill({ json: {
+    ok: true, totals: { userCount: 1, sessionCount: 1 }, usage24h: { totalTokens: 0 },
+    modelSettings: saved, modelSources: [{ id: "123456789abc", name: "Demo" }],
+  } }));
+  await page.route("**/admin/settings/models*", route => {
+    const request = route.request();
+    if (request.method() === "GET") {
+      expect(new URL(request.url()).searchParams.get("sessionId")).toBe("123456789abc");
+      return route.fulfill({ json: { models: ["first", "second", "third"] } });
+    }
+    if (!tries++) return route.fulfill({ status: 503, json: { detail: "Unavailable" } });
+    saved = request.postDataJSON();
+    return route.fulfill({ json: saved });
+  });
+  await page.goto("/settings");
+  const button = (name: string) => page.getByRole("button", {name, exact: true});
+  await button("Import models").click();
+  await button("Move third to top").focus();
+  await page.keyboard.press("Enter");
+  await button("Move first down").click();
+  await page.getByLabel("Model ID").fill("vendor/four");
+  await button("Add model").click();
+  await page.getByRole("combobox", { name: "Global default model" }).selectOption("third");
+  await button("Save model settings").click();
+  await expect(page.getByText(/Could not save model settings/)).toBeVisible();
+  await button("Save model settings").click();
+  await expect(button("Save model settings")).toBeDisabled();
+  await expect.poll(() => saved).toEqual({ order: ["third", "second", "first", "vendor/four"], defaultModel: "third" });
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.addInitScript(() => {
+    localStorage.setItem("argus-theme", "light");
+    localStorage.setItem("argus-language", "zh-CN");
+  });
+  await page.reload();
+  const list = page.getByRole("list", { name: "Telegram 模型顺序" });
+  await expect(list.getByRole("listitem").first()).toContainText("third");
+  await button("移出列表 third").click();
+  await expect(page.getByRole("combobox", { name: "全局默认模型" })).toHaveValue("");
+  await button("保存模型设置").click();
+  await expect.poll(() => saved.defaultModel).toBeNull();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  expect(errors).toEqual([]);
+});

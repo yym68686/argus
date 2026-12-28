@@ -94,7 +94,9 @@ export async function chat(base, { ticket, sessionId, threadId, model, effort },
     await attached.promise;
     await rpc("initialize", { clientInfo: { name: "argus_telegram", version: "1.0.0" } });
     ws.send(JSON.stringify({ method: "initialized" }));
-    const setup = threadId ? await rpc("thread/resume", { threadId, model })
+    // Codex keeps the history. Loading it into the bot can exceed the JSONL
+    // limit before a new message (or its attachments) even reaches the turn.
+    const setup = threadId ? await rpc("thread/resume", { threadId, model, excludeTurns: true })
       : await rpc("thread/start", { cwd: workspace, approvalPolicy: "never", sandbox: "danger-full-access", model });
     const id = setup?.thread?.id;
     if (!id || (threadId && threadId !== id)) throw new Error("thread");
@@ -541,7 +543,11 @@ export function handler({ gateway, send, edit, answer, startTyping, download, bo
         console.warn("Telegram delivery failed", e.method, e.status || e.code || "network");
         return;
       }
-      console.warn("Telegram request failed", stage, e.status || e.cause?.code || "failed");
+      const reason = ["disconnect", "transport", "protocol", "timeout", "turn", "thread/resume", "turn/start"]
+        .includes(e.message) ? e.message : "failed";
+      console.warn("Telegram request failed", stage, e.status || e.cause?.code || reason);
+      if (stage === "chat" && e.status === 503)
+        return await show("工作区暂时不可用，消息尚未提交。请稍后重试。");
       if (e.status === 412) return await show("模型或思考级别已不可用，请在会话菜单重新选择。");
       if ((stage === "models" || stage === "select_model") && e.status !== 409 && e.status !== 403) {
         return await show("暂时无法读取可用模型，请检查工作区和 API 设置后重试。", back);

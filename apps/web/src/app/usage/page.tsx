@@ -1,8 +1,9 @@
 "use client";
 
-import { translateNow, useT } from "@/lib/i18n";
+import { translateNow, useLocale, useT } from "@/lib/i18n";
 import React from "react";
-import { Activity, CircleAlert, CircleDollarSign, Coins, ListFilter, RefreshCw, Users } from "lucide-react";
+import { Activity, CircleAlert, CircleDollarSign, Coins, Cpu, HardDrive, ListFilter, MemoryStick, RefreshCw, Server, Users } from "lucide-react";
+import { measurement } from "@/components/argus-ui/resource-usage";
 import { RecentCalls, TokenUsage } from "@/components/argus-ui/activity";
 
 import { useAuth } from "@/components/admin-gate";
@@ -12,6 +13,7 @@ import { Button, Input, Select } from "@/components/argus-ui/controls";
 import {
   type AdminUsageResponse,
   type AdminUserSummary,
+  type AdminUsersResponse,
   fetchAdminUsage,
   fetchAdminUsers,
 } from "@/lib/admin";
@@ -51,6 +53,8 @@ export default function UsagePage() {
 function AdminUsagePage() {
   const [wsUrl] = useGatewayWsUrlState();
   const t = useT();
+  const locale = useLocale();
+  const [totals, setTotals] = React.useState<AdminUsersResponse["sessionTotals"]>(null);
   const [users, setUsers] = React.useState<AdminUserSummary[]>([]);
   const [usage, setUsage] = React.useState<AdminUsageResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -71,11 +75,12 @@ function AdminUsagePage() {
     if (filters.selectedUserId) params.set("user_id", filters.selectedUserId);
 
     const [usersResult, usageResult] = await Promise.allSettled([
-      fetchAdminUsers(wsUrl, false),
+      fetchAdminUsers(wsUrl),
       fetchAdminUsage(wsUrl, params),
     ]);
 
     if (!current()) return;
+    setTotals(usersResult.status === "fulfilled" ? usersResult.value.sessionTotals : null);
     if (usersResult.status === "fulfilled") {
       setUsers(usersResult.value.users ?? []);
     } else {
@@ -129,11 +134,29 @@ function AdminUsagePage() {
   const windowLabel = Number(filters.hours) ? t("Last {0}h", Number(filters.hours)) : t("All time");
   const appliedLabel = selectedUserLabel || (filters.selectedUserId ? "ID " + filters.selectedUserId : t("All users"));
   return (
-    <ConsoleShell title={t("Usage")} subtitle={appliedLabel + " · " + windowLabel} actions={
+    <ConsoleShell title={t("Platform overview")} actions={
       <Button variant="secondary" disabled={loading} onClick={() => setFilters({ ...filters })}>
         <RefreshCw className={cn(loading && "motion-safe:animate-spin")} /> {t("Refresh")}
       </Button>
     }>
+      <MetricsSection title="Current session resources">
+        <Stat loading={loading} label="All sessions" icon={<Server />} tone="primary"
+          value={totals ? formatInt(totals.sessionCount) : "—"} hint={t("Platform-wide · current")} />
+        {([
+          ["cpuMillicores", "CPU", Cpu],
+          ["memoryBytes", "Memory", MemoryStick],
+          ["diskBytes", "Disk", HardDrive],
+        ] as const).map(([key, label, Icon]) => {
+          const count = totals?.resourceSamples?.[key] ?? totals?.sessionCount;
+          return <Stat key={key} loading={loading} label={label} icon={<Icon />}
+            value={totals ? measurement(totals, key, locale) : "—"}
+            hint={totals && count != null ? t("Measured {0} of {1} sessions", count, totals.sessionCount) : t("No measurement")} />;
+        })}
+      </MetricsSection>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="font-semibold">{t("Usage")}</h2>
+        <span className="text-sm text-muted-foreground">{appliedLabel} · {windowLabel}</span>
+      </div>
       <form className="panel grid min-w-0 grid-cols-2 items-end gap-3 p-4 @3xl:grid-cols-[minmax(0,1fr)_7.5rem_7rem_auto] @3xl:gap-5 @3xl:p-5"
         onSubmit={(event) => {
           event.preventDefault();

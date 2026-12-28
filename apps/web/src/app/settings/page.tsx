@@ -25,6 +25,7 @@ import {
 import { formatInt, formatSessionCount } from "@/lib/format";
 import { gatewayFetchJson, useGatewayWsUrlState } from "@/lib/gateway";
 import { cn } from "@/lib/utils";
+import { ModelPreferences } from "./model-settings";
 
 interface GatewayHealth {
   ok?: boolean;
@@ -224,6 +225,9 @@ function AdminSettingsPage() {
               </Disclosure>
             </>}
           </ContentSection>
+          {overview?.modelSettings && <ModelPreferences key={wsUrl + JSON.stringify(overview.modelSettings)}
+            wsUrl={wsUrl} saved={overview.modelSettings} sources={overview.modelSources ?? []}
+            onSave={modelSettings => setOverview(prev => prev && { ...prev, modelSettings })} />}
           <ContentSection title="Telegram Bot" icon={<Send />} contentClassName="@container grid gap-5"
             action={telegramBotToken && <Badge tone={telegramBotToken.configured ? "success" : "default"}>
               {telegramBotToken.configured ? t("Configured") : t("Not configured")}

@@ -92,6 +92,7 @@ for (const resume of [false, true])
         const { id, method, params } = JSON.parse(data);
         calls.push(method);
         if (method === "initialized") return;
+        if (method === "thread/resume") assert.equal(params.excludeTurns, true);
         if (method === "turn/start") {
           assert.equal(params.model, "gpt-6.3-astra");
           assert.equal(params.effort, resume ? "persistent" : "high");
@@ -791,7 +792,10 @@ test("private single file, photo captions and slash-like captions pass through w
       return "ok";
     },
   });
-  await handle(update(1, { photo, caption: "这个图片有什么？" }));
+  await handle(update(1, {
+    photo, caption: "这个图片有什么？",
+    forward_origin: { type: "user", date: 1, sender_user: { id: 31 } },
+  }));
   await handle(update(2, { document: documentItem, caption: "/cancel" }));
   await handle(update(3, { document: documentItem }));
   assert.deepEqual(seen, [["这个图片有什么？", 1], ["/cancel", 2], ["", 3]]);

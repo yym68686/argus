@@ -88,9 +88,16 @@ export interface AdminUserSummary extends ResourceReadings {
   developerApiKeyCount: number;
 }
 
+export interface ModelSettings {
+  order: string[];
+  defaultModel: string | null;
+}
+
 export interface AdminOverviewResponse {
   ok: true;
   version: string;
+  modelSettings?: ModelSettings;
+  modelSources?: { id: string; name: string }[];
   totals: {
     userCount: number;
     sessionCount: number | null;
@@ -138,6 +145,7 @@ export interface TelegramBotTokenSettingsResponse {
 export interface AdminUsersResponse {
   ok: true;
   users: AdminUserSummary[];
+  sessionTotals?: (ResourceReadings & { sessionCount: number }) | null;
 }
 
 export interface UsageEventEntry {

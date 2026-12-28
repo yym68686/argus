@@ -13,7 +13,7 @@ const metrics = [
   { key: "memoryBytes", label: "Memory" },
 ] as const;
 
-function measurement(row: Row, key: typeof metrics[number]["key"], locale: string) {
+export function measurement(row: Row, key: typeof metrics[number]["key"], locale: string) {
   const value = row.resourceUsage?.[key];
   if (value == null || !Number.isFinite(value) || value < 0) return "—";
   if (key === "cpuMillicores") return `${formatInt(value)} mCPU`;
