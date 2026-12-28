@@ -19,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections import Counter, deque
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
@@ -5414,10 +5414,10 @@ def _get_manager_or_500() -> SessionManager:
     return app.state.manager
 
 
-async def _list_managed_sessions(*, deletions_only: bool = False):
+async def _list_managed_sessions(*, deletions_only: bool = False, include_usage: bool = False):
     manager = app.state.manager
     # Polling a committed deletion only needs the gateway's durable state.
-    rows = [] if deletions_only else await asyncio.to_thread(_fugue_list_argus_sessions_sync)
+    rows = [] if deletions_only else await asyncio.to_thread(_fugue_list_argus_sessions_sync, include_usage=include_usage)
     state = manager._store.state
     # A replacement with the same session name must not hide a pinned job
     # or make the client report its original application's deletion as done.
@@ -6272,7 +6272,7 @@ async def admin_sessions(request: Request, deletionsOnly: bool = False):
     return {
         "sessions": [
             {**row, "ownerUserId": manager.get_owner_user_id_for_session(row["sessionId"])}
-            for row in await _list_managed_sessions(deletions_only=deletionsOnly)
+            for row in await _list_managed_sessions(deletions_only=deletionsOnly, include_usage=True)
         ]
     }
 
@@ -6282,22 +6282,37 @@ async def admin_delete_session(session_id: str, request: Request):
     return await _delete_session(session_id, request, admin=True)
 
 
-async def _session_counts_by_owner() -> Optional[Counter[Optional[int]]]:
+async def _sessions_by_owner(*, include_usage: bool = False):
     # Use the same pinned identities and visibility rules as the session directory.
     # A missing inventory must not turn every user's count into a misleading zero.
     try:
-        rows = await asyncio.wait_for(_list_managed_sessions(), timeout=5)
+        rows = await asyncio.wait_for(_list_managed_sessions(include_usage=include_usage), timeout=5)
     except (RuntimeError, asyncio.TimeoutError) as exc:
         log.warning("Session counts unavailable: %s", type(exc).__name__)
         return None
     manager = app.state.manager
-    return Counter(
-        manager.get_owner_user_id_for_session(row["sessionId"]) for row in rows if row.get("status") != "deleting"
-    )
+    grouped = {}
+    for row in rows:
+        if row.get("status") != "deleting":
+            owner = manager.get_owner_user_id_for_session(row["sessionId"])
+            grouped.setdefault(owner, []).append(row)
+    return grouped
 
 
-def _user_summary(manager, user, usage, counts):
+def _resource_totals(rows):
+    totals, samples = {}, {}
+    for key in ("diskBytes", "cpuMillicores", "memoryBytes"):
+        values = [r["resourceUsage"][key] for r in rows if key in r.get("resourceUsage", {})]
+        if values or not rows:
+            totals[key] = sum(values)
+        if len(values) < len(rows):
+            samples[key] = len(values)
+    return {"resourceUsage": totals, "resourceSamples": samples}
+
+
+def _user_summary(manager, user, usage, grouped, include_usage):
     uid = user.user_id
+    sessions = grouped.get(uid, []) if grouped is not None else None
     limits = manager._store.state.user_limits.get(str(uid)) or PersistedUserLimits()
     state = manager._get_user_channel_state_for_user(user_id=uid)
     link = _user_link(uid)
@@ -6306,7 +6321,8 @@ def _user_summary(manager, user, usage, counts):
         "banned": limits.banned,
         "maxSessions": limits.max_agents,
         "defaultMaxSessions": _developer_max_managed_sessions(),
-        "sessionCount": counts[uid] if counts is not None else None,
+        "sessionCount": len(sessions) if sessions is not None else None,
+        **(_resource_totals(sessions) if include_usage and sessions is not None else {}),
         "gatewayAccess": manager._builtin_channel_access_override_for_user_state(
             user_state=state, channel_id=CHANNEL_ID_GATEWAY
         )
@@ -6317,16 +6333,19 @@ def _user_summary(manager, user, usage, counts):
 
 
 @app.get("/admin/users")
-async def admin_users(request: Request):
+async def admin_users(request: Request, includeResources: bool = True):
     _http_require_admin(request)
     manager = app.state.manager
-    usage, counts = await asyncio.gather(
+    usage, grouped = await asyncio.gather(
         asyncio.to_thread(app.state.usage_store.summarize_by_user, since_ms=_now_ms() - 86400000),
-        _session_counts_by_owner(),
+        _sessions_by_owner(include_usage=includeResources),
     )
     return {
         "ok": True,
-        "users": [_user_summary(manager, user, usage, counts) for user in manager._store.state.console_users.values()],
+        "users": [
+            _user_summary(manager, user, usage, grouped, includeResources)
+            for user in manager._store.state.console_users.values()
+        ],
     }
 
 
@@ -6334,9 +6353,9 @@ async def admin_users(request: Request):
 async def admin_overview(request: Request):
     _http_require_admin(request)
     manager = app.state.manager
-    day, counts = await asyncio.gather(
+    day, grouped = await asyncio.gather(
         asyncio.to_thread(app.state.usage_store.summarize, since_ms=_now_ms() - 86400000),
-        _session_counts_by_owner(),
+        _sessions_by_owner(),
     )
     state = manager._store.state
     return {
@@ -6344,7 +6363,7 @@ async def admin_overview(request: Request):
         "version": ARGUS_VERSION,
         "totals": {
             "userCount": len(state.console_users),
-            "sessionCount": counts.total() if counts is not None else None,
+            "sessionCount": sum(map(len, grouped.values())) if grouped is not None else None,
             "channelCount": len(CHANNEL_IDS_BUILTIN)
             + sum(len(s.custom_channels) for s in state.user_channels.values()),
         },
@@ -7623,7 +7642,7 @@ def _fugue_build_runtime_env(cfg: FugueProvisionConfig, session_id: str) -> dict
     return env
 
 
-def _fugue_list_apps_sync(cfg: FugueProvisionConfig) -> list[dict[str, Any]]:
+def _fugue_list_apps_sync(cfg: FugueProvisionConfig, *, include_usage: bool = False) -> list[dict[str, Any]]:
     payload = _fugue_request_json_sync(
         cfg,
         "GET",
@@ -7631,7 +7650,7 @@ def _fugue_list_apps_sync(cfg: FugueProvisionConfig) -> list[dict[str, Any]]:
         params={
             "project_id": cfg.project_id,
             "include_live_status": "false",
-            "include_resource_usage": "false",
+            "include_resource_usage": "true" if include_usage else "false",
             **({"tenant_id": cfg.tenant_id} if cfg.tenant_id else {}),
         },
         expected_statuses=(200,),
@@ -8419,11 +8438,11 @@ def _fugue_session_record_from_app(session_id: str, app_data: dict[str, Any]) ->
     }
 
 
-def _fugue_list_argus_sessions_sync() -> list[dict[str, Any]]:
+def _fugue_list_argus_sessions_sync(*, include_usage: bool = False) -> list[dict[str, Any]]:
     cfg = _fugue_cfg()
     best_app_by_session_id: dict[str, dict[str, Any]] = {}
     out: list[dict[str, Any]] = []
-    for app_data in _fugue_list_apps_sync(cfg):
+    for app_data in _fugue_list_apps_sync(cfg, include_usage=include_usage):
         if str(app_data.get("project_id") or "").strip() != cfg.project_id:
             continue
         sid = _fugue_extract_session_id_from_app_name(cfg.app_name_prefix, app_data.get("name"))
@@ -8436,7 +8455,21 @@ def _fugue_list_argus_sessions_sync() -> list[dict[str, Any]]:
         if _fugue_session_app_sort_key(cfg, sid, app_data) > _fugue_session_app_sort_key(cfg, sid, current_best):
             best_app_by_session_id[sid] = app_data
     for sid, app_data in best_app_by_session_id.items():
-        out.append(_fugue_session_record_from_app(sid, app_data))
+        row = _fugue_session_record_from_app(sid, app_data)
+        usage = app_data.get("current_resource_usage")
+        if include_usage and isinstance(usage, dict):
+            # Keep measurements on the selected app. Capacity and ephemeral
+            # storage are not the workspace's used bytes. Missing is not zero.
+            row["resourceUsage"] = {
+                key: value
+                for key, value in (
+                    ("diskBytes", usage.get("persistent_storage_used_bytes")),
+                    ("cpuMillicores", usage.get("cpu_millicores")),
+                    ("memoryBytes", usage.get("memory_bytes")),
+                )
+                if type(value) is int and value >= 0
+            }
+        out.append(row)
     out.sort(key=lambda item: str(item.get("name") or ""))
     return out
 

@@ -213,7 +213,7 @@ test("Telegram menu scopes and inline controls offer one command-free workflow",
   for (const entry of calls.slice(0, 4))
     assert.deepEqual(
       entry.args.commands.map((c) => c.command),
-      ["menu"],
+      ["menu", "cancel"],
     );
   assert.equal(calls.at(-1).method, "setChatMenuButton");
   const sessions = [
@@ -259,7 +259,7 @@ test("Telegram menu scopes and inline controls offer one command-free workflow",
     expectedUpdateId: 94,
   });
   await handle(tap(named("使用说明"), 96));
-  assert.doesNotMatch(panel().text, /\//);
+  assert.match(panel().text, /\/cancel/);
   await handle(tap(named("返回"), 97));
   await handle(tap(named("刷新"), 98));
   assert.equal(calls.filter((c) => c.method === "answerCallbackQuery").length, 9);
@@ -606,4 +606,262 @@ test("failed and duplicate turns leave no typing timer, placeholders or buttons"
   assert.deepEqual(sent.map(([method]) => method), ["sendChatAction", "sendMessage"]);
   assert.ok(!("reply_markup" in sent[1][1]));
   assert.match(sent[1][1].text, /原对话无法恢复/);
+});
+
+function update(id, message = {}, user = 1) {
+  return { update_id: id, message: { message_id: id, chat: { id: user, type: "private" }, from: { id: user }, ...message } };
+}
+
+async function mockRuntime(t, onRequest) {
+  const srv = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(srv, "listening");
+  t.after(() => {
+    for (const ws of srv.clients) ws.terminate();
+    srv.close();
+  });
+  srv.on("connection", (ws) => {
+    const emit = (msg) => ws.send(JSON.stringify(msg));
+    emit({ method: "argus/session", params: { attached: true, id: "abc" } });
+    ws.on("message", (raw) => {
+      const req = JSON.parse(raw);
+      if (req.method === "initialized") return;
+      if (["initialize", "thread/start", "thread/resume"].includes(req.method))
+        return emit({ id: req.id, result: { thread: { id: "same" } } });
+      onRequest(req, emit);
+    });
+  });
+  return "ws://127.0.0.1:" + srv.address().port + "/ws";
+}
+
+const ticket = { ticket: "one", sessionId: "abc", threadId: "same", effort: "persistent" };
+const finishTurn = (status, id = "mine") => ({
+  method: "turn/completed", params: { threadId: "same", turn: { id, status,
+    items: [{ type: "agentMessage", text: "full answer", id: "m" }] } },
+});
+
+for (const early of [false, true]) {
+  test("cancel interrupts only our exact turn " + (early ? "before" : "after") + " turn/start acknowledgement",
+    { timeout: 5000 }, async (t) => {
+      const started = Promise.withResolvers(), requested = Promise.withResolvers();
+      const sent = [], interrupts = [];
+      let stopped = false;
+      const wsUrl = await mockRuntime(t, ({ id, method, params }, emit) => {
+        if (method === "turn/start") {
+          emit(finishTurn("interrupted", "other"));
+          const ack = () => emit({ id, result: { turn: { id: "mine" } } });
+          if (!early) ack();
+          started.resolve(ack);
+        } else {
+          assert.equal(method, "turn/interrupt");
+          interrupts.push(params);
+          emit({ id, result: {} });
+          emit(finishTurn("interrupted", "other"));
+          requested.resolve(emit);
+        }
+      });
+      const handle = handler({
+        wsUrl, startTyping: () => () => { stopped = true; },
+        gateway: async (req) => {
+          assert.equal(req.updateId, 55);
+          if (req.action === "chat") return ticket;
+          assert.equal(req.action, "verify");
+          assert.equal(req.threadId, "same");
+          return { ok: true };
+        },
+        send: async (id, text, markup) => {
+          assert.equal(markup, undefined);
+          sent.push([id, text]);
+        },
+      });
+      const job = handle(privateUpdate);
+      const ack = await started.promise;
+      await handle(update(54, { text: "/cancel" }));
+      await handle(update(56, { text: "/cancel" }, 2));
+      await handle(update(57, { text: "/cancel", date: 1 }));
+      await handle(update(58, { text: "/cancel@argus_bot" }));
+      await handle(update(59, { text: "/cancel" }));
+      if (early) ack();
+      const emit = await requested.promise;
+      assert.deepEqual(interrupts, [{ threadId: "same", turnId: "mine" }]);
+      assert.deepEqual(sent, [[2, "当前没有正在生成的回复。"]]);
+      emit(finishTurn("interrupted"));
+      await job;
+      assert.ok(stopped);
+      assert.deepEqual(sent[1], [1, "已停止当前回复。"]);
+      await handle(update(60, { text: "/cancel" }));
+      assert.equal(sent[2][1], "当前没有正在生成的回复。");
+    });
+}
+
+test("a changed binding prevents interrupt and the bot never claims success", { timeout: 4000 }, async (t) => {
+  const start = Promise.withResolvers(), sent = [];
+  const wsUrl = await mockRuntime(t, ({ method, id }, emit) => {
+    assert.equal(method, "turn/start");
+    emit({ id, result: { turn: { id: "mine" } } });
+    start.resolve();
+  });
+  const handle = handler({ wsUrl, send: async (_, text) => sent.push(text),
+    gateway: async ({ action }) => action === "chat" ? ticket : { ok: false } });
+  const job = handle(privateUpdate);
+  await start.promise;
+  await handle(update(56, { text: "/cancel" }));
+  await job;
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /未能确认中断/);
+});
+
+test("cancelling before attach or while collecting a media group never starts inference", async () => {
+  const sent = [], req = Promise.withResolvers();
+  const handle = handler({
+    gateway: () => req.promise,
+    turn: () => assert.fail("inference"),
+    send: (_, text) => sent.push(text),
+  });
+  const job = handle(privateUpdate);
+  await handle(update(56, { text: "/cancel" }));
+  req.resolve(ticket);
+  await job;
+  const album = handle(update(57, { media_group_id: "42", document: { file_id: "file" } }));
+  await handle(update(58, { text: "/cancel" }));
+  await album;
+  assert.deepEqual(sent, ["已停止当前回复。", "已停止当前回复。"]);
+});
+
+const photo = [{ width: 90, height: 80, file_id: "thumb" }, { width: 500, height: 600, file_id: "full" }];
+const jpeg = Buffer.from("ffd8ffe0123456", "hex");
+const documentItem = { file_name: "../说明\n.txt", file_id: "doc" };
+
+test("album across updates becomes one verified turn with images, files and all captions in message order",
+  { timeout: 6000 }, async (t) => {
+    const writes = [], turns = [], requests = [], sent = [];
+    const wsUrl = await mockRuntime(t, ({ method, params, id }, emit) => {
+      if (method === "turn/start") {
+        turns.push(params);
+        emit({ id, result: { turn: { id: "mine" } } });
+        return emit(finishTurn("completed"));
+      }
+      writes.push({ method, params });
+      emit({ id, result: {} });
+    });
+    const handle = handler({
+      wsUrl,
+      gateway: async (req) => {
+        requests.push(req.action);
+        return req.action === "chat" ? { ...ticket, threadId: null } : { ok: true };
+      },
+      send: (id, text, markup) => sent.push([id, text, markup]),
+      download: async (item) => {
+        assert.notEqual(item.file_id, "thumb");
+        return item.file_id === "full" ? jpeg : Buffer.from("doc");
+      },
+    });
+    const push = (id, item) => handle(update(id, { media_group_id: "g", ...item }));
+    const job = push(4, { document: documentItem, caption: "third" });
+    await push(2, { photo, caption: "question" });
+    await push(3, { photo });
+    await push(3, { photo });
+    await push(5, { document: documentItem });
+    await job;
+    assert.deepEqual(sent, [[1, "full answer", undefined]]);
+    assert.deepEqual(requests, ["chat", "remember", ...Array(6).fill("verify")]);
+    assert.equal(writes.length, 5);
+    assert.equal(writes[0].method, "fs/createDirectory");
+    const dir = writes[0].params.path;
+    assert.match(dir, /^\/workspace\/telegram-[\da-f-]+$/);
+    const paths = writes.slice(1).map((w) => w.params.path);
+    assert.equal(new Set(paths).size, 4);
+    for (const p of paths) {
+      assert.ok(p.startsWith(dir + "/"));
+      assert.doesNotMatch(p.slice(dir.length + 1), /[\/\n]/);
+    }
+    assert.equal(writes[1].params.dataBase64, jpeg.toString("base64"));
+    assert.equal(turns.length, 1);
+    assert.deepEqual(turns[0].input[0], { type: "text", text: "question\n\nthird" });
+    assert.ok(turns[0].input[1].text.endsWith(paths.join("\n")));
+    assert.deepEqual(turns[0].input.slice(2), paths.slice(0, 2).map((path) => ({ type: "localImage", path })));
+  });
+
+test("private single file, photo captions and slash-like captions pass through without command parsing", async () => {
+  const seen = [];
+  const handle = handler({
+    gateway: async ({ action }) => action === "chat" ? ticket : { ok: true },
+    send: () => {},
+    turn: async (_url, _ticket, text, _remember, { messages }) => {
+      seen.push([text, messages[0].message_id]);
+      return "ok";
+    },
+  });
+  await handle(update(1, { photo, caption: "这个图片有什么？" }));
+  await handle(update(2, { document: documentItem, caption: "/cancel" }));
+  await handle(update(3, { document: documentItem }));
+  assert.deepEqual(seen, [["这个图片有什么？", 1], ["/cancel", 2], ["", 3]]);
+});
+
+test("cancel during download aborts transfer and prevents a turn", { timeout: 4000 }, async (t) => {
+  const active = Promise.withResolvers(), sent = [];
+  const wsUrl = await mockRuntime(t, () => assert.fail("No writes or inference"));
+  const handle = handler({ wsUrl, gateway: async () => ticket,
+    send: (_, text) => sent.push(text),
+    download: async (_, _limit, signal) => {
+      active.resolve();
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    },
+  });
+  const job = handle(update(73, { photo, caption: "caption" }));
+  await active.promise;
+  await handle(update(74, { text: "/cancel" }));
+  await job;
+  assert.deepEqual(sent, ["已停止当前回复。"]);
+});
+
+test("getFile stays on Telegram, rejects redirects and truncated or oversized downloads", async (t) => {
+  const { telegramDownload } = await import("./attachments.mjs");
+  const signal = new AbortController().signal;
+  let path = "documents/file_2.txt", body = "abc";
+  const download = telegramDownload(async (method, args) => {
+    assert.equal(method, "getFile");
+    assert.deepEqual(args, { file_id: "opaque" });
+    return { file_path: path, file_size: 3 };
+  }, "fixture");
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls++;
+    assert.equal(url, "https://api.telegram.org/file/botfixture/documents/file_2.txt");
+    assert.equal(options.redirect, "error");
+    return new Response(body);
+  });
+  const item = { file_id: "opaque" };
+  assert.equal((await download(item, 3, signal)).toString(), body);
+  body = "ab";
+  await assert.rejects(download(item, 3, signal), /incomplete/);
+  body = "abcd";
+  await assert.rejects(download(item, 3, signal), /40 MiB/);
+  path = "../elsewhere";
+  await assert.rejects(download(item, 3, signal), /unavailable/);
+  assert.equal(calls, 3);
+});
+
+test("size limits, missing access and failed downloads never start partial turns", async () => {
+  const { uploadAttachments } = await import("./attachments.mjs");
+  const actions = [];
+  const options = {
+    workspace: "/workspace", signal: new AbortController().signal, verify: async () => true,
+    download: async () => { throw new Error("do not expose this"); },
+    rpc: async (method, params) => actions.push([method, params]),
+  };
+  const file = { document: { file_id: "one", file_size: 10 * 1024 ** 2 } };
+  for (const messages of [
+    Array(11).fill({ document: documentItem }), Array(5).fill(file),
+    [{ document: { ...file.document, file_size: file.document.file_size + 1 } }],
+  ]) await assert.rejects(uploadAttachments({ ...options, messages }), /10 MiB/);
+  await assert.rejects(uploadAttachments({
+    ...options, messages: [file], download: async () => jpeg, verify: async () => false,
+  }), { status: 409 });
+  assert.equal(actions.length, 0);
+  await assert.rejects(uploadAttachments({
+    ...options, messages: [file, { document: documentItem }],
+    download: async (item) => item.file_id === "one" ? jpeg : options.download(),
+  }), /附件传输失败/);
+  assert.deepEqual(actions.map(([method]) => method), ["fs/createDirectory", "fs/writeFile", "fs/remove"]);
+  assert.equal(actions[0][1].path, actions[2][1].path);
 });

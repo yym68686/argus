@@ -83,6 +83,31 @@ async function setup(page: Page, admin = true) {
   return { errors, unknown, requests };
 }
 
+test("user totals mark partial measurements and remain available on mobile and in account details", async ({ page }) => {
+  await setup(page);
+  await page.route("**/admin/users", route => route.fulfill({ json: { users: [
+    { userId: 45, email: "partial@example.org", sessionCount: 3, usage24h: { totalTokens: 0 },
+      resourceUsage: { diskBytes: 2 ** 30, cpuMillicores: 450, memoryBytes: 1024 ** 2 },
+      resourceSamples: { cpuMillicores: 2, memoryBytes: 2 } },
+    { userId: 46, email: "full@example.org", sessionCount: 1, usage24h: { totalTokens: 0 },
+      resourceUsage: { diskBytes: 500 * 1024 ** 2, cpuMillicores: 600, memoryBytes: 0 } },
+  ] } }));
+  await page.goto("/users");
+  const row = page.getByRole("row").filter({ hasText: "partial@example.org" });
+  await expect(row.getByRole("cell", { name: "1 GiB", exact: true })).toBeVisible();
+  await expect(row.getByRole("cell", { name: "450 mCPU (2/3)" })).toBeVisible();
+  await page.getByRole("button", { name: "Sort by CPU" }).click();
+  await expect(page.locator("tbody tr").first()).toContainText("full@example.org");
+  await page.setViewportSize({ width: 360, height: 745 });
+  await expect(row.getByText("Memory 1 MiB (2/3)", { exact: true })).toBeVisible();
+  await expect(row.getByRole("button", { name: "Manage" })).toBeInViewport({ ratio: 1 });
+  await row.getByRole("button", { name: "Manage" }).click();
+  const details = page.getByRole("dialog");
+  await expect(details).toContainText("450 mCPU (2/3)");
+  await expect(details).toContainText("Partial totals");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+});
+
 test("the user list distinguishes zero sessions from unavailable inventory across refreshes", async ({ page }) => {
   await setup(page);
   let sessionCount: number | null = 13;
@@ -130,6 +155,63 @@ test("admin navigation, user limits, Telegram linking and workspace selection", 
   expect(unknown).toEqual([]);
   expect(errors).toEqual([]);
 });
+test("fleet sorts measured resource use, distinguishes missing samples and refreshes", async ({ page }) => {
+  const { errors } = await setup(page);
+  const samples = [
+    { diskBytes: 900 * 1024 ** 2, cpuMillicores: 0, memoryBytes: 1536 * 1024 ** 2 },
+    { diskBytes: 3 * 1024 ** 3, cpuMillicores: 125, memoryBytes: 0 },
+    undefined,
+  ];
+  await page.route("**/admin/sessions", route => route.fulfill({ json: { sessions: samples.map((resourceUsage, i) => ({
+    sessionId: "s" + i, name: "Workspace " + i, ownerUserId: 45, provider: "fugue",
+    status: resourceUsage ? "deployed" : "disabled", resourceUsage,
+  })) } }));
+  await page.goto("/session-fleet");
+  const rows = page.locator("main tbody tr");
+  await expect(rows.first().getByRole("cell", { name: "0 mCPU", exact: true })).toBeVisible();
+  await expect(rows.first().getByRole("cell", { name: "1.5 GiB", exact: true })).toBeVisible();
+  await expect(rows.last().getByTitle("No measurement")).toHaveCount(3);
+  for (const [key, index] of [["Disk", 1], ["CPU", 1], ["Memory", 0]] as const) {
+    const button = page.getByRole("button", { name: "Sort by " + key });
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await expect(rows.first()).toContainText("Workspace " + index);
+    await button.click();
+    await expect(rows.last()).toContainText("Workspace 2");
+  }
+  samples[1]!.cpuMillicores = 250;
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(rows.first().getByRole("cell", { name: "250 mCPU", exact: true })).toBeVisible();
+  await page.goto("/my-sessions");
+  await expect(page.getByRole("link", { name: "Open", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sort by CPU" })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("narrow fleet shows resource readings below the session and in details", async ({ page }) => {
+  await setup(page);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.addInitScript(() => {
+    localStorage.setItem("argus-language", "zh-CN");
+    localStorage.setItem("argus-theme", "light");
+  });
+  await page.route("**/admin/sessions", route => route.fulfill({ json: { sessions: [
+    { sessionId: "s0", name: "Workspace", status: "deployed", provider: "fugue", ownerUserId: 45,
+      resourceUsage: { diskBytes: 2 ** 30, cpuMillicores: 5, memoryBytes: 20 * 1024 ** 2 } },
+  ] } }));
+  await page.goto("/session-fleet");
+  const row = page.locator("main tbody tr").first();
+  for (const text of ["磁盘 1 GiB", "CPU 5 mCPU", "内存 20 MiB"]) {
+    await expect(row.getByText(text, { exact: true })).toBeVisible();
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  const open = row.getByRole("button", { name: "Workspace", exact: true });
+  await open.click();
+  await expect(page.getByRole("dialog")).toContainText("20 MiB");
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+});
+
 test("fleet waits for confirmation and allows retry when container deletion fails", async ({ page }) => {
   await setup(page);
   const target = { name: "Old machine", sessionId: "old", containerId: "app-old", status: "deployed", ownerUserId: 45 };

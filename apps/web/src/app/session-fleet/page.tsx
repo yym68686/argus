@@ -45,7 +45,7 @@ export default function SessionFleetPage() {
       try {
         const [sessionsResult, usersResult] = await Promise.allSettled([
           fetchAdminSessions(wsUrl),
-          fetchAdminUsers(wsUrl),
+          fetchAdminUsers(wsUrl, false),
         ]);
         if (sessionsResult.status === "rejected") {
           throw sessionsResult.reason;

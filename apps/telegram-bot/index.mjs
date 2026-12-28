@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createHmac } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import WebSocket from "ws";
+import { AttachmentError, collectAlbum, limits, telegramDownload, uploadAttachments } from "./attachments.mjs";
 
 export function splitText(text) {
   const parts = [];
@@ -20,124 +21,151 @@ export function splitText(text) {
 
 // One user-initiated turn on one already-owned Session. The shared gateway may
 // broadcast other turns, so never forward an item on thread ID alone.
-export function chat(base, { ticket, sessionId, threadId, model, effort }, text, remember) {
+export async function chat(base, { ticket, sessionId, threadId, model, effort }, text, remember, {
+  signal, verify, messages, download, workspace = "/workspace",
+} = {}) {
+  signal?.throwIfAborted();
   const url = new URL(base);
   url.searchParams.set("session", sessionId);
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url, { headers: { Authorization: "Bearer " + ticket }, handshakeTimeout: 30000 });
-    let stage = "attach",
-      turnId,
-      seq = 0,
-      settled = false;
-    const early = [],
-      final = new Map();
-    // Keep setup bounded even for Persistent. Extend only an accepted long-running turn.
-    let timer = setTimeout(() => finish(null, "timeout"), 15 * 60 * 1000);
-    function finish(value, reason) {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (reason) reject(new Error(reason));
-      else resolve(value);
-      ws.close();
+  const ws = new WebSocket(url, { headers: { Authorization: "Bearer " + ticket }, handshakeTimeout: 30000 });
+  const attached = Promise.withResolvers(), completed = Promise.withResolvers(), failure = Promise.withResolvers();
+  const early = [], final = new Map();
+  let turnId, pending, seq = 0, starting = false, uploading = false, closed = false, ended = false;
+  function fail(reason) { failure.reject(new Error(reason)); }
+  let timer = setTimeout(() => fail("timeout"), 15 * 60 * 1000);
+  function deadline(ms) {
+    clearTimeout(timer);
+    timer = setTimeout(() => fail("timeout"), ms);
+  }
+  // Only one request is outstanding. An interrupt must wait for the ID in
+  // our turn/start response, never infer it from a broadcast turn/started.
+  async function rpc(method, params) {
+    if (closed || ws.readyState !== WebSocket.OPEN) throw new Error("disconnect");
+    const reply = Promise.withResolvers();
+    pending = { id: ++seq, method, ...reply };
+    ws.send(JSON.stringify({ id: seq, method, params }));
+    return reply.promise;
+  }
+  function event({ method, params: p }) {
+    if (!p || p.threadId !== threadId || !["item/completed", "turn/completed"].includes(method)) return;
+    if (starting && !turnId) {
+      early.push({ method, params: p });
+      return;
     }
-    function rpc(method, params) {
-      stage = method;
-      ws.send(JSON.stringify({ id: ++seq, method, params }));
+    if (!turnId || (p.turnId ?? p.turn?.id) !== turnId) return;
+    function collect(item) {
+      if (item?.type === "agentMessage" && (!item.phase || item.phase === "final_answer") && item.text?.trim())
+        final.set(item.id, item.text);
     }
-    function event({ method, params: p }) {
-      if (!p || p.threadId !== threadId) return;
-      if (stage === "turn/start" && !turnId) {
-        if (method === "turn/completed" || method === "item/completed") early.push({ method, params: p });
+    if (method === "item/completed") return collect(p.item);
+    ended = true;
+    for (const item of p.turn.items ?? []) collect(item);
+    completed.resolve(p.turn.status);
+  }
+  ws.on("error", () => fail("transport"));
+  ws.on("close", () => fail("disconnect"));
+  ws.on("message", (raw) => {
+    try {
+      const msg = JSON.parse(raw.toString());
+      if (closed) return;
+      if (msg.method === "argus/session") {
+        if (seq || !msg.params?.attached || msg.params.id !== sessionId) return fail("identity");
+        return attached.resolve();
+      }
+      if (msg.method) {
+        if (msg.id === undefined) event(msg);
+        else if (threadId && msg.params?.threadId === threadId)
+          ws.send(JSON.stringify({
+            id: msg.id, error: { code: -32601, message: "Use the web workbench for interactive requests" },
+          }));
         return;
       }
-      if (!turnId || (p.turnId ?? p.turn?.id) !== turnId) return;
-      if (
-        method === "item/completed" &&
-        p.item?.type === "agentMessage" &&
-        (!p.item.phase || p.item.phase === "final_answer") &&
-        p.item.text?.trim()
-      ) {
-        final.set(p.item.id, p.item.text);
-      }
-      if (method === "turn/completed") {
-        if (p.turn?.status !== "completed") return finish(null, "turn");
-        for (const item of p.turn.items ?? []) {
-          if (item.type === "agentMessage" && (!item.phase || item.phase === "final_answer") && item.text?.trim())
-            final.set(item.id, item.text);
-        }
-        finish([...final.values()].join("\n\n") || "已完成，没有文字回复。");
+      if (!pending || msg.id !== pending.id) return;
+      const reply = pending;
+      pending = null;
+      if (msg.error) reply.reject(new Error(reply.method));
+      else reply.resolve(msg.result);
+    } catch {
+      fail("protocol");
+    }
+  });
+
+  async function run() {
+    await attached.promise;
+    await rpc("initialize", { clientInfo: { name: "argus_telegram", version: "1.0.0" } });
+    ws.send(JSON.stringify({ method: "initialized" }));
+    const setup = threadId ? await rpc("thread/resume", { threadId, model })
+      : await rpc("thread/start", { cwd: workspace, approvalPolicy: "never", sandbox: "danger-full-access", model });
+    const id = setup?.thread?.id;
+    if (!id || (threadId && threadId !== id)) throw new Error("thread");
+    if (!threadId) {
+      threadId = id;
+      await remember(threadId);
+    }
+    signal?.throwIfAborted();
+    const input = text ? [{ type: "text", text }] : [];
+    if (messages?.length) {
+      uploading = true;
+      try {
+        input.push(...await uploadAttachments({ messages, download, signal, workspace, rpc, verify }));
+      } finally {
+        uploading = false;
       }
     }
-    ws.on("error", () => finish(null, "transport"));
-    ws.on("close", () => finish(null, "disconnect"));
-    ws.on("message", async (raw) => {
-      try {
-        const msg = JSON.parse(raw.toString());
-        if (settled) return;
-        if (msg.method === "argus/session") {
-          if (stage !== "attach" || !msg.params?.attached || msg.params.id !== sessionId)
-            return finish(null, "identity");
-          rpc("initialize", { clientInfo: { name: "argus_telegram", version: "1.0.0" } });
-          return;
-        }
-        if (msg.method) {
-          if (msg.id !== undefined) {
-            if (msg.params?.threadId === threadId && threadId)
-              ws.send(
-                JSON.stringify({
-                  id: msg.id,
-                  error: { code: -32601, message: "Use the web workbench for interactive requests" },
-                }),
-              );
-          } else event(msg);
-          return;
-        }
-        if (!seq || msg.id !== seq) return;
-        if (msg.error) return finish(null, stage);
-        if (stage === "initialize") {
-          ws.send(JSON.stringify({ method: "initialized" }));
-          if (threadId) rpc("thread/resume", { threadId, model });
-          else rpc("thread/start", { cwd: "/workspace", approvalPolicy: "never", sandbox: "danger-full-access", model });
-        } else if (stage === "thread/start" || stage === "thread/resume") {
-          const id = msg.result?.thread?.id;
-          if (!id || (threadId && threadId !== id)) return finish(null, "thread");
-          if (!threadId) {
-            threadId = id;
-            await remember(threadId);
-            if (settled) return;
-          }
-          rpc("turn/start", {
-            threadId,
-            model,
-            effort,
-            input: [{ type: "text", text }],
-            cwd: "/workspace",
-            approvalPolicy: "never",
-            sandboxPolicy: { type: "dangerFullAccess" },
-          });
-        } else if (stage === "turn/start") {
-          turnId = msg.result?.turn?.id;
-          if (!turnId) return finish(null, "turn");
-          stage = "running";
-          if (effort === "persistent") {
-            clearTimeout(timer);
-            timer = setTimeout(() => finish(null, "timeout"), (24 * 60 + 15) * 60 * 1000);
-          }
-          early.forEach(event);
-        }
-      } catch {
-        finish(null, "protocol");
-      }
+    signal?.throwIfAborted();
+    starting = true;
+    const result = await rpc("turn/start", {
+      threadId, model, effort, input, cwd: workspace, approvalPolicy: "never",
+      sandboxPolicy: { type: "dangerFullAccess" },
     });
-  });
+    turnId = result?.turn?.id;
+    if (!turnId) throw new Error("turn");
+    if (effort === "persistent" && !signal?.aborted) deadline((24 * 60 + 15) * 60 * 1000);
+    early.splice(0).forEach(event);
+    if (signal?.aborted) void interrupt();
+    const status = await completed.promise;
+    if (status === "interrupted") throw new Error("interrupted");
+    if (status !== "completed") throw new Error("turn");
+    return [...final.values()].join("\n\n") || "已完成，没有文字回复。";
+  }
+
+  async function interrupt() {
+    try {
+      if (ended) return;
+      if (!(await verify())) throw new Error("binding");
+      if (!ended && !closed) await rpc("turn/interrupt", { threadId, turnId });
+      // Acknowledgement alone does not prove the turn was interrupted.
+    } catch {
+      if (!ended && !closed) fail("interrupt");
+    }
+  }
+  function cancel() {
+    if (!starting && !uploading) return fail("interrupted");
+    deadline(15000);
+    if (turnId) void interrupt();
+  }
+  signal?.addEventListener("abort", cancel);
+  try {
+    return await Promise.race([run(), failure.promise]);
+  } catch (e) {
+    if (signal?.aborted && !starting) throw new Error("interrupted");
+    throw e;
+  } finally {
+    closed = true;
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+    ws.close();
+  }
 }
 
 const button = (text, callback_data) => ({ text, callback_data });
 const keyboard = (...rows) => ({ inline_keyboard: rows });
 const back = keyboard([button("返回会话菜单", "page:0")]);
 const help =
-  "点工作区名称切换会话，✓ 表示当前工作区。直接发送文字即可聊天。切回工作区会续接原对话。\n\n点「切换模型」或「思考级别」调整当前工作区，下一条消息生效。支持持续模式的模型会在思考级别中显示该选项。\n\n点「新对话」可在当前工作区重新开始，已有文件和对话历史会保留。";
+  "点工作区名称切换会话，✓ 表示当前工作区。切回工作区会续接原对话。\n\n" +
+  "可以发送文字、图片或文件。将多个附件成组发送，在说明中写下问题。附件会保存到当前工作区。" + limits +
+  "\n\n点 Telegram 菜单中的「停止当前回复」或发送 /cancel 可中断当前请求。\n\n" +
+  "点「切换模型」或「思考级别」调整当前工作区，下一条消息生效。支持持续模式的模型会在思考级别中显示该选项。\n\n点「新对话」可在当前工作区重新开始，已有文件和对话历史会保留。";
 const pageSize = 8;
 const effortLabels = new Map([
   ["none", "关闭"], ["minimal", "最低"], ["low", "低"], ["medium", "中"], ["high", "高"],
@@ -180,7 +208,7 @@ function menu(data, page, notice, web) {
   const tip = !sessions.length
     ? "请先在工作台创建或启动会话，再点刷新。"
     : current
-      ? "直接发文字聊天，点下方名称切换工作区。"
+      ? "可发送文字、图片或文件，点下方名称切换工作区。"
       : "点下方名称，选择要聊天的工作区。";
   return { text: [notice, title, current && modelLabel(data), tip].filter(Boolean).join("\n"), markup: keyboard(...rows) };
 }
@@ -252,7 +280,10 @@ function providerMenu({ providers, account }, page, web) {
 // Keep the native menu small. Old private-chat and Chinese scopes take
 // precedence over the default menu and may still advertise retired commands.
 export async function installMenu(api) {
-  const commands = [{ command: "menu", description: "打开会话菜单" }];
+  const commands = [
+    { command: "menu", description: "打开会话菜单" },
+    { command: "cancel", description: "停止当前回复" },
+  ];
   for (const type of ["default", "all_private_chats"]) {
     for (const language_code of [undefined, "zh"]) {
       await api("setMyCommands", { commands, scope: { type }, language_code });
@@ -338,7 +369,7 @@ export function telegramUI(api, wait = sleep) {
   };
 }
 
-export function handler({ gateway, send, edit, answer, startTyping, botId, publicBase, wsUrl, turn = chat }) {
+export function handler({ gateway, send, edit, answer, startTyping, download, botId, publicBase, wsUrl, turn = chat }) {
   const busy = new Map();
   const web = URL.canParse(publicBase) && new URL(publicBase).protocol === "https:" ? new URL(publicBase).origin : null;
   return async (update) => {
@@ -362,13 +393,26 @@ export function handler({ gateway, send, edit, answer, startTyping, botId, publi
     }
     // Callback message dates refer to the panel, not the time of the tap.
     if (!cb && msg.date && Date.now() / 1000 - msg.date > 1800) return;
-    if (busy.has(id)) {
-      const wait = "当前请求仍在处理中，请稍后再试。";
-      if (cb) await answer(cb.id, wait);
-      else if (busy.get(id) !== updateId) await send(id, wait);
+    const text = msg.text?.trim();
+    const chatting = !cb && !text?.startsWith("/") && !!(text || msg.photo || msg.document || msg.media_group_id);
+    const active = busy.get(id);
+    if (!cb && /^\/cancel(?:@[a-z0-9_]+)?$/i.test(text)) {
+      if (!active?.controller) return await send(id, "当前没有正在生成的回复。");
+      if (updateId > active.updateId) active.controller.abort();
       return;
     }
-    busy.set(id, updateId);
+    if (active) {
+      if (chatting && msg.media_group_id && msg.media_group_id === active.group && active.album) {
+        active.album.add(msg);
+        return;
+      }
+      const wait = active.controller ? "正在处理上一条消息，可发送 /cancel 中断。" : "当前请求仍在处理中，请稍后再试。";
+      if (cb) await answer(cb.id, wait);
+      else if (active.updateId !== updateId) await send(id, wait);
+      return;
+    }
+    const job = { updateId, controller: chatting ? new AbortController() : null, group: msg.media_group_id };
+    busy.set(id, job);
     const key = cb?.data ?? "";
     const known =
       /^(open|help|provider:[a-f0-9]{32}|api:\d{1,6}|page:\d{1,6}|(?:use|ask):[a-f0-9]{12}|new:[a-f0-9]{12}:\d{1,16}|(?:models|efforts):[a-f0-9]{12}:\d{1,6}|pick:[a-f0-9]{12}:[a-f0-9]{32})$/.test(
@@ -378,11 +422,9 @@ export function handler({ gateway, send, edit, answer, startTyping, botId, publi
     // Buttons on older answers still open a separate menu.
     const show = (text, markup) => (panel ? edit(id, msg.message_id, text, markup) : send(id, text, markup));
     let stage = "update";
-    const text = msg.text?.trim();
-    const chatting = !cb && !text?.startsWith("/");
     const request = (action, extra = {}) => {
       stage = action;
-      return gateway({ action, telegramUserId: id, updateId, ...extra });
+      return gateway({ action, telegramUserId: id, updateId, ...extra }, action === "chat" ? job.controller.signal : undefined);
     };
     const render = async (data, page, notice) => {
       if (data.duplicate) return;
@@ -429,8 +471,8 @@ export function handler({ gateway, send, edit, answer, startTyping, botId, publi
         return await render(data, action === "page" ? Number(sid) : undefined);
       }
 
-      if (!text) return await send(id, "目前只支持私聊文字。");
-      const [raw, arg] = text.split(/\s+/, 2);
+      if (!text && !chatting) return await send(id, "请在私聊中发送文字、图片或文件。");
+      const [raw, arg] = (text || "").split(/\s+/, 2);
       const command = raw.split("@")[0].toLowerCase();
       if (command === "/start" && arg && arg !== "menu") {
         await request("link", { code: arg });
@@ -446,8 +488,19 @@ export function handler({ gateway, send, edit, answer, startTyping, botId, publi
         if (!r.duplicate) await send(id, r.sessionId ? "下一条消息将开启新对话。" : "请先选择工作区。");
         return;
       }
-      if (text.startsWith("/")) return await render(await request("list"));
+      if (text?.startsWith("/")) return await render(await request("list"));
+      const { signal } = job.controller;
+      let messages;
+      if (job.group) {
+        job.album = collectAlbum(msg, signal);
+        messages = await job.album.promise;
+        job.album = null;
+        signal.throwIfAborted();
+      } else if (msg.photo || msg.document) {
+        messages = [msg];
+      }
       const r = await request("chat");
+      signal.throwIfAborted();
       if (r.duplicate) return;
       if (!r.ticket) {
         const notice = r.sessions?.length
@@ -456,25 +509,34 @@ export function handler({ gateway, send, edit, answer, startTyping, botId, publi
         return await send(id, notice);
       }
       let threadId = r.threadId;
+      const verify = async () => (await gateway({
+        action: "verify", telegramUserId: id, updateId, sessionId: r.sessionId, threadId,
+      })).ok;
+      const prompt = messages ? messages.map((m) => m.caption).filter(Boolean).join("\n\n") : msg.text;
       stage = "turn";
       const stopTyping = startTyping?.(id);
       let output;
       try {
-        output = await turn(wsUrl, r, msg.text, async (newThread) => {
+        output = await turn(wsUrl, r, prompt, async (newThread) => {
           threadId = newThread;
           await request("remember", { sessionId: r.sessionId, threadId });
           stage = "turn";
-        });
+        }, { signal, verify, messages, download });
       } finally {
         stopTyping?.();
       }
-      const verify = async () => (await request("verify", { sessionId: r.sessionId, threadId })).ok;
+      job.controller = null;
       for (const part of splitText(output)) {
         if (!(await verify())) return;
         await send(id, part, undefined, verify);
       }
       console.log("Telegram turn delivered");
     } catch (e) {
+      if (e.message === "interrupted" || (job.controller?.signal.aborted && stage !== "turn"))
+        return await send(id, "已停止当前回复。");
+      if (job.controller?.signal.aborted)
+        return await send(id, "未能确认中断结果，请在工作台检查对话状态。");
+      if (e instanceof AttachmentError) return await send(id, e.message);
       if (e.telegram) {
         console.warn("Telegram delivery failed", e.method, e.status || e.code || "network");
         return;
@@ -559,8 +621,9 @@ async function start() {
     }
     return await r.json();
   }
-  const gateway = (body) =>
-    post(new URL("/internal/telegram", env.ARGUS_GATEWAY_HTTP_URL), body, { Authorization: "Bearer " + auth });
+  const gateway = (body, signal) =>
+    post(new URL("/internal/telegram", env.ARGUS_GATEWAY_HTTP_URL), body, { Authorization: "Bearer " + auth },
+      signal && AbortSignal.any([signal, AbortSignal.timeout(35000)]));
   let token;
   const socketURL = new URL(env.ARGUS_GATEWAY_WS_URL);
   if (!["ws:", "wss:"].includes(socketURL.protocol)) throw new Error("invalid websocket configuration");
@@ -609,6 +672,7 @@ async function start() {
   await gateway({ action: "ready", username: info.username });
   const handle = handler({
     gateway,
+    download: telegramDownload(api, token),
     ...telegramUI(api),
     botId: info.id,
     publicBase: env.ARGUS_PUBLIC_BASE_URL,

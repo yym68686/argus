@@ -11,6 +11,7 @@ import { Badge, EmptyState, InlineError, Fact } from "@/components/console-primi
 import { Button, Input, Select } from "@/components/argus-ui/controls";
 import { FormDialog } from "@/components/argus-ui/form-dialog";
 import { DataTable, DirectoryTools, Summary, type Column } from "@/components/argus-ui/directory";
+import { CompactResources, ResourceFacts, ResourceNote, useResourceColumns } from "@/components/argus-ui/resource-usage";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { UserChannels } from "./user-channels";
 import { toast } from "@/components/argus-ui/notifications";
@@ -87,11 +88,12 @@ export default function UsersPage() {
       key: "user",
       label: "User",
       value: display,
-      render: (r) => (
-        <button className="max-w-full truncate text-left font-medium text-highlight" onClick={() => open(r)}>
+      render: (r) => <>
+        <button className="max-w-full text-left font-medium wrap-anywhere text-highlight" onClick={() => open(r)}>
           {display(r)}
         </button>
-      ),
+        <CompactResources row={r} />
+      </>,
     },
     {
       key: "status",
@@ -111,6 +113,7 @@ export default function UsersPage() {
       value: (r) => r.sessionCount,
       render: (r) => formatSessionCount(r.sessionCount),
     },
+    ...useResourceColumns<User>(),
     {
       key: "tokens",
       label: "24h tokens",
@@ -210,7 +213,9 @@ export default function UsersPage() {
                 <Fact label="24h tokens" value={formatInt(selected.usage24h.totalTokens)} />
                 <Fact label="Telegram" value={String(selected.telegramProfile?.userId ?? "—")} />
                 <Fact label="API keys" value={formatInt(selected.developerApiKeyCount)} />
+                <ResourceFacts row={selected} />
               </div>
+              <ResourceNote row={selected} />
               <form
                 className="grid gap-3 border-t pt-4"
                 onSubmit={(e) => {

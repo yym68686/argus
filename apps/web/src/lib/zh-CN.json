@@ -1,4 +1,11 @@
 {
+  "Disk": "磁盘",
+  "CPU": "CPU",
+  "Memory": "内存",
+  "Disk shows workspace storage used. 1,000 mCPU equals one core.": "磁盘显示工作区已用空间。1,000 mCPU 相当于 1 个 CPU 核心。",
+  "No measurement": "暂无采样",
+  "Measured {0} of {1} sessions": "共 {1} 个会话，已统计 {0} 个",
+  "Partial totals show measured sessions out of all sessions in parentheses.": "采样不完整时，数值仅合计已有采样，括号内为已统计会话数与总会话数。",
   "Remove the stored key for {0} from this account?": "确定移除此账号为 {0} 保存的密钥吗？",
   "The gateway is shared. Add a custom channel for a different URL or key.": "网关由多个用户共享。如需单独设置地址或密钥，请新建渠道。",
   "This channel uses the user’s 0-0 login. The user can reconnect in API settings.": "此渠道由用户通过 0-0 授权。用户可以在自己的 API 设置中重新连接。",

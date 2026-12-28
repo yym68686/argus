@@ -71,7 +71,7 @@ function AdminUsagePage() {
     if (filters.selectedUserId) params.set("user_id", filters.selectedUserId);
 
     const [usersResult, usageResult] = await Promise.allSettled([
-      fetchAdminUsers(wsUrl),
+      fetchAdminUsers(wsUrl, false),
       fetchAdminUsage(wsUrl, params),
     ]);
 

@@ -47,6 +47,10 @@ class Model(BaseHTTPRequestHandler):
         compact = data["input"][-1].get("type") == "compaction_trigger"
         if not compact:
             received.append(data)
+            if getattr(self.server, "hold", False):
+                self.server.started.set()
+                self.server.release.wait(15)
+                return
         item = {
             "type": "message",
             "role": "assistant",
@@ -228,6 +232,56 @@ def check_catalog(model, base, gport, sid, token, home):
     print("OK discovery, key rotation and bundled fallback in a single workspace")
 
 
+def check_telegram_media_and_interrupt(model, send, gport, workspace):
+    # Exercise the real app-server's fs and localImage inputs. Only the
+    # Telegram download and model provider are simulated.
+    cmd = """
+        import {chat} from "./index.mjs";
+        const [ticket, url, workspace, mode] = process.argv.slice(1);
+        const controller = new AbortController();
+        const options = { workspace, signal: controller.signal, verify: async () => true };
+        if (mode === "media") {
+          options.messages = [
+            {photo: [{width: 1, height: 1, file_id: "photo"}]},
+            {document: {file_id: "file", file_name: "notes.txt"}},
+            {document: {file_id: "large", file_name: "large.bin"}},
+          ];
+          options.download = async file => file.file_id === "photo"
+            ? Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64")
+            : file.file_id === "large" ? Buffer.alloc(10 * 1024 ** 2, 42) : Buffer.from("fixture text");
+        }
+        if (mode === "interrupt") process.stdin.once("data", () => controller.abort());
+        try { console.log(await chat(url, JSON.parse(ticket), mode, undefined, options)); }
+        catch (e) { if (e.message !== "interrupted") throw e; console.log("interrupted"); }
+    """
+    for n, mode in enumerate(("media", "interrupt", "resume"), 11):
+        args = ["node", "--input-type=module", "-e", cmd, json.dumps(send("chat", n)),
+                f"ws://127.0.0.1:{gport}/ws", str(workspace), mode]
+        model.hold = mode == "interrupt"
+        model.started, model.release = threading.Event(), threading.Event()
+        with subprocess.Popen(
+            args, cwd=P / "apps/telegram-bot", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        ) as proc:
+            try:
+                if model.hold:
+                    assert model.started.wait(12)
+                result, _ = proc.communicate("stop" if model.hold else None, timeout=20)
+                assert proc.returncode == 0
+                assert result.strip() == ("interrupted" if model.hold else "mock model says hello")
+            finally:
+                model.release.set()
+                if proc.poll() is None:
+                    proc.kill()
+        if mode == "media":
+            parts = [part for item in received[-1]["input"] if item.get("role") == "user" for part in item["content"]]
+            assert any(part["type"] == "input_image" for part in parts)
+            note = next(workspace.glob("telegram-*/2-notes.txt"))
+            assert note.read_bytes() == b"fixture text"
+            assert (note.parent / "3-large.bin").stat().st_size == 10 * 1024**2
+            assert str(note) in json.dumps(parts)
+        print("OK Telegram", mode, flush=True)
+
+
 def run():
     with_telegram = os.environ.get("ARGUS_TEST_TELEGRAM") == "1"
     import httpx
@@ -404,6 +458,7 @@ def run():
                     assert send("verify", n, sessionId=sid, threadId=obj["thread"])["ok"]
                     assert send("chat", n)["duplicate"] and len(received) == n // 2 - 1
                 print("Telegram native Persistent, resume, effort switch and default reset with real Codex succeeded")
+                check_telegram_media_and_interrupt(model, send, gport, workspace)
             before = len(received)
             check_catalog(model, base, gport, sid, token, home)
             assert len(received) == before and len(apps) == 1

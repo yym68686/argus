@@ -20,6 +20,7 @@ from apps.api import app as gateway
 SID = "b5c46712fefa"
 APP_ID = "app_fixture"
 OTHER = "aaaabbbbcccc"
+list_fugue_sessions = gateway._fugue_list_argus_sessions_sync
 
 
 class LifecycleTests(unittest.TestCase):
@@ -209,11 +210,64 @@ class LifecycleTests(unittest.TestCase):
         with patch.object(gateway, "_fugue_list_argus_sessions_sync", return_value=rows) as inventory:
             users = self.client.get("/admin/users", headers=auth).json()["users"]
             self.assertEqual({u["userId"]: u["sessionCount"] for u in users}, {uid: 0, member: 1})
-            inventory.assert_called_once_with()
+            inventory.assert_called_once_with(include_usage=True)
             self.assertEqual(self.client.get("/admin/overview", headers=auth).json()["totals"]["sessionCount"], 1)
             inventory.return_value = []
             self.assertEqual(self.client.get("/admin/overview", headers=auth).json()["totals"]["sessionCount"], 0)
         self.assertEqual(len(state.agents), 14)
+
+    def test_admin_resources_sum_only_visible_owned_sessions_and_preserve_missing_samples(self):
+        uid, auth = self.register_and_bind()
+        other, _ = self.register("other@example.test")
+        empty, _ = self.register("empty@example.test")
+        rows = []
+        for i, owner in enumerate((uid, uid, uid, other, None, uid)):
+            sid = f"{i:012x}"
+            if owner:
+                self.manager._store.state.sessions[sid] = gateway.SessionRecord(owner_user_id=owner)
+            row = {"sessionId": sid, "resourceUsage": {"diskBytes": 10, "cpuMillicores": i, "memoryBytes": 7}}
+            if i == 2:
+                row["resourceUsage"] = {"diskBytes": 0}
+            if i == 5:
+                row["status"] = "deleting"
+            rows.append(row)
+        with patch.object(gateway, "_fugue_list_argus_sessions_sync", return_value=rows) as inventory:
+            users = self.client.get("/admin/users", headers=auth).json()["users"]
+            inventory.assert_called_once_with(include_usage=True)
+            self.assertNotIn("resourceUsage", self.client.get("/admin/users?includeResources=false", headers=auth).text)
+            inventory.assert_called_with(include_usage=False)
+        by_id = {u["userId"]: u for u in users}
+        self.assertEqual(by_id[uid]["sessionCount"], 3)
+        self.assertEqual(by_id[uid]["resourceUsage"], {"diskBytes": 20, "cpuMillicores": 1, "memoryBytes": 14})
+        self.assertEqual(by_id[uid]["resourceSamples"], {"cpuMillicores": 2, "memoryBytes": 2})
+        self.assertEqual(by_id[other]["resourceUsage"], {"diskBytes": 10, "cpuMillicores": 3, "memoryBytes": 7})
+        self.assertEqual(by_id[empty]["resourceUsage"], {"diskBytes": 0, "cpuMillicores": 0, "memoryBytes": 0})
+
+    def test_admin_resources_fetch_usage_only_for_the_selected_app(self):
+        _, auth = self.register_and_bind()
+        app = {"id": APP_ID, "name": "argus-session-" + SID, "project_id": "fixture", "status": {"phase": "deployed"}}
+        usage = {"cpu_millicores": 0, "memory_bytes": 9876, "persistent_storage_used_bytes": 1234,
+                 "persistent_storage_capacity_bytes": 9999, "ephemeral_storage_bytes": 5678}
+        self.network.side_effect = None
+        self.network.return_value = {"apps": [
+            {**app, "name": app["name"] + "-old", "id": "old", "current_resource_usage": {"cpu_millicores": 500}},
+            {**app, "current_resource_usage": usage},
+            {**app, "name": "argus-session-" + OTHER, "id": "other", "current_resource_usage": {
+                "cpu_millicores": False, "memory_bytes": -1, "persistent_storage_used_bytes": "unknown"}},
+        ]}
+        with patch.object(gateway, "_fugue_list_argus_sessions_sync", list_fugue_sessions):
+            rows = self.client.get("/admin/sessions", headers=auth).json()["sessions"]
+            self.network.assert_called_once()
+            self.assertEqual(self.network.call_args.kwargs["params"]["include_resource_usage"], "true")
+            self.assertEqual({r["containerId"]: r["resourceUsage"] for r in rows}, {
+                APP_ID: {"cpuMillicores": 0, "memoryBytes": 9876, "diskBytes": 1234}, "other": {},
+            })
+            self.assertNotIn("resourceUsage", self.client.get("/sessions", headers=auth).text)
+            self.assertEqual(self.network.call_args.kwargs["params"]["include_resource_usage"], "false")
+            self.network.return_value = {"apps": [app]}
+            row = self.client.get("/admin/sessions", headers=auth).json()["sessions"][0]
+            self.assertNotIn("resourceUsage", row)
+            self.assertEqual(row["containerId"], APP_ID)
 
     def test_admin_counts_keep_failed_deletions_and_exclude_pending_ones(self):
         uid, auth = self.register_and_bind()

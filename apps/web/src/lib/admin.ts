@@ -67,7 +67,12 @@ export interface AdminTelegramProfile {
   updatedAtMs?: number | null;
 }
 
-export interface AdminUserSummary {
+export interface ResourceReadings {
+  resourceUsage?: { diskBytes?: number; cpuMillicores?: number; memoryBytes?: number };
+  resourceSamples?: Partial<Record<"diskBytes" | "cpuMillicores" | "memoryBytes", number>>;
+}
+
+export interface AdminUserSummary extends ResourceReadings {
   userId: number;
   email?: string | null;
   username?: string | null;
@@ -171,7 +176,7 @@ export interface AdminUsageResponse {
   events: UsageEventEntry[];
 }
 
-export interface AdminSessionRow {
+export interface AdminSessionRow extends ResourceReadings {
   sessionId?: string;
   containerId?: string;
   name?: string;
@@ -196,8 +201,8 @@ export async function fetchAdminOverview(wsUrl: string): Promise<AdminOverviewRe
   return gatewayFetchJson<AdminOverviewResponse>(wsUrl, "/admin/overview");
 }
 
-export async function fetchAdminUsers(wsUrl: string): Promise<AdminUsersResponse> {
-  return gatewayFetchJson<AdminUsersResponse>(wsUrl, "/admin/users");
+export async function fetchAdminUsers(wsUrl: string, includeResources = true): Promise<AdminUsersResponse> {
+  return gatewayFetchJson<AdminUsersResponse>(wsUrl, includeResources ? "/admin/users" : "/admin/users?includeResources=false");
 }
 
 export async function fetchGatewayApiAccessSettings(wsUrl: string): Promise<GatewayApiAccessSettingsResponse> {

@@ -12,6 +12,7 @@ import { Button } from "./controls";
 import { FormDialog } from "./form-dialog";
 import { DataTable, DirectoryTools, FilterMenu, Summary, type Column } from "./directory";
 import { stateInfo, Status } from "./status";
+import { CompactResources, ResourceFacts, ResourceNote, useResourceColumns } from "./resource-usage";
 import { SessionCleanup } from "./session-cleanup";
 
 export function sessionDisplayName(session: AdminSessionRow): string {
@@ -33,6 +34,7 @@ interface SessionDirectoryProps {
 
 export function SessionDirectory({ sessions: allSessions, unavailable, loading, deletingId, onDelete, owner }: SessionDirectoryProps) {
   const t = useT();
+  const resourceColumns = useResourceColumns<AdminSessionRow>();
   const sessions = allSessions.filter((row) => row.status !== "deleting");
   const trigger = useRef<HTMLButtonElement | null>(null);
   const [selection, setSelected] = useState<AdminSessionRow | null>(null);
@@ -60,7 +62,7 @@ export function SessionDirectory({ sessions: allSessions, unavailable, loading, 
     (nameCounts.get(sessionDisplayName(row)) ?? 0) > 1 ? row.sessionId : undefined;
 
   const columns: Column<AdminSessionRow>[] = [
-    { key: "name", label: "Session", value: sessionDisplayName, render: (row) => (
+    { key: "name", label: "Session", value: sessionDisplayName, render: (row) => <>
       <button type="button" className="row-title" aria-haspopup="dialog" onClick={(e) => {
         trigger.current = e.currentTarget;
         setSelected(row);
@@ -69,11 +71,15 @@ export function SessionDirectory({ sessions: allSessions, unavailable, loading, 
           {identifier(row) && <span className="block text-xs font-normal text-muted-foreground @2xl:hidden">{identifier(row)}</span>}
         </span>
       </button>
-    ) },
+      {owner && <CompactResources row={row} />}
+    </> },
     { key: "status", label: "Status", value: (row) => t(stateInfo(row.status).label), render: (row) => <Status value={row.status} /> },
     { key: "provider", label: "Provider", secondary: true, value: (row) => row.provider, render: (row) => row.provider || "—" },
   ];
-  if (owner) columns.push({ key: "owner", label: "Owner", secondary: true, value: owner, render: owner });
+  if (owner) {
+    columns.push(...resourceColumns);
+    columns.push({ key: "owner", label: "Owner", secondary: true, value: owner, render: owner });
+  }
   columns.push({ key: "actions", label: "Actions", className: "text-right", render: (row) => {
     const deleting = deletingId === row.sessionId;
     const failed = row.status === "delete_failed";
@@ -118,9 +124,11 @@ export function SessionDirectory({ sessions: allSessions, unavailable, loading, 
         <div className="info-grid">
           {owner && <Fact label="Owner" value={owner(selected)} />}
           <Fact label="Provider" value={selected.provider || "—"} />
+          {owner && <ResourceFacts row={selected} />}
           <Fact label="Session ID" mono value={selected.sessionId || "—"} />
           <Fact label="Container ID" mono value={selected.containerId || "—"} />
         </div>
+        {owner && <ResourceNote row={selected} />}
       </div>}
     </FormDialog>
   </>;
