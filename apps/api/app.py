@@ -5958,7 +5958,7 @@ class CatalogUnavailable(HTTPException):
         super().__init__(503, "Codex model catalog unavailable")
 
 
-async def _codex_catalog(manager, sid, *, live=None):
+async def _codex_catalog(manager, sid, *, live=None, refresh=False):
     """Use the same provider and model capabilities as the attached Codex client."""
     if manager._draining:
         raise HTTPException(503, "Gateway rolling deployment")
@@ -5966,7 +5966,7 @@ async def _codex_catalog(manager, sid, *, live=None):
     try:
         async with asyncio.timeout(30):
             if live is None:
-                live, _ = await _ensure_live_fugue_session(sid, allow_create=False)
+                live, _ = await _ensure_live_fugue_session(sid, allow_create=False, refresh_catalog=refresh)
             if live.catalog_scope != _current_catalog_scope(sid):
                 raise HTTPException(409, "Provider changed")
             await manager._ensure_initialized(live)
@@ -6035,7 +6035,9 @@ async def _telegram_models(manager, link, sid, body):
     scope = _telegram_model_scope(manager, uid, sid)
     saved = link.session_models.get(sid, {})
     try:
-        catalog, default_model, default_effort = await _codex_catalog(manager, sid)
+        catalog, default_model, default_effort = await _codex_catalog(
+            manager, sid, refresh=body["action"] == "models" and body.get("refresh") is True
+        )
     except CatalogUnavailable:
         # A catalog outage must not discard a chat. Only reuse an explicit
         # selection for this same binding, workspace and provider. A successful
@@ -8679,15 +8681,19 @@ def _fugue_push_workspace_snapshot_sync(cfg: FugueProvisionConfig, session_id: s
         _fugue_put_workspace_file_for_app_sync(cfg, app_id, rel, data)
 
 
-async def _ensure_live_fugue_session(session_id: str, *, allow_create: bool) -> tuple[LiveRuntimeSession, bool]:
+async def _ensure_live_fugue_session(
+    session_id: str, *, allow_create: bool, refresh_catalog: bool = False
+) -> tuple[LiveRuntimeSession, bool]:
     return await _with_session_provision_lock(
         session_id,
-        lambda: _ensure_live_fugue_session_unlocked(session_id, allow_create=allow_create),
+        lambda: _ensure_live_fugue_session_unlocked(
+            session_id, allow_create=allow_create, refresh_catalog=refresh_catalog
+        ),
     )
 
 
 async def _ensure_live_fugue_session_unlocked(
-    session_id: str, *, allow_create: bool
+    session_id: str, *, allow_create: bool, refresh_catalog: bool = False
 ) -> tuple[LiveRuntimeSession, bool]:
     async with app.state.sessions_lock:
         existing = app.state.sessions.get(session_id)
@@ -8697,11 +8703,13 @@ async def _ensure_live_fugue_session_unlocked(
         except Exception:
             writer_closing = False
         if not existing.closed and not writer_closing:
-            if (
-                existing.attached_wss
-                or _has_runtime_work(existing)
-                or existing.catalog_scope == _current_catalog_scope(session_id)
-            ):
+            # Codex can keep its startup catalog even after config/read sees
+            # the new URL. Only an explicit refresh may recycle an idle bridge
+            # without a provider change. Paging and chatting keep reusing it.
+            busy = existing.attached_wss or _has_runtime_work(existing)
+            if refresh_catalog and (busy or not existing.handshake_done):
+                raise HTTPException(423, "Workspace in use")
+            if not refresh_catalog and (busy or existing.catalog_scope == _current_catalog_scope(session_id)):
                 return existing, False
             # Re-read the provider settings on the next idle attach. Leave the
             # Pod, running turns, approvals and all persistent files alone.

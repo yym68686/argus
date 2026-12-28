@@ -375,18 +375,30 @@ class RuntimeInitializationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(created)
             self.assertFalse(self.writer.closed)
 
+        async def busy_refresh():
+            await reuse()
+            with self.assertRaises(gateway.HTTPException) as error:
+                await gateway._ensure_live_fugue_session_unlocked(
+                    self.live.session_id, allow_create=False, refresh_catalog=True
+                )
+            self.assertEqual(error.exception.status_code, 423)
+            self.assertFalse(self.writer.closed)
+
+        self.live.handshake_done = True
         with mock.patch.object(gateway, "_current_catalog_scope", return_value="new"):
             self.live.attached_wss.add("client")
-            await reuse()
+            await busy_refresh()
             self.live.attached_wss.clear()
             self.live.active_threads.add("thread")
-            await reuse()
+            await busy_refresh()
             self.live.active_threads.clear()
             self.live.pending_server_requests["approval"] = "request"
-            await reuse()
+            await busy_refresh()
             self.live.pending_server_requests.clear()
             self.live.catalog_scope = "new"
             await reuse()
+            self.live.handshake_done = False
+            await busy_refresh()
 
     async def test_gateway_opt_in_preserves_other_client_parameters(self):
         params = {

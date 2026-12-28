@@ -275,6 +275,7 @@ test("private buttons page through live models, select Persistent, and restore w
   }));
   const levels = ["high", "ultra", "persistent"].map((id, i) => ({ id, choice: "abc"[i].repeat(32) }));
   const defaultChoice = "d".repeat(32);
+  let refreshes = 0;
   let model = models[0].id, effort = "high", panel;
   const handle = handler({
     botId: 72,
@@ -290,7 +291,10 @@ test("private buttons page through live models, select Persistent, and restore w
         else if (data.choice === levels[2].choice) effort = "persistent";
         else if (data.choice === defaultChoice) { model = models[0].id; effort = "high"; }
         else assert.fail("Unexpected model selection");
-      } else assert.equal(data.action, "models");
+      } else {
+        assert.equal(data.action, "models");
+        if (data.refresh) refreshes++;
+      }
       return { sessionId: sid, models, efforts: model === models[0].id ? levels.slice(0, 1) : levels,
         model, effort, defaultChoice };
     },
@@ -307,6 +311,12 @@ test("private buttons page through live models, select Persistent, and restore w
   await click("思考级别");
   assert.ok(!buttons().some((b) => b.text.includes("持续模式")));
   await click("切换模型");
+  await click("下一页");
+  assert.match(panel.text, /第 2\/2 页 · 共 9 个/);
+  assert.equal(refreshes, 0);
+  await click("刷新");
+  assert.equal(refreshes, 1);
+  assert.match(panel.text, /第 1\/2 页/);
   await click("下一页");
   await click("gpt-6.3-astra");
   assert.match(panel.text, /消耗更多/);

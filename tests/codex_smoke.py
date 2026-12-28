@@ -453,8 +453,14 @@ def run():
                     choice = next(item["choice"] for item in menu[key] if item["id"] == value)
                     return send("select_model", update, sessionId=sid, choice=choice)
 
-                menu = send("models", 3, sessionId=sid)
+                # Refresh picks up new runtime configuration without creating
+                # another Fugue app. Paging and selection reuse the new bridge.
+                original = g.app.state.sessions[sid]
+                menu = send("models", 3, sessionId=sid, refresh=True)
+                fresh = g.app.state.sessions[sid]
+                assert original.closed and fresh is not original and len(apps) == 1
                 menu = choose(menu, "models", "gpt-6.3-astra", 4)
+                assert g.app.state.sessions[sid] is fresh
                 menu = choose(menu, "efforts", "persistent", 5)
                 assert len(received) == 1
                 for n, expected in [(6, "persistent"), (8, "high"), (10, "high")]:

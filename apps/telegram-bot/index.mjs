@@ -234,9 +234,9 @@ function modelMenu(data, levels, page, changed) {
     levels ? button("切换模型", "models:" + sid + ":0") : button("思考级别", "efforts:" + sid + ":0"),
     button("恢复默认", "pick:" + sid + ":" + defaultChoice),
   ]);
-  rows.push([button("刷新", prefix + page), button("返回会话菜单", "page:0")]);
+  rows.push([button("刷新", prefix + "refresh"), button("返回会话菜单", "page:0")]);
   const text = [
-    levels ? "思考级别" : "切换模型",
+    levels ? "思考级别" : `切换模型 · 第 ${page + 1}/${pages} 页 · 共 ${models.length} 个`,
     "当前 · " + modelLabel(data),
     changed ? "已保存，下一条消息生效。" : "仅影响当前工作区的 Telegram 对话。",
     levels && !efforts.length ? "此模型不支持调整思考级别。" : "",
@@ -417,7 +417,7 @@ export function handler({ gateway, send, edit, answer, startTyping, download, bo
     busy.set(id, job);
     const key = cb?.data ?? "";
     const known =
-      /^(open|help|provider:[a-f0-9]{32}|api:\d{1,6}|page:\d{1,6}|(?:use|ask):[a-f0-9]{12}|new:[a-f0-9]{12}:\d{1,16}|(?:models|efforts):[a-f0-9]{12}:\d{1,6}|pick:[a-f0-9]{12}:[a-f0-9]{32})$/.test(
+      /^(open|help|provider:[a-f0-9]{32}|api:\d{1,6}|page:\d{1,6}|(?:use|ask):[a-f0-9]{12}|new:[a-f0-9]{12}:\d{1,16}|(?:models|efforts):[a-f0-9]{12}:(?:\d{1,6}|refresh)|pick:[a-f0-9]{12}:[a-f0-9]{32})$/.test(
         key,
       );
     const panel = cb && known && key !== "open";
@@ -440,11 +440,12 @@ export function handler({ gateway, send, edit, answer, startTyping, download, bo
         const [action, sid, version] = known ? key.split(":") : [];
         if (action === "models" || action === "efforts" || action === "pick") {
           const changed = action === "pick";
+          const refresh = version === "refresh";
           const data = changed
             ? await request("select_model", { sessionId: sid, choice: version })
-            : await request("models", { sessionId: sid });
+            : await request("models", { sessionId: sid, refresh });
           if (data.duplicate) return;
-          const view = modelMenu(data, action !== "models", changed ? 0 : Number(version), changed);
+          const view = modelMenu(data, action !== "models", changed || refresh ? 0 : Number(version), changed);
           return await show(view.text, view.markup);
         }
         if (action === "api" || action === "provider") {
@@ -549,6 +550,8 @@ export function handler({ gateway, send, edit, answer, startTyping, download, bo
       if (stage === "chat" && e.status === 503)
         return await show("工作区暂时不可用，消息尚未提交。请稍后重试。");
       if (e.status === 412) return await show("模型或思考级别已不可用，请在会话菜单重新选择。");
+      if (stage === "models" && e.status === 423)
+        return await send(id, "工作区有客户端连接或任务正在运行，请在空闲后刷新模型。");
       if ((stage === "models" || stage === "select_model") && e.status !== 409 && e.status !== 403) {
         return await show("暂时无法读取可用模型，请检查工作区和 API 设置后重试。", back);
       }
