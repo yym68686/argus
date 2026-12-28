@@ -462,6 +462,83 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(send("select_provider", 7, choice=choices["gateway"]).json(), {"duplicate": True})
         self.assertEqual(self.manager.resolve_openai_proxy_target_for_session(SID)["apiKey"], key)
 
+    def test_telegram_models_scoped_to_owner_workspace_and_current_provider(self):
+        import hashlib, hmac
+
+        uid, auth = self.register_and_bind()
+        self.client.portal.call(self.manager.reserve_session, OTHER, uid)
+        self.client.portal.call(self.manager.bind_runtime, OTHER, "app_unknown")
+        token = hmac.new(b"gateway-fixture", b"argus-telegram-v1", hashlib.sha256).hexdigest()
+        sequence = iter(range(1, 100))
+
+        def send(action, *, status=200, **fields):
+            result = self.client.post(
+                "/internal/telegram",
+                headers={"Authorization": "Bearer " + token},
+                json=dict(action=action, updateId=next(sequence), telegramUserId=42, **fields),
+            )
+            self.assertEqual(result.status_code, status, result.text)
+            self.assertNotIn("secret", result.text)
+            return result.json()
+
+        def card(model, levels):
+            return dict(
+                model=model,
+                defaultReasoningEffort=levels[0],
+                supportedReasoningEfforts=[{"reasoningEffort": level} for level in levels],
+            )
+
+        astra = card("vendor/" + "a" * 90, ["low", "persistent"])
+        basic = card("basic", ["low", "high"])
+        live = SimpleNamespace(catalog_scope=None)
+
+        async def rpc(runtime, method, params):
+            self.assertIs(runtime, live)
+            if method == "config/read":
+                return {"config": {"model": "basic", "model_reasoning_effort": "high", "key": "secret"}}
+            self.assertEqual(method, "model/list")
+            if params["cursor"]:
+                return {"data": [astra]}
+            return {"data": [basic, dict(astra, model="secret", hidden=True)], "nextCursor": "more"}
+
+        attach = self.enterContext(patch.object(gateway, "_ensure_live_fugue_session", return_value=(live, False)))
+        self.enterContext(patch.object(self.manager, "_ensure_initialized"))
+        self.enterContext(patch.object(self.manager, "_rpc", side_effect=rpc))
+        code = self.client.post("/me/telegram-link", headers=auth).json()["command"].split()[1]
+        send("link", code=code)
+        send("select", sessionId=SID)
+        send("models", sessionId=OTHER, status=409)
+        attach.assert_not_called()
+        menu = send("models", sessionId=SID)
+        attach.assert_awaited_once_with(SID, allow_create=False)
+        self.assertEqual([m["id"] for m in menu["models"]], ["basic", astra["model"]])
+        self.assertEqual(menu["effort"], "high")
+        self.assertNotIn("ticket", menu)
+        self.assertNotIn("persistent", str(menu["efforts"]))
+        self.assertTrue(menu["supportsPersistent"])
+        send("select_model", sessionId=SID, choice="persistent", status=409)
+        old_button = menu["efforts"][0]["choice"]
+        picked = send("select_model", sessionId=SID, choice=menu["models"][1]["choice"])
+        self.assertEqual(picked["effort"], "low")
+        send("select_model", sessionId=SID, choice=old_button, status=409)
+        selected = send("select_model", sessionId=SID, choice=picked["efforts"][1]["choice"])
+        self.assertEqual(selected["effort"], "persistent")
+        self.client.portal.call(self.manager._store.load)
+        send("select", sessionId=OTHER)
+        self.assertNotIn("model", send("chat"))
+        send("select", sessionId=SID)
+        send("new")
+        self.assertEqual(send("chat")["effort"], "persistent")
+        with patch.object(self.manager, "_current_channel_id_for_user_state", return_value="another"):
+            send("select_model", sessionId=SID, choice=selected["defaultChoice"], status=409)
+            self.assertEqual(send("chat")["model"], "basic")
+        astra["supportedReasoningEfforts"].pop()
+        send("chat", status=412)
+        refreshed = send("models", sessionId=SID)
+        self.assertFalse(refreshed["supportsPersistent"])
+        send("select_model", sessionId=SID, choice=refreshed["defaultChoice"])
+        self.assertEqual(send("chat")["effort"], "high")
+
     def test_telegram_identity_replay_and_session_ticket(self):
         import hashlib, hmac
 

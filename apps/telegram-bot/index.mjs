@@ -20,7 +20,7 @@ export function splitText(text) {
 
 // One user-initiated turn on one already-owned Session. The shared gateway may
 // broadcast other turns, so never forward an item on thread ID alone.
-export function chat(base, { ticket, sessionId, threadId }, text, remember) {
+export function chat(base, { ticket, sessionId, threadId, model, effort }, text, remember) {
   const url = new URL(base);
   url.searchParams.set("session", sessionId);
   return new Promise((resolve, reject) => {
@@ -31,7 +31,8 @@ export function chat(base, { ticket, sessionId, threadId }, text, remember) {
       settled = false;
     const early = [],
       final = new Map();
-    const timer = setTimeout(() => finish(null, "timeout"), 15 * 60 * 1000);
+    // Keep setup bounded even for Persistent. Extend only an accepted long-running turn.
+    let timer = setTimeout(() => finish(null, "timeout"), 15 * 60 * 1000);
     function finish(value, reason) {
       if (settled) return;
       settled = true;
@@ -96,8 +97,8 @@ export function chat(base, { ticket, sessionId, threadId }, text, remember) {
         if (msg.error) return finish(null, stage);
         if (stage === "initialize") {
           ws.send(JSON.stringify({ method: "initialized" }));
-          if (threadId) rpc("thread/resume", { threadId });
-          else rpc("thread/start", { cwd: "/workspace", approvalPolicy: "never", sandbox: "danger-full-access" });
+          if (threadId) rpc("thread/resume", { threadId, model });
+          else rpc("thread/start", { cwd: "/workspace", approvalPolicy: "never", sandbox: "danger-full-access", model });
         } else if (stage === "thread/start" || stage === "thread/resume") {
           const id = msg.result?.thread?.id;
           if (!id || (threadId && threadId !== id)) return finish(null, "thread");
@@ -108,6 +109,8 @@ export function chat(base, { ticket, sessionId, threadId }, text, remember) {
           }
           rpc("turn/start", {
             threadId,
+            model,
+            effort,
             input: [{ type: "text", text }],
             cwd: "/workspace",
             approvalPolicy: "never",
@@ -117,6 +120,10 @@ export function chat(base, { ticket, sessionId, threadId }, text, remember) {
           turnId = msg.result?.turn?.id;
           if (!turnId) return finish(null, "turn");
           stage = "running";
+          if (effort === "persistent") {
+            clearTimeout(timer);
+            timer = setTimeout(() => finish(null, "timeout"), (24 * 60 + 15) * 60 * 1000);
+          }
           early.forEach(event);
         }
       } catch {
@@ -130,8 +137,14 @@ const button = (text, callback_data) => ({ text, callback_data });
 const keyboard = (...rows) => ({ inline_keyboard: rows });
 const back = keyboard([button("返回会话菜单", "page:0")]);
 const help =
-  "点工作区名称切换会话，✓ 表示当前工作区。直接发送文字即可聊天。切回工作区会续接原对话。\n\n点「新对话」可在当前工作区重新开始，已有文件和对话历史会保留。";
+  "点工作区名称切换会话，✓ 表示当前工作区。直接发送文字即可聊天。切回工作区会续接原对话。\n\n点「切换模型」或「思考级别」调整当前工作区，下一条消息生效。支持持续模式的模型会在思考级别中显示该选项。\n\n点「新对话」可在当前工作区重新开始，已有文件和对话历史会保留。";
 const pageSize = 8;
+const effortLabels = new Map([
+  ["none", "关闭"], ["minimal", "最低"], ["low", "低"], ["medium", "中"], ["high", "高"],
+  ["xhigh", "极高"], ["max", "最高"], ["ultra", "Ultra"], ["persistent", "∞ 持续模式"],
+]);
+const effortLabel = (id) => effortLabels.get(id) ?? id;
+const modelLabel = ({ model, effort }) => [model, effortLabel(effort)].filter(Boolean).join(" · ");
 
 function menu(data, page, notice, web) {
   const sessions = data.sessions ?? [];
@@ -157,7 +170,10 @@ function menu(data, page, notice, web) {
   } else if (web) {
     rows.push([{ text: "打开工作台", url: web + "/workbench" }]);
   }
-  if (current) rows.push([button("＋ 新对话", "ask:" + current.id)]);
+  if (current) {
+    rows.push([button("＋ 新对话", "ask:" + current.id)]);
+    rows.push([button("切换模型", "models:" + current.id + ":0"), button("思考级别", "efforts:" + current.id + ":0")]);
+  }
   rows.push([button("API 设置", "api:0")]);
   rows.push([button("刷新", "page:" + (page ?? 0)), button("使用说明", "help")]);
   const title = current ? "当前工作区 · " + label(current) : sessions.length ? "选择工作区" : "暂无可用工作区";
@@ -166,7 +182,39 @@ function menu(data, page, notice, web) {
     : current
       ? "直接发文字聊天，点下方名称切换工作区。"
       : "点下方名称，选择要聊天的工作区。";
-  return { text: [notice, title, tip].filter(Boolean).join("\n"), markup: keyboard(...rows) };
+  return { text: [notice, title, current && modelLabel(data), tip].filter(Boolean).join("\n"), markup: keyboard(...rows) };
+}
+
+function modelMenu(data, levels, page, changed) {
+  const { sessionId: sid, model, effort, models, efforts, defaultChoice } = data;
+  const items = levels ? efforts : models;
+  const selected = levels ? effort : model;
+  const prefix = (levels ? "efforts:" : "models:") + sid + ":";
+  const pages = Math.ceil(items.length / pageSize);
+  page = Math.max(0, Math.min(page, pages - 1));
+  const rows = items.slice(page * pageSize, (page + 1) * pageSize).map(({ id, choice }) => {
+    const name = levels ? effortLabel(id) : id;
+    return [button((selected === id ? "✓  " : "") + name, "pick:" + sid + ":" + choice)];
+  });
+  const nav = [];
+  if (page > 0) nav.push(button("‹ 上一页", prefix + (page - 1)));
+  if (page + 1 < pages) nav.push(button("下一页 ›", prefix + (page + 1)));
+  if (nav.length) rows.push(nav);
+  rows.push([
+    levels ? button("切换模型", "models:" + sid + ":0") : button("思考级别", "efforts:" + sid + ":0"),
+    button("恢复默认", "pick:" + sid + ":" + defaultChoice),
+  ]);
+  rows.push([button("刷新", prefix + page), button("返回会话菜单", "page:0")]);
+  const text = [
+    levels ? "思考级别" : "切换模型",
+    "当前 · " + modelLabel(data),
+    changed ? "已保存，下一条消息生效。" : "仅影响当前工作区的 Telegram 对话。",
+    levels && !efforts.length ? "此模型不支持调整思考级别。" : "",
+    levels && efforts.some((e) => e.id === "persistent")
+      ? "持续模式适合长任务，可能消耗更多用量。选择其他级别即可关闭。"
+      : !levels && !data.supportsPersistent ? "当前工作区的 Codex 模型列表未提供持续模式。" : "",
+  ].filter(Boolean).join("\n");
+  return { text, markup: keyboard(...rows) };
 }
 
 function providerMenu({ providers, account }, page, web) {
@@ -323,7 +371,7 @@ export function handler({ gateway, send, edit, answer, startTyping, botId, publi
     busy.set(id, updateId);
     const key = cb?.data ?? "";
     const known =
-      /^(open|help|provider:[a-f0-9]{32}|api:\d{1,6}|page:\d{1,6}|(?:use|ask):[a-f0-9]{12}|new:[a-f0-9]{12}:\d{1,16})$/.test(
+      /^(open|help|provider:[a-f0-9]{32}|api:\d{1,6}|page:\d{1,6}|(?:use|ask):[a-f0-9]{12}|new:[a-f0-9]{12}:\d{1,16}|(?:models|efforts):[a-f0-9]{12}:\d{1,6}|pick:[a-f0-9]{12}:[a-f0-9]{32})$/.test(
         key,
       );
     const panel = cb && known && key !== "open";
@@ -346,6 +394,15 @@ export function handler({ gateway, send, edit, answer, startTyping, botId, publi
         void answer(cb.id, !known ? "旧菜单已更新。" : undefined);
         if (key === "help") return await show(help, back);
         const [action, sid, version] = known ? key.split(":") : [];
+        if (action === "models" || action === "efforts" || action === "pick") {
+          const changed = action === "pick";
+          const data = changed
+            ? await request("select_model", { sessionId: sid, choice: version })
+            : await request("models", { sessionId: sid });
+          if (data.duplicate) return;
+          const view = modelMenu(data, action !== "models", changed ? 0 : Number(version), changed);
+          return await show(view.text, view.markup);
+        }
         if (action === "api" || action === "provider") {
           const data =
             action === "provider" ? await request("select_provider", { choice: sid }) : await request("providers");
@@ -423,6 +480,10 @@ export function handler({ gateway, send, edit, answer, startTyping, botId, publi
         return;
       }
       console.warn("Telegram request failed", stage, e.status || e.cause?.code || "failed");
+      if (e.status === 412) return await show("模型或思考级别已不可用，请在会话菜单重新选择。");
+      if ((stage === "models" || stage === "select_model") && e.status !== 409 && e.status !== 403) {
+        return await show("暂时无法读取可用模型，请检查工作区和 API 设置后重试。", back);
+      }
       if (e.status === 403) {
         const markup = !chatting && web
           ? keyboard([{ text: "前往 Argus 绑定", url: web + "/dashboard" }], [button("已绑定，打开菜单", "page:0")])

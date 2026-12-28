@@ -93,6 +93,8 @@ for (const resume of [false, true])
         calls.push(method);
         if (method === "initialized") return;
         if (method === "turn/start") {
+          assert.equal(params.model, "gpt-6.3-astra");
+          assert.equal(params.effort, resume ? "persistent" : "high");
           assert.equal(params.input[0].text, "unchanged");
           for (const [threadId, turnId, text, phase] of [
             ["same", "other", "other turn"],
@@ -112,7 +114,8 @@ for (const resume of [false, true])
     });
     const result = await chat(
       "ws://127.0.0.1:" + srv.address().port + "/ws",
-      { ticket: "single", sessionId: "abc", threadId: resume ? "same" : null },
+      { ticket: "single", sessionId: "abc", threadId: resume ? "same" : null,
+        model: "gpt-6.3-astra", effort: resume ? "persistent" : "high" },
       "unchanged",
       async (id) => {
         assert.equal(id, "same");
@@ -261,6 +264,98 @@ test("Telegram menu scopes and inline controls offer one command-free workflow",
   await handle(tap(named("刷新"), 98));
   assert.equal(calls.filter((c) => c.method === "answerCallbackQuery").length, 9);
   assert.equal(calls.filter((c) => c.method === "sendMessage").length, 1);
+});
+
+test("private buttons page through live models, select Persistent, and restore workspace defaults", async () => {
+  const sid = "123456abcdef";
+  const models = Array.from({ length: 9 }, (_, i) => ({
+    id: i === 8 ? "vendor/gpt-6.3-astra" : "model-" + i,
+    choice: String(i).repeat(32),
+  }));
+  const levels = ["high", "ultra", "persistent"].map((id, i) => ({ id, choice: "abc"[i].repeat(32) }));
+  const defaultChoice = "d".repeat(32);
+  let model = models[0].id, effort = "high", panel;
+  const handle = handler({
+    botId: 72,
+    ...telegramUI(async (method, params) => {
+      if (method === "editMessageText") panel = params;
+      else assert.equal(method, "answerCallbackQuery");
+    }),
+    gateway: async (data) => {
+      if (data.action === "list") return { sessions: [{ id: sid, name: "main" }], sessionId: sid, model, effort };
+      assert.equal(data.sessionId, sid);
+      if (data.action === "select_model") {
+        if (data.choice === models[8].choice) model = models[8].id;
+        else if (data.choice === levels[2].choice) effort = "persistent";
+        else if (data.choice === defaultChoice) { model = models[0].id; effort = "high"; }
+        else assert.fail("Unexpected model selection");
+      } else assert.equal(data.action, "models");
+      return { sessionId: sid, models, efforts: model === models[0].id ? levels.slice(0, 1) : levels,
+        model, effort, defaultChoice };
+    },
+  });
+  const buttons = () => panel.reply_markup.inline_keyboard.flat();
+  let n = 100;
+  async function click(label) {
+    const selected = buttons().find((b) => b.text.includes(label));
+    assert.ok(selected, label);
+    await handle(tap(selected.callback_data, ++n));
+    assert.ok(buttons().every((b) => Buffer.byteLength(b.callback_data) <= 64));
+  }
+  await handle(tap("page:0", n));
+  await click("思考级别");
+  assert.ok(!buttons().some((b) => b.text.includes("持续模式")));
+  await click("切换模型");
+  await click("下一页");
+  await click("gpt-6.3-astra");
+  assert.match(panel.text, /消耗更多/);
+  await click("持续模式");
+  assert.ok(buttons().some((b) => b.text.includes("✓") && b.text.includes("持续模式")));
+  await click("返回会话菜单");
+  assert.match(panel.text, /gpt-6.3-astra.*持续模式/);
+  await click("思考级别");
+  await click("恢复默认");
+  assert.match(panel.text, /model-0.*高/);
+});
+
+test("Persistent keeps listening past the normal turn timeout and stops on completion", async (t) => {
+  // Keep the real socket's timers independent from the simulated turn deadline.
+  const realTimeout = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const deadlines = new Map();
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    if (ms < 60_000) return realTimeout(fn, ms, ...args);
+    deadlines.set(fn, ms);
+    return fn;
+  });
+  t.mock.method(globalThis, "clearTimeout", (id) => {
+    if (!deadlines.delete(id)) realClear(id);
+  });
+  const srv = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(srv, "listening");
+  t.after(() => new Promise((resolve) => srv.close(resolve)));
+  srv.on("connection", (ws) => {
+    const emit = (msg) => ws.send(JSON.stringify(msg));
+    emit({ method: "argus/session", params: { attached: true, id: "abc" } });
+    ws.on("message", (data) => {
+      const { id, method } = JSON.parse(data);
+      if (method === "initialized") return;
+      if (method !== "turn/start") return emit({ id, result: { thread: { id: "same" } } });
+      emit({ id, result: { turn: { id: "turn" } } });
+      // A ping/pong barrier guarantees the turn acknowledgement was processed.
+      ws.once("pong", () => {
+        assert.deepEqual([...deadlines.values()], [(24 * 60 + 15) * 60 * 1000]);
+        emit({ method: "turn/completed", params: { threadId: "same", turn: {
+          id: "turn", status: "completed", items: [{ type: "agentMessage", id: "item", text: "done" }],
+        } } });
+      });
+      ws.ping();
+    });
+  });
+  const result = await chat("ws://127.0.0.1:" + srv.address().port + "/ws",
+    { ticket: "one", sessionId: "abc", threadId: "same", model: "gpt-6.3-astra", effort: "persistent" }, "do it");
+  assert.equal(result, "done");
+  assert.equal(deadlines.size, 0);
 });
 
 test("long answers have no buttons on any part and old shortcuts still open a separate menu", async () => {

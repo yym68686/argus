@@ -23,6 +23,10 @@ The workbench stays at `/workbench`. Sign in to see `/dashboard`, `/my-sessions`
 
 The optional Telegram service handles private text messages for existing Sessions. Link from the dashboard using a one-time command valid for ten minutes. Existing bindings retain the previous private workspace and main thread after ownership and availability checks. New selections take precedence. Open the session menu using Telegram’s menu button. Tap a workspace to switch. A checkmark identifies the active one. Confirm New chat to start a new thread on your next message. Existing slash commands still work. Switching back resumes its Telegram thread. Use the workbench to create a workspace and for interactive prompts. Unlinking on the dashboard revokes the connection.
 
+Open **切换模型** or **思考级别** in the Telegram session menu to see the current workspace's Codex options. The choice applies to the next message, including on a resumed thread. The bot remembers the selection for that workspace and provider across new chats. **恢复默认** follows the workspace configuration or the catalog default when the configured model is unavailable. Other clients' configuration files stay unchanged.
+
+**∞ 持续模式** appears only for models that advertise Persistent reasoning. It can use more tokens. Select a different level to turn it off for the next message. The bot waits up to 24 hours plus 15 minutes for an accepted Persistent turn. A bot restart or a dropped connection can still interrupt delivery.
+
 ## Model providers
 
 Use **API settings** on the web or in Telegram's private session menu. Switch among configured providers with a button. New requests for all workspaces of the linked Argus account follow the selection. Configure custom keys only on the web. Existing keys and defaults stay in place until the user changes them.
@@ -54,7 +58,7 @@ To run `telegram-bot`, bind the existing `ARGUS_TOKEN` privately to the gateway 
 
 While Codex works, the bot refreshes Telegram’s native typing indicator every four seconds. It sends each part of the answer as a new text message without buttons. Menu controls stay in their own panel. The bot checks the binding and thread before each part and before retrying a rejected or unconnected send. It does not replay a Codex turn or resend a message whose delivery is uncertain.
 
-Run `npm ci && npm test` inside `apps/telegram-bot`. Set `ARGUS_TEST_TELEGRAM=1` for `tests/codex_smoke.py` to add two local Telegram turns with a simulated model and real Codex process. These checks send no messages to Telegram.
+Run `npm ci && npm test` inside `apps/telegram-bot`. Set `ARGUS_TEST_TELEGRAM=1` for `tests/codex_smoke.py` to exercise Persistent, changing effort and restoring defaults with a simulated model and real Codex process. These checks send no messages to Telegram.
 
 ## Codex over managed SSH
 

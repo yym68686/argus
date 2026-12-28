@@ -43,7 +43,10 @@ class Model(BaseHTTPRequestHandler):
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-length"])))
         assert self.headers["Authorization"] == "Bearer fixture-only"
-        received.append(data)
+        # Switching model families may trigger streamed history compaction.
+        compact = data["input"][-1].get("type") == "compaction_trigger"
+        if not compact:
+            received.append(data)
         item = {
             "type": "message",
             "role": "assistant",
@@ -59,14 +62,17 @@ class Model(BaseHTTPRequestHandler):
             )
 
         event("response.created", response={"id": "resp_01", "status": "in_progress"})
-        event("response.output_item.added", output_index=0, item={**item, "status": "in_progress", "content": []})
-        event(
-            "response.output_text.delta",
-            item_id="msg_01",
-            output_index=0,
-            content_index=0,
-            delta="mock model says hello",
-        )
+        if compact:
+            item = {"type": "compaction", "encrypted_content": "fixture"}
+        else:
+            event("response.output_item.added", output_index=0, item={**item, "status": "in_progress", "content": []})
+            event(
+                "response.output_text.delta",
+                item_id="msg_01",
+                output_index=0,
+                content_index=0,
+                delta="mock model says hello",
+            )
         event("response.output_item.done", output_index=0, item=item)
         event(
             "response.completed",
@@ -124,7 +130,7 @@ def runtime(runtime_port, user_home, workspace, baseurl, token):
         "ARGUS_APP_SERVER_TCP_PORT": str(runtime_port),
         "ARGUS_OPENAI_TOKEN": token,
         "ARGUS_CODEX_OPENAI_PROXY_BASE_URL": baseurl,
-        "ARGUS_CODEX_MODEL": "gpt-5.4",
+        "ARGUS_CODEX_MODEL": "gpt-5.5",
         "NO_PROXY": "127.0.0.1,localhost",
         "RUST_LOG": "error",
     }
@@ -345,9 +351,23 @@ def run():
 
                 assert send("link", 1, code=issue["command"].split()[1])["linked"]
                 assert send("select", 2, sessionId=sid)["sessionId"] == sid
-                for n in [3, 4]:
+                def choose(menu, key, value, update):
+                    choice = next(item["choice"] for item in menu[key] if item["id"] == value)
+                    return send("select_model", update, sessionId=sid, choice=choice)
+
+                menu = send("models", 3, sessionId=sid)
+                menu = choose(menu, "models", "gpt-6.3-astra", 4)
+                menu = choose(menu, "efforts", "persistent", 5)
+                assert len(received) == 1
+                for n, expected in [(6, "persistent"), (8, "high"), (10, "high")]:
+                    if n == 8:
+                        menu = choose(menu, "efforts", "high", 7)
+                    if n == 10:
+                        menu = send("select_model", 9, sessionId=sid, choice=menu["defaultChoice"])
                     ticket = send("chat", n)
-                    assert bool(ticket.get("threadId")) == (n == 4)
+                    assert bool(ticket.get("threadId")) == (n != 6)
+                    assert ticket["effort"] == expected, ticket["effort"]
+                    assert ticket["model"] == ("gpt-5.5" if n == 10 else "gpt-6.3-astra"), ticket["model"]
                     cmd = """import {chat} from './index.mjs';
                     const input=JSON.parse(process.argv[1]);
                     let thread=input.threadId;
@@ -369,14 +389,21 @@ def run():
                         )
                     )
                     assert obj["response"] == "mock model says hello", obj
-                    if n == 3:
+                    assert received[-1]["model"] == ticket["model"], received[-1]["model"]
+                    # Codex 0.180 pins the initial wire effort for cache reuse.
+                    # Later changes arrive as configuration_update input items.
+                    levels = [received[-1]["reasoning"]["effort"]] + [
+                        x["reasoning"]["effort"] for x in received[-1]["input"] if x.get("type") == "configuration_update"
+                    ]
+                    assert levels[-1] == ("disabled" if expected == "persistent" else expected), levels
+                    if n == 6:
                         first = obj["thread"]
                         assert send("remember", n, sessionId=sid, threadId=first)["ok"]
                     else:
                         assert obj["thread"] == first
                     assert send("verify", n, sessionId=sid, threadId=obj["thread"])["ok"]
-                    assert send("chat", n)["duplicate"] and len(received) == n - 1
-                print("Telegram native roundtrip and resume with real Codex succeeded")
+                    assert send("chat", n)["duplicate"] and len(received) == n // 2 - 1
+                print("Telegram native Persistent, resume, effort switch and default reset with real Codex succeeded")
             before = len(received)
             check_catalog(model, base, gport, sid, token, home)
             assert len(received) == before and len(apps) == 1

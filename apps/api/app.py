@@ -1997,6 +1997,8 @@ class TelegramLink:
     recent: tuple[int, ...] = ()
     # Unconfirmed until an authenticated private message lists live workspaces.
     legacy_selection: Optional[tuple[str, Optional[str]]] = None
+    # Only Telegram turns use these overrides. Never rewrite the Pod's config.
+    session_models: dict[str, dict] = field(default_factory=dict)
 
     @classmethod
     def from_json(cls, obj):
@@ -2006,6 +2008,7 @@ class TelegramLink:
             obj.get("selectedSessionId"),
             dict(obj.get("sessionThreads") or {}),
             tuple(obj.get("recentUpdates") or ()),
+            session_models=dict(obj.get("sessionModels") or {}),
         )
 
     def to_json(self):
@@ -2015,6 +2018,7 @@ class TelegramLink:
             "chatKey": str(self.telegram_user_id),
             "selectedSessionId": self.session_id,
             "sessionThreads": self.threads,
+            "sessionModels": self.session_models,
             "recentUpdates": list(self.recent),
             "selectionMigrated": True,
         }
@@ -5057,7 +5061,7 @@ class SessionManager:
             try:
                 await live.write_upstream(_jsonrpc_upstream_text({"method": method, "id": rid, "params": params}))
                 resp = await asyncio.wait_for(fut, timeout=120.0)
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 async with live.attach_lock:
                     live.pending_internal_requests.pop(str(rid), None)
                 raise
@@ -5923,6 +5927,109 @@ def _telegram_ws_principal(ws):
     return RequestAuthPrincipal(kind="telegram", user=user)
 
 
+async def _telegram_catalog(manager, sid):
+    """Use the same provider and model capabilities as the attached Codex client."""
+    if manager._draining:
+        raise HTTPException(503, "Gateway rolling deployment")
+    manager._active_work += 1
+    try:
+        async with asyncio.timeout(30):
+            live, _ = await _ensure_live_fugue_session(sid, allow_create=False)
+            if live.catalog_scope != _current_catalog_scope(sid):
+                raise HTTPException(409, "Provider changed")
+            await manager._ensure_initialized(live)
+            models = {}
+            default = None
+            cursor = None
+            seen = set()
+            while True:
+                page = await manager._rpc(live, "model/list", {"cursor": cursor, "limit": 100})
+                for item in page["data"]:
+                    model = _normalize_agent_model(item.get("model"))
+                    if not model or item.get("hidden"):
+                        continue
+                    efforts = [
+                        e["reasoningEffort"]
+                        for e in item.get("supportedReasoningEfforts", [])
+                        if re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", e.get("reasoningEffort") or "")
+                    ]
+                    preferred = item.get("defaultReasoningEffort")
+                    models[model] = (efforts, preferred if preferred in efforts else next(iter(efforts), None))
+                    if item.get("isDefault"):
+                        default = model
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    break
+                if cursor in seen or len(seen) >= 50:
+                    raise ValueError("Invalid catalog pagination")
+                seen.add(cursor)
+            if not models:
+                raise ValueError("No selectable models")
+            # Only the model and effort leave the gateway, never the full config.
+            config = (await manager._rpc(live, "config/read", {"cwd": "/workspace", "excludeOrigins": True}))["config"]
+            model = config.get("model")
+            if model not in models:
+                model = default or next(iter(models))
+            efforts, effort = models[model]
+            if config.get("model_reasoning_effort") in efforts:
+                effort = config["model_reasoning_effort"]
+            return models, model, effort
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.warning("Telegram catalog unavailable session=%s error=%s", sid, type(exc).__name__)
+        raise HTTPException(503, "Codex model catalog unavailable") from None
+    finally:
+        manager._active_work -= 1
+
+
+def _telegram_model_scope(manager, uid, sid):
+    state = manager._get_user_channel_state_for_user(user_id=uid)
+    channel = manager._current_channel_id_for_user_state(user_state=state)
+    return hashlib.sha256(f"{uid}:{sid}:{channel}:{_current_catalog_scope(sid)}".encode()).hexdigest()[:32]
+
+
+async def _telegram_models(manager, link, sid, body):
+    uid = link.console_user_id
+    scope = _telegram_model_scope(manager, uid, sid)
+    catalog, default_model, default_effort = await _telegram_catalog(manager, sid)
+    saved = link.session_models.get(sid, {})
+    model, effort = default_model, default_effort
+    if saved.get("scope") == scope and saved.get("model"):
+        selected, level = saved["model"], saved.get("effort")
+        if selected in catalog and (level in catalog[selected][0] or (not level and not catalog[selected][0])):
+            model, effort = selected, level
+        elif body["action"] == "chat":
+            raise HTTPException(412, "Reselect a supported model and effort")
+
+    # Bind each callback to the account, workspace, provider and current selection.
+    # Regenerate from the live catalog on a tap rather than accepting raw IDs.
+    def choice(kind, name, level):
+        data = [scope, model, effort, kind, name, level]
+        return hashlib.sha256(json.dumps(data).encode()).hexdigest()[:32]
+
+    if body["action"] == "select_model":
+        token = body.get("choice")
+        options = {choice("model", m, d): (m, d) for m, (_, d) in catalog.items()}
+        options.update({choice("effort", model, e): (model, e) for e in catalog[model][0]})
+        options[choice("default", default_model, default_effort)] = (None, None)
+        if not isinstance(token, str) or token not in options:
+            raise HTTPException(409, "Model selection changed")
+        model, effort = options[token]
+        saved = {"scope": scope, "model": model, "effort": effort}
+        if not model:
+            model, effort = default_model, default_effort
+    result = {"model": model, "effort": effort}
+    if body["action"] != "chat":
+        result.update(
+            models=[{"id": m, "choice": choice("model", m, d)} for m, (_, d) in catalog.items()],
+            efforts=[{"id": e, "choice": choice("effort", model, e)} for e in catalog[model][0]],
+            supportsPersistent=any("persistent" in levels for levels, _ in catalog.values()),
+            defaultChoice=choice("default", default_model, default_effort),
+        )
+    return scope, saved, result
+
+
 @app.post("/internal/telegram")
 async def telegram_bridge(request: Request, body: dict = Body(...)):
     _telegram_auth(request)
@@ -6047,7 +6154,7 @@ async def telegram_bridge(request: Request, body: dict = Body(...)):
 
         await manager._store.update(remember)
         return {"ok": True}
-    if action not in ("list", "select", "new", "chat"):
+    if action not in ("list", "select", "new", "chat", "models", "select_model"):
         raise HTTPException(400, "Unknown action")
     if update in link.recent:
         return {"duplicate": True}
@@ -6096,15 +6203,37 @@ async def telegram_bridge(request: Request, body: dict = Body(...)):
             raise HTTPException(404, "Unknown session")
         threads.pop(sid, None)
 
+    settings = link.session_models
+    selection = {}
+    scope = None
+    picking = action in ("models", "select_model")
+    if picking and (not sid or sid != link.session_id or sid != body.get("sessionId")):
+        raise HTTPException(409, "Workspace changed")
+    if picking or (action == "chat" and sid in settings):
+        scope, saved, selection = await _telegram_models(manager, link, sid, body)
+        if action == "select_model":
+            settings = {**settings, sid: saved}
+
     def save(st):
         if st.telegram_console_links.get(key) != link or manager.is_user_banned(uid):
             raise HTTPException(409, "Selection changed")
+        if scope and (
+            not manager.can_user_access_session(user_id=uid, session_id=sid)
+            or manager.session_deletion_pending(sid)
+            or scope != _telegram_model_scope(manager, uid, sid)
+        ):
+            raise HTTPException(409, "Workspace changed")
         st.telegram_console_links[key] = replace(
-            link, session_id=sid, threads=threads, recent=(*link.recent[-63:], update), legacy_selection=None
+            link, session_id=sid, threads=threads, session_models=settings,
+            recent=(*link.recent[-63:], update), legacy_selection=None
         )
 
     await manager._store.update(save)
     result = {"sessions": sessions, "sessionId": sid, "threadId": threads.get(sid)}
+    if selection:
+        result.update(selection)
+    elif sid and (saved := settings.get(sid)) and saved.get("scope") == _telegram_model_scope(manager, uid, sid):
+        result.update(model=saved.get("model"), effort=saved.get("effort"))
     if action == "list":
         result["menuVersion"] = update
     if action == "chat" and sid:
