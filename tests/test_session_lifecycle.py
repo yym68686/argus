@@ -94,6 +94,10 @@ class LifecycleTests(unittest.TestCase):
             "/admin/users",
             "/admin/users/{user_id}/limits",
             "/admin/users/{user_id}/ban",
+            "/admin/users/{user_id}/channels",
+            "/admin/users/{user_id}/channels/{channel_id}",
+            "/admin/users/{user_id}/channels/{channel_id}/key",
+            "/admin/users/{user_id}/channels/{channel_id}/select",
             "/admin/users/{user_id}/channels/{channel_id}/access",
             "/admin/overview",
             "/admin/settings/gateway-api-access",
@@ -252,6 +256,110 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(sum(isinstance(r, PermissionError) for r in results), 1)
             self.assertEqual(len(self.manager._store.state.sessions), 1)
             self.assertIn("old", self.manager._store.state.agents)
+
+    def test_admin_channel_scope_and_permissions(self):
+        admin, auth = self.register_and_bind()
+        uid, member = self.register("member@example.test")
+        path = f"/admin/users/{uid}/channels"
+        key = self.client.post("/me/developer-keys", headers=auth, json={"name": "dev"}).json()["issuedKey"]
+        fields = {"name": "custom", "apiKey": "private-fixture-key", "baseUrl": "https://provider.example/v1"}
+        for method, suffix in [
+            ("GET", ""),
+            ("POST", ""),
+            ("PATCH", "/gateway"),
+            ("POST", "/gateway/select"),
+            ("DELETE", "/gateway"),
+            ("DELETE", "/gateway/key"),
+        ]:
+            for headers, status in [({}, 401), (member, 403), ({"Authorization": "Bearer " + key["token"]}, 403)]:
+                result = self.client.request(method, path + suffix, headers=headers, json=fields)
+                self.assertEqual(result.status_code, status, result.text)
+                self.assertNotIn(fields["apiKey"], result.text)
+        self.assertEqual(self.client.get("/admin/users/0/channels", headers=auth).status_code, 404)
+        for builtin in ["gateway", "0-0.pro"]:
+            self.assertEqual(self.client.patch(path + "/" + builtin, headers=auth, json=fields).status_code, 400)
+            self.assertEqual(self.client.delete(path + "/" + builtin, headers=auth).status_code, 400)
+        self.assertEqual(self.client.delete(path + "/gateway/key", headers=auth).status_code, 400)
+        created = self.client.post(path, headers=auth, json=fields)
+        self.assertEqual(created.status_code, 200)
+        self.assertEqual(created.json()["userId"], uid)
+        self.assertNotIn(fields["apiKey"], created.text)
+        self.assertNotIn(fields["baseUrl"], self.client.get("/me/channels", headers=auth).text)
+        cid = created.json()["channels"][-1]["channelId"]
+        self.assertEqual(self.client.delete(f"/admin/users/{admin}/channels/{cid}", headers=auth).status_code, 404)
+        self.assertEqual(self.client.delete(path + "/custom", headers=auth).status_code, 404)
+        self.assertIn(cid, self.client.get("/me/channels", headers=member).text)
+
+    def test_admin_channel_changes_are_atomic_and_apply_to_existing_sessions(self):
+        _, auth = self.register_and_bind()
+        uid, member = self.register("member@example.test")
+        self.client.portal.call(self.manager.reserve_session, OTHER, uid)
+        self.client.portal.call(self.manager.bind_runtime, OTHER, "app_unknown")
+        path = f"/admin/users/{uid}/channels"
+        old = {"name": "work", "apiKey": "fixture-old-key", "baseUrl": "https://old.example/v1"}
+        new = {"name": "office", "apiKey": "fixture-new-key", "baseUrl": "https://new.example/v1"}
+        ch = self.client.post(path, headers=auth, json=old).json()["channels"][-1]
+        endpoint = path + "/" + ch["channelId"]
+        self.assertEqual(
+            self.client.post(endpoint + "/select", headers=auth).json()["currentChannelId"], ch["channelId"]
+        )
+        target = self.manager.resolve_openai_proxy_target_for_session
+        self.assertEqual(target(OTHER)["apiKey"], old["apiKey"])
+        self.assertEqual(target(SID)["apiKey"], "model-fixture")
+        for invalid in [
+            {"baseUrl": new["baseUrl"]},
+            {"apiKey": ""},
+            {"apiKey": None},
+            {"apiKey": ch["apiKeyMasked"]},
+            {"apiKey": "bad\nvalue"},
+            {"name": "gateway"},
+            {"name": "Bad name", "apiKey": new["apiKey"]},
+            {"userId": uid, **new},
+            {**new, "baseUrl": "http://bad.example"},
+            {**new, "baseUrl": "https://127.0.0.1/v1"},
+            {**new, "baseUrl": "https://secret@bad.example"},
+            {**new, "baseUrl": "https://bad.example?a=b"},
+        ]:
+            r = self.client.patch(endpoint, headers=auth, json=invalid)
+            self.assertEqual(r.status_code, 400, r.text)
+            self.assertNotIn(new["apiKey"], r.text)
+            self.assertEqual(target(OTHER)["apiKey"], old["apiKey"])
+            self.assertEqual(target(OTHER)["baseUrl"], old["baseUrl"])
+        result = self.client.patch(endpoint, headers=auth, json={**new, "expectedBaseUrl": old["baseUrl"]})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertNotIn(new["apiKey"], result.text)
+        self.assertEqual(result.json()["currentChannel"]["name"], "office")
+        stale = self.client.patch(endpoint, headers=auth, json={"apiKey": "stale", "expectedBaseUrl": old["baseUrl"]})
+        self.assertEqual(stale.status_code, 409)
+        own_path = "/me/channels/" + ch["channelId"]
+        stale_self = self.client.put(
+            own_path + "/key", headers=member, json={"apiKey": "stale", "expectedBaseUrl": old["baseUrl"]}
+        )
+        self.assertEqual(stale_self.status_code, 409)
+        self.client.portal.call(self.manager._store.load)
+        self.assertEqual(target(OTHER)["upstreamUrl"], new["baseUrl"] + "/responses")
+        self.assertEqual(target(OTHER)["apiKey"], new["apiKey"])
+        self.assertEqual(self.client.get("/me/channels", headers=member).json()["currentChannel"]["name"], "office")
+        self.assertEqual(self.client.patch(endpoint, headers=auth, json={"name": "renamed"}).status_code, 200)
+        self.assertEqual(target(OTHER)["apiKey"], new["apiKey"])
+        cleared = self.client.delete(endpoint + "/key", headers=auth)
+        self.assertFalse(cleared.json()["channels"][-1]["hasApiKey"])
+        self.assertNotEqual(cleared.json()["currentChannelId"], ch["channelId"])
+        self.assertEqual(self.client.post(endpoint + "/select", headers=auth).status_code, 400)
+        self.assertEqual(self.client.patch(endpoint, headers=auth, json={"apiKey": "replacement"}).status_code, 200)
+        self.client.post(endpoint + "/select", headers=auth)
+        self.assertEqual(target(OTHER)["apiKey"], "replacement")
+        self.assertEqual(self.client.patch(own_path, headers=member, json={"name": "self"}).status_code, 200)
+        self.assertEqual(
+            self.client.put(
+                own_path + "/key", headers=member, json={"apiKey": "own-key", "expectedBaseUrl": new["baseUrl"]}
+            ).status_code,
+            200,
+        )
+        self.assertEqual(target(OTHER)["apiKey"], "own-key")
+        self.assertNotIn(ch["channelId"], self.client.delete(endpoint, headers=auth).text)
+        self.assertEqual(target(OTHER)["channelId"], "gateway")
+        self.network.assert_not_called()
 
     def test_session_limits_and_channels_persist(self):
         uid, auth = self.register_and_bind()

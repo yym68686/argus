@@ -369,3 +369,130 @@ test("Telegram account mismatch and declined consent keep the current provider",
   await expect(page.getByRole("button", { name: "Sign in with 0-0" })).toBeEnabled();
   expect(new URL(page.url()).hash).toBe("");
 });
+
+test("admin API settings manage only the selected user's channels, masking keys and retaining focus", async ({ page }) => {
+  const { errors, unknown, requests } = await setup(page);
+  const path = "/admin/users/45/channels";
+  const writes: { url: string; method: string; body: unknown }[] = [];
+  let current = "gateway";
+  let name = "research";
+  let baseUrl = "https://example.org/v1";
+  let present = false;
+  let hasKey = false;
+  await page.route("**/admin/users/45/channels**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url()).pathname;
+    const method = req.method();
+    const body = req.postDataJSON();
+    if (method !== "GET") writes.push({ url, method, body });
+    if (url === path && method === "POST") present = hasKey = true;
+    if (url === path + "/c1" && method === "PATCH") {
+      name = body.name ?? name;
+      baseUrl = body.baseUrl ?? baseUrl;
+    }
+    if (url === path + "/c1/select") current = "c1";
+    if (url === path + "/c1/key" && method === "DELETE") { hasKey = false; current = "gateway"; }
+    if (url === path + "/c1" && method === "DELETE") present = false;
+    const channels = [
+      { channelId: "gateway", name: "gateway", kind: "builtin", ready: true, baseUrl: "https://gateway.example.org/v1" },
+      { channelId: "0-0.pro", name: "0-0.pro", kind: "builtin", ready: false },
+      ...(present ? [{ channelId: "c1", name, kind: "custom", ready: hasKey, hasApiKey: hasKey,
+        apiKeyMasked: hasKey ? "work***test" : null, baseUrl, canSetKey: true, canDelete: true, canClearKey: hasKey }] : []),
+    ].map(c => ({ ...c, selected: current === c.channelId }));
+    await route.fulfill({ json: { ok: true, userId: 45, currentChannelId: current, channels,
+      createdChannelId: method === "POST" && url === path ? "c1" : undefined } });
+  });
+  await page.goto("/users");
+  const open = page.getByRole("button", { name: "Manage" });
+  await open.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("tab", { name: "Account" }).focus();
+  await page.keyboard.press("ArrowRight");
+  const choose = dialog.getByRole("combobox", { name: "Channel" });
+  await expect(choose).toHaveValue("gateway");
+  await expect(dialog.getByText(/gateway is shared/)).toBeVisible();
+  await choose.selectOption("0-0.pro");
+  await expect(dialog.getByText(/0-0 login/)).toBeVisible();
+  const key = dialog.getByLabel("API key", { exact: true });
+  await expect(key).toHaveCount(0);
+  await dialog.getByRole("button", { name: "New channel" }).click();
+  await dialog.getByLabel("Channel name").fill(name);
+  await dialog.getByLabel("Base URL").fill(baseUrl);
+  await expect(key).toHaveAttribute("type", "password");
+  await key.fill("work-old-test");
+  await dialog.getByRole("button", { name: "Create channel" }).click();
+  await expect(choose).toHaveValue("c1");
+  await expect(key).toHaveValue("");
+  await expect(dialog).toContainText("work***test");
+  await dialog.getByRole("button", { name: "Set default" }).click();
+  await expect(dialog.getByText("Default", { exact: true })).toBeVisible();
+  await dialog.getByLabel("Base URL").fill("https://other.example.org/v1");
+  const save = dialog.getByRole("button", { name: "Save changes" });
+  await expect(save).toBeDisabled();
+  await key.fill("work-new-test");
+  await save.click();
+  await expect(save).toBeDisabled();
+  await expect(key).toHaveValue("");
+  expect(writes[2]).toEqual({ url: path + "/c1", method: "PATCH",
+    body: { apiKey: "work-new-test", baseUrl: "https://other.example.org/v1", expectedBaseUrl: "https://example.org/v1" } });
+  await dialog.getByLabel("Channel name").fill("science");
+  await save.click();
+  await expect(choose.locator("option:checked")).toContainText("science");
+  expect(writes[3].body).toEqual({ name: "science", expectedBaseUrl: "https://other.example.org/v1" });
+  await key.fill("unsaved-draft");
+  await choose.selectOption("gateway");
+  await choose.selectOption("c1");
+  await expect(key).toHaveValue("");
+  await dialog.getByRole("button", { name: "Remove Key" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Remove Key" }).click();
+  await expect(dialog.getByText("Needs key")).toBeVisible();
+  await dialog.getByRole("button", { name: "Delete channel" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+  expect(writes).toHaveLength(5);
+  await dialog.getByRole("button", { name: "Delete channel" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await expect(choose).toHaveValue("gateway");
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  expect(requests.some((r) => r.path === "/me/channels")).toBe(false);
+  expect(unknown).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("admin API settings handle loading errors and keep drafts isolated on narrow screens", async ({ page }) => {
+  await setup(page);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.addInitScript(() => {
+    localStorage.setItem("argus-language", "zh-CN");
+    localStorage.setItem("argus-theme", "light");
+  });
+  await page.route("**/admin/users", route => route.fulfill({ json: { users: [45, 46].map(userId => ({
+    userId, email: "person" + userId + "@example.org", sessionCount: 1, gatewayAccess: "inherit",
+    developerApiKeyCount: 0, usage24h: { totalTokens: 0 },
+  })) } }));
+  let attempts = 0;
+  await page.route("**/admin/users/*/channels", route => {
+    if (!attempts++) return route.fulfill({ status: 503, json: { detail: "Provider list unavailable" } });
+    const userId = Number(new URL(route.request().url()).pathname.split("/")[3]);
+    return route.fulfill({ json: { userId, currentChannelId: "id", channels: [
+      { channelId: "id", kind: "custom", name: "channel-" + userId, baseUrl: "https://example.org/v1",
+        ready: true, selected: true, hasApiKey: true, apiKeyMasked: "test***mask", canDelete: true, canClearKey: true },
+    ] } });
+  });
+  await page.goto("/users");
+  const dialog = page.getByRole("dialog");
+  for (const id of [45, 46]) {
+    await page.getByText("person" + id + "@example.org").first().click();
+    await dialog.getByRole("tab", { name: "API 设置" }).click();
+    if (id === 45) await dialog.getByRole("button", { name: "重试" }).click();
+    await expect(dialog.getByLabel("渠道名称")).toHaveValue("channel-" + id);
+    const key = dialog.getByLabel("API 密钥", { exact: true });
+    await expect(key).toHaveValue("");
+    const body = dialog.locator(".dialog-body");
+    expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
+    await key.fill("draft");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  }
+});

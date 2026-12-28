@@ -1208,6 +1208,35 @@ def _custom_channel_endpoint(url: str):
     return parsed
 
 
+def _validated_custom_base_url(raw: str) -> str:
+    url = _normalize_openai_base_url(raw)
+    try:
+        if not url:
+            raise ValueError
+        parsed = _custom_channel_endpoint(url)
+        # DNS names are resolved and pinned by _post_custom_channel at request time.
+        host = parsed.hostname.rstrip(".").lower()
+        if host == "localhost" or host.endswith(".localhost"):
+            raise ValueError
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            if not address.is_global or address.is_multicast:
+                raise ValueError
+    except (ValueError, requests.RequestException):
+        raise ValueError("Enter a public HTTPS base URL without credentials or query parameters.") from None
+    return url
+
+
+def _validated_custom_key(raw: str) -> str:
+    value = _normalize_channel_api_key(raw)
+    if not value or "***" in value or _secret_storage_is_sealed(value) or not value.isascii() or not value.isprintable():
+        raise ValueError("Invalid API key")
+    return value
+
+
 def _post_custom_channel(url: str, **kwargs):
     # The gateway also has private access to Fugue and all runtimes. Connect
     # directly to a validated address, retaining the original TLS/HTTP identity.
@@ -4448,14 +4477,9 @@ class SessionManager:
         if not channel_name:
             raise ValueError("Invalid channel name")
         if channel_name in CHANNEL_IDS_BUILTIN:
-            raise ValueError(f"Channel already exists: {channel_name}")
-        normalized_base_url = _normalize_openai_base_url(base_url)
-        if not normalized_base_url:
-            raise ValueError("Invalid baseUrl")
-        _custom_channel_endpoint(normalized_base_url)
-        normalized_api_key = _normalize_channel_api_key(api_key)
-        if not normalized_api_key:
-            raise ValueError("Missing apiKey")
+            raise ValueError("Channel name already in use")
+        normalized_base_url = _validated_custom_base_url(base_url)
+        normalized_api_key = _validated_custom_key(api_key)
 
         created: Optional[PersistedUserChannel] = None
 
@@ -4468,7 +4492,7 @@ class SessionManager:
                 st.user_channels[user_key] = user_state
             for existing in (user_state.custom_channels or {}).values():
                 if isinstance(existing, PersistedUserChannel) and existing.name == channel_name:
-                    raise ValueError(f"Channel already exists: {channel_name}")
+                    raise ValueError("Channel name already in use")
             channel_id = _new_custom_channel_id()
             while channel_id in CHANNEL_IDS_BUILTIN or channel_id in (user_state.custom_channels or {}):
                 channel_id = _new_custom_channel_id()
@@ -4490,44 +4514,54 @@ class SessionManager:
             raise RuntimeError("Channel was not created")
         return created
 
-    async def rename_user_channel(self, *, user_id: int, channel_id: str, new_name: str) -> PersistedUserChannel:
-        if not isinstance(user_id, int) or user_id <= 0:
-            raise ValueError("Invalid userId")
-        resolved_channel_id = self._resolve_user_channel_id(user_id=user_id, raw_channel=channel_id)
-        if not resolved_channel_id:
-            raise ValueError(f"Unknown channel: {channel_id}")
-        if resolved_channel_id in CHANNEL_IDS_BUILTIN:
-            raise ValueError("Builtin channel cannot be renamed")
-        normalized_name = _normalize_channel_name(new_name)
-        if not normalized_name:
-            raise ValueError("Invalid channel name")
-        if normalized_name in CHANNEL_IDS_BUILTIN:
-            raise ValueError(f"Channel already exists: {normalized_name}")
+    async def update_user_channel(
+        self,
+        *,
+        user_id: int,
+        channel_id: str,
+        name: Optional[str] = None,
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        expected_base_url: Optional[str] = None,
+    ) -> PersistedUserChannel:
+        """Commit related changes together. A saved key never follows a changed endpoint."""
+        resolved = self._resolve_user_channel_id(user_id=user_id, raw_channel=channel_id)
+        if not resolved:
+            raise ValueError("Unknown channel")
+        if resolved in CHANNEL_IDS_BUILTIN:
+            raise ValueError("Built-in channel settings are managed separately")
+        if name is not None:
+            name = _normalize_channel_name(name)
+            if not name or name in CHANNEL_IDS_BUILTIN:
+                raise ValueError("Invalid channel name")
+        if base_url is not None:
+            base_url = _validated_custom_base_url(base_url)
+        if api_key is not None:
+            api_key = _validated_custom_key(api_key)
+        updated = None
 
-        updated: Optional[PersistedUserChannel] = None
-
-        def _write(st: SessionState) -> None:
+        def _write(st: SessionState):
             nonlocal updated
-            user_state = st.edit_channels(str(user_id))
-            if not isinstance(user_state, PersistedUserChannelState):
-                raise ValueError(f"Unknown channel: {channel_id}")
-            channel = (user_state.custom_channels or {}).get(resolved_channel_id)
-            if not isinstance(channel, PersistedUserChannel):
-                raise ValueError(f"Unknown channel: {channel_id}")
-            for existing in (user_state.custom_channels or {}).values():
-                if not isinstance(existing, PersistedUserChannel):
-                    continue
-                if existing.channel_id != resolved_channel_id and existing.name == normalized_name:
-                    raise ValueError(f"Channel already exists: {normalized_name}")
-            if channel.name == normalized_name:
-                updated = channel
-                return
-            updated = replace(channel, name=normalized_name, updated_at_ms=_now_ms())
-            user_state.custom_channels[resolved_channel_id] = updated
+            state = st.edit_channels(str(user_id))
+            channel = state.custom_channels.get(resolved) if state else None
+            if not channel:
+                raise ValueError("Unknown channel")
+            if expected_base_url is not None and channel.base_url != expected_base_url:
+                raise HTTPException(409, "Channel endpoint changed. Refresh and try again.")
+            if name and any(c.channel_id != resolved and c.name == name for c in state.custom_channels.values()):
+                raise ValueError("Channel name already in use")
+            if base_url and base_url != channel.base_url and channel.api_key and not api_key:
+                raise ValueError("Enter a new API key when changing the base URL.")
+            updated = replace(
+                channel,
+                name=name or channel.name,
+                base_url=base_url or channel.base_url,
+                api_key=api_key or channel.api_key,
+                updated_at_ms=_now_ms(),
+            )
+            state.custom_channels[resolved] = updated
 
         await self._store.update(_write)
-        if updated is None:
-            raise RuntimeError("Channel was not renamed")
         return updated
 
     async def delete_user_channel(self, *, user_id: int, channel_id: str) -> dict[str, Any]:
@@ -4600,36 +4634,21 @@ class SessionManager:
             "currentChannel": current_channel,
         }
 
-    async def set_user_channel_api_key(self, *, user_id: int, channel_id: str, api_key: str) -> dict[str, Any]:
-        if not isinstance(user_id, int) or user_id <= 0:
-            raise ValueError("Invalid userId")
-        resolved_channel_id = self._resolve_user_channel_id(user_id=user_id, raw_channel=channel_id)
-        if not resolved_channel_id:
-            raise ValueError(f"Unknown channel: {channel_id}")
-        normalized_api_key = _normalize_channel_api_key(api_key)
-        if not normalized_api_key:
-            raise ValueError("Missing apiKey")
-
-        def _write(st: SessionState) -> None:
-            user_key = str(user_id)
-            user_state = st.edit_channels(user_key)
-            if not isinstance(user_state, PersistedUserChannelState):
-                user_state = PersistedUserChannelState()
-                st.user_channels[user_key] = user_state
-            if resolved_channel_id == CHANNEL_ID_GATEWAY:
-                raise ValueError("Gateway channel key is managed by gateway env")
-            if resolved_channel_id == CHANNEL_ID_ZERO_ZERO_PRO:
-                raise ValueError("Sign in with 0-0 to connect this provider")
-            channel = (user_state.custom_channels or {}).get(resolved_channel_id)
-            if not isinstance(channel, PersistedUserChannel):
-                raise ValueError(f"Unknown channel: {channel_id}")
-            user_state.custom_channels[resolved_channel_id] = replace(
-                channel,
-                api_key=normalized_api_key,
-                updated_at_ms=_now_ms(),
-            )
-
-        await self._store.update(_write)
+    async def set_user_channel_api_key(
+        self,
+        *,
+        user_id: int,
+        channel_id: str,
+        api_key: str,
+        expected_base_url: Optional[str] = None,
+    ) -> dict[str, Any]:
+        updated = await self.update_user_channel(
+            user_id=user_id,
+            channel_id=channel_id,
+            api_key=api_key,
+            expected_base_url=expected_base_url,
+        )
+        resolved_channel_id = updated.channel_id
         listed = self.list_channels_for_user(user_id=user_id)
         current_channel = listed.get("currentChannel")
         selected_channel = next(
@@ -5660,10 +5679,10 @@ async def me_channel_rename(channel_id: str, request: Request):
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="Invalid JSON body")
     try:
-        updated = await manager.rename_user_channel(
+        updated = await manager.update_user_channel(
             user_id=principal.user_id,
             channel_id=channel_id,
-            new_name=str(body.get("newName") or body.get("name") or ""),
+            name=str(body.get("newName") or body.get("name") or ""),
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -5706,6 +5725,7 @@ async def me_channel_key_set(channel_id: str, request: Request):
             user_id=principal.user_id,
             channel_id=channel_id,
             api_key=str(body.get("apiKey") or ""),
+            expected_base_url=body.get("expectedBaseUrl"),
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -6389,6 +6409,104 @@ async def update_ban(request: Request, user_id: int, body: dict = Body(...)):
             if live:
                 await live.close_attached_websockets(code=1008, reason="Account suspended")
     return {"ok": True, "banned": flag}
+
+
+def _admin_channel_target(request: Request, user_id: int, channel_id: str):
+    manager, _ = _admin_target(request, user_id)
+    # Unlike personal shortcuts, an admin operation must match the exact ID
+    # shown for this user, never a similarly named channel.
+    state = manager._get_user_channel_state_for_user(user_id=user_id)
+    if channel_id not in CHANNEL_IDS_BUILTIN and channel_id not in state.custom_channels:
+        raise HTTPException(404, "Unknown channel")
+    return manager
+
+
+async def _admin_channel_fields(request: Request, *, creating=False):
+    # Avoid echoing malformed key material in a validation response.
+    try:
+        fields = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Invalid JSON body") from None
+    editable = {"name", "baseUrl", "apiKey"}
+    if (
+        not isinstance(fields, dict)
+        or not editable.intersection(fields)
+        or (creating and set(fields) != editable)
+        or set(fields) - editable - {"expectedBaseUrl"}
+        or any(not isinstance(value, str) for value in fields.values())
+    ):
+        raise HTTPException(400, "Invalid channel settings")
+    return fields
+
+
+@app.get("/admin/users/{user_id}/channels")
+async def admin_channels(request: Request, user_id: int):
+    manager, _ = _admin_target(request, user_id)
+    return manager.list_channels_for_user(user_id=user_id)
+
+
+@app.post("/admin/users/{user_id}/channels")
+async def admin_channel_create(request: Request, user_id: int):
+    manager, _ = _admin_target(request, user_id)
+    fields = await _admin_channel_fields(request, creating=True)
+    try:
+        created = await manager.create_user_channel(
+            user_id=user_id,
+            name=fields["name"],
+            base_url=fields["baseUrl"],
+            api_key=fields["apiKey"],
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"createdChannelId": created.channel_id, **manager.list_channels_for_user(user_id=user_id)}
+
+
+@app.patch("/admin/users/{user_id}/channels/{channel_id}")
+async def admin_channel_update(request: Request, user_id: int, channel_id: str):
+    manager = _admin_channel_target(request, user_id, channel_id)
+    fields = await _admin_channel_fields(request)
+    try:
+        await manager.update_user_channel(
+            user_id=user_id,
+            channel_id=channel_id,
+            name=fields.get("name"),
+            base_url=fields.get("baseUrl"),
+            api_key=fields.get("apiKey"),
+            expected_base_url=fields.get("expectedBaseUrl"),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return manager.list_channels_for_user(user_id=user_id)
+
+
+@app.post("/admin/users/{user_id}/channels/{channel_id}/select")
+async def admin_channel_select(request: Request, user_id: int, channel_id: str):
+    manager = _admin_channel_target(request, user_id, channel_id)
+    try:
+        await manager.select_user_channel(user_id=user_id, channel_id=channel_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return manager.list_channels_for_user(user_id=user_id)
+
+
+@app.delete("/admin/users/{user_id}/channels/{channel_id}")
+async def admin_channel_delete(request: Request, user_id: int, channel_id: str):
+    manager = _admin_channel_target(request, user_id, channel_id)
+    try:
+        await manager.delete_user_channel(user_id=user_id, channel_id=channel_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return manager.list_channels_for_user(user_id=user_id)
+
+
+@app.delete("/admin/users/{user_id}/channels/{channel_id}/key")
+async def admin_channel_clear_key(request: Request, user_id: int, channel_id: str):
+    manager = _admin_channel_target(request, user_id, channel_id)
+    try:
+        await manager.clear_user_channel_api_key(user_id=user_id, channel_id=channel_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return manager.list_channels_for_user(user_id=user_id)
 
 
 @app.put("/admin/users/{user_id}/channels/{channel_id}/access")

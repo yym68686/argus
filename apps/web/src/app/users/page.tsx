@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { Ban, KeyRound, RefreshCw, Server, Users } from "lucide-react";
+import { Ban, KeyRound, RefreshCw, Server, UserRound, Users } from "lucide-react";
 import { useT } from "@/lib/i18n";
 import { useGatewayWsUrlState, gatewayFetchJson } from "@/lib/gateway";
 import { fetchAdminUsers, updateAdminUserBan, updateAdminUserLimits, type AdminUserSummary as User } from "@/lib/admin";
@@ -11,6 +11,8 @@ import { Badge, EmptyState, InlineError, Fact } from "@/components/console-primi
 import { Button, Input, Select } from "@/components/argus-ui/controls";
 import { FormDialog } from "@/components/argus-ui/form-dialog";
 import { DataTable, DirectoryTools, Summary, type Column } from "@/components/argus-ui/directory";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { UserChannels } from "./user-channels";
 import { toast } from "@/components/argus-ui/notifications";
 
 const display = (user: User) => user.email || user.username || String(user.userId);
@@ -195,78 +197,87 @@ export default function UsersPage() {
         }}
       >
         {selected && (
-          <div className="grid min-w-0 gap-5">
-            <div className="info-grid">
-              <Fact label="User ID" value={String(selected.userId)} />
-              <Fact label="Last sign-in" value={formatWhen(selected.lastLoginAtMs)} />
-              <Fact label="Sessions" value={formatSessionCount(selected.sessionCount)} />
-              <Fact label="24h tokens" value={formatInt(selected.usage24h.totalTokens)} />
-              <Fact label="Telegram" value={String(selected.telegramProfile?.userId ?? "—")} />
-              <Fact label="API keys" value={formatInt(selected.developerApiKeyCount)} />
-            </div>
-            <form
-              className="grid gap-3 border-t pt-4"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void change(() =>
-                  updateAdminUserLimits(url, selected.userId, { maxSessions: limit ? Number(limit) : null }),
-                );
-              }}
-            >
-              <label className="field">
-                {t("Session limit")}
-                <Input
-                  value={limit}
-                  type="number"
-                  min={1}
-                  max={100000}
-                  step={1}
-                  placeholder={t("Default ({0})", String(selected.defaultMaxSessions ?? "∞"))}
-                  onValueChange={setLimit}
-                />
-              </label>
-              <Button
-                className="justify-self-start"
-                variant="secondary"
-                disabled={busy || limit === String(selected.maxSessions ?? "")}
-                type="submit"
-              >
-                {t("Save limit")}
-              </Button>
-            </form>
-            <div className="grid gap-3 border-t pt-4">
-              <Select
-                label={t("Gateway API access")}
-                options={["inherit", "allow", "deny"].map((value) => ({ value, label: t(value) }))}
-                value={access}
-                onValueChange={setAccess}
-              />
-              <Button
-                className="justify-self-start"
-                variant="secondary"
-                disabled={busy || selected.gatewayAccess === access}
-                onClick={() =>
+          <Tabs key={selected.userId} defaultValue="account" className="min-w-0 gap-5">
+            <TabsList className="w-full" aria-label={t("Manage")}>
+              <TabsTrigger value="account" disabled={busy}><UserRound />{t("Account")}</TabsTrigger>
+              <TabsTrigger value="api" disabled={busy}><KeyRound />{t("API settings")}</TabsTrigger>
+            </TabsList>
+            <TabsContent value="account" className="grid min-w-0 gap-5">
+              <div className="info-grid">
+                <Fact label="User ID" value={String(selected.userId)} />
+                <Fact label="Last sign-in" value={formatWhen(selected.lastLoginAtMs)} />
+                <Fact label="Sessions" value={formatSessionCount(selected.sessionCount)} />
+                <Fact label="24h tokens" value={formatInt(selected.usage24h.totalTokens)} />
+                <Fact label="Telegram" value={String(selected.telegramProfile?.userId ?? "—")} />
+                <Fact label="API keys" value={formatInt(selected.developerApiKeyCount)} />
+              </div>
+              <form
+                className="grid gap-3 border-t pt-4"
+                onSubmit={(e) => {
+                  e.preventDefault();
                   void change(() =>
-                    gatewayFetchJson(url, `/admin/users/${selected.userId}/channels/gateway/access`, {
-                      method: "PUT",
-                      body: JSON.stringify({ accessMode: access }),
-                    }),
-                  )
-                }
+                    updateAdminUserLimits(url, selected.userId, { maxSessions: limit ? Number(limit) : null }),
+                  );
+                }}
               >
-                {t("Save access")}
-              </Button>
-            </div>
-            {!selected.isAdmin && (
-              <Button
-                variant={selected.banned ? "secondary" : "destructive"}
-                disabled={busy}
-                onClick={() => void toggle(selected)}
-              >
-                {t(selected.banned ? "Restore access" : "Suspend")}
-              </Button>
-            )}
-          </div>
+                <label className="field">
+                  {t("Session limit")}
+                  <Input
+                    value={limit}
+                    type="number"
+                    min={1}
+                    max={100000}
+                    step={1}
+                    placeholder={t("Default ({0})", String(selected.defaultMaxSessions ?? "∞"))}
+                    onValueChange={setLimit}
+                  />
+                </label>
+                <Button
+                  className="justify-self-start"
+                  variant="secondary"
+                  disabled={busy || limit === String(selected.maxSessions ?? "")}
+                  type="submit"
+                >
+                  {t("Save limit")}
+                </Button>
+              </form>
+              <div className="grid gap-3 border-t pt-4">
+                <Select
+                  label={t("Gateway API access")}
+                  options={["inherit", "allow", "deny"].map((value) => ({ value, label: t(value) }))}
+                  value={access}
+                  onValueChange={setAccess}
+                />
+                <Button
+                  className="justify-self-start"
+                  variant="secondary"
+                  disabled={busy || selected.gatewayAccess === access}
+                  onClick={() =>
+                    void change(() =>
+                      gatewayFetchJson(url, `/admin/users/${selected.userId}/channels/gateway/access`, {
+                        method: "PUT",
+                        body: JSON.stringify({ accessMode: access }),
+                      }),
+                    )
+                  }
+                >
+                  {t("Save access")}
+                </Button>
+              </div>
+              {!selected.isAdmin && (
+                <Button
+                  variant={selected.banned ? "secondary" : "destructive"}
+                  disabled={busy}
+                  onClick={() => void toggle(selected)}
+                >
+                  {t(selected.banned ? "Restore access" : "Suspend")}
+                </Button>
+              )}
+            </TabsContent>
+            <TabsContent value="api" className="min-w-0">
+              <UserChannels url={url} userId={selected.userId} busy={busy} setBusy={setBusy} />
+            </TabsContent>
+          </Tabs>
         )}
       </FormDialog>
       {confirmDialog}

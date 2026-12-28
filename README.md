@@ -29,6 +29,8 @@ Open **切换模型** or **思考级别** in the Telegram session menu to see th
 
 ## Model providers
 
+Administrators can manage an individual account under **Users → Manage → API settings**. Add, edit or remove custom channels and select the default for subsequent requests. Keys are masked. Leave the field empty to keep a saved key, or enter a replacement when changing the base URL. Shared gateway credentials remain in admin settings. Users authorize 0-0 themselves.
+
 Use **API settings** on the web or in Telegram's private session menu. Switch among configured providers with a button. New requests for all workspaces of the linked Argus account follow the selection. Configure custom keys only on the web. Existing keys and defaults stay in place until the user changes them.
 
 **Sign in with 0-0** authorizes a dedicated, reusable model key. The gateway checks the issuer’s public OAuth metadata for the registered Argus callback before redirecting. After a successful model catalog check the gateway saves the key and selects 0-0 as the default in one transaction. Usage is billed to the authorizing 0-0 account. Disconnecting in Argus removes the saved key. Revoke it separately at [0-0 API keys](https://0-0.pro/keys).

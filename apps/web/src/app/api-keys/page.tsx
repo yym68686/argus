@@ -16,7 +16,7 @@ import { useAuth } from "@/components/admin-gate";
 import { Badge, EmptyState, Fact, InlineError, ContentSection } from "@/components/console-primitives";
 import { ConsoleShell } from "@/components/console-shell";
 import { Button, Input } from "@/components/argus-ui/controls";
-import type { AdminChannelEntry } from "@/lib/admin";
+import { providerStatus, type AdminChannelEntry } from "@/lib/admin";
 import { formatWhen } from "@/lib/format";
 import { useGatewayWsUrlState } from "@/lib/gateway";
 import {
@@ -39,14 +39,6 @@ import { cn } from "@/lib/utils";
 
 function channelKind(channel: AdminChannelEntry): string {
   return channel.builtinKind || channel.kind || (channel.isBuiltin ? "builtin" : "custom");
-}
-
-function providerStatus(channel: AdminChannelEntry): { label: string; tone: "success" | "warning" | "default" } {
-  if (channel.ready) return { label: "Ready", tone: "success" };
-  if (channel.disabledByAdmin) return { label: "Disabled", tone: "default" };
-  if (channel.channelId === "0-0.pro") return { label: "Sign in required", tone: "warning" };
-  if (!channel.hasApiKey && channel.canSetKey) return { label: "Needs key", tone: "warning" };
-  return { label: "Pending", tone: "warning" };
 }
 
 function isVisibleUserProvider(channel: AdminChannelEntry): boolean {
@@ -344,7 +336,9 @@ export default function ApiKeysPage() {
     setSaving(true);
     setError(null);
     try {
-      const result = await setMyChannelKey(wsUrl, selectedChannel.channelId, { apiKey: keyDraft });
+      const result = await setMyChannelKey(wsUrl, selectedChannel.channelId, {
+        apiKey: keyDraft, expectedBaseUrl: selectedChannel.baseUrl,
+      });
       applyChannels(result, selectedChannel.channelId);
       toast.success("Key updated");
     } catch (nextError) {

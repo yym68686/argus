@@ -41,6 +41,22 @@ export interface AdminChannelEntry {
   websiteUrl?: string | null;
 }
 
+export function providerStatus(channel: AdminChannelEntry): { label: string; tone: "success" | "warning" | "default" } {
+  if (channel.ready) return { label: "Ready", tone: "success" };
+  if (channel.disabledByAdmin) return { label: "Disabled", tone: "default" };
+  if (channel.channelId === "0-0.pro") return { label: "Sign in required", tone: "warning" };
+  if (!channel.hasApiKey && channel.canSetKey) return { label: "Needs key", tone: "warning" };
+  return { label: "Pending", tone: "warning" };
+}
+
+export interface UserChannelsResponse {
+  ok: true;
+  userId: number;
+  currentChannelId?: string | null;
+  currentChannel?: AdminChannelEntry | null;
+  channels: AdminChannelEntry[];
+}
+
 export interface AdminTelegramProfile {
   userId: number;
   username?: string | null;

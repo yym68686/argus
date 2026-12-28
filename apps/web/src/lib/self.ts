@@ -1,4 +1,4 @@
-import { type AdminChannelEntry, type AdminSessionRow, type SessionDeletionResponse, sessionDeletePath } from "@/lib/admin";
+import { type UserChannelsResponse, type AdminChannelEntry, type AdminSessionRow, type SessionDeletionResponse, sessionDeletePath } from "@/lib/admin";
 import { gatewayFetchJson } from "@/lib/gateway";
 
 
@@ -21,13 +21,7 @@ export interface SelfDeveloperKeysResponse {
   issuedKey?: (DeveloperKeyEntry & { token: string }) | null;
 }
 
-export interface SelfChannelsResponse {
-  ok: true;
-  userId: number;
-  currentChannelId?: string | null;
-  currentChannel?: AdminChannelEntry | null;
-  channels: AdminChannelEntry[];
-}
+export type SelfChannelsResponse = UserChannelsResponse;
 
 export interface SelfSessionsResponse {
   ok?: true;
@@ -116,7 +110,7 @@ export function selectMyChannel(wsUrl: string, channelId: string): Promise<SelfC
 export function setMyChannelKey(
   wsUrl: string,
   channelId: string,
-  body: { apiKey: string }
+  body: { apiKey: string; expectedBaseUrl?: string | null }
 ): Promise<SelfChannelsResponse & { channelId?: string | null; channel?: AdminChannelEntry | null }> {
   return gatewayFetchJson<SelfChannelsResponse & { channelId?: string | null; channel?: AdminChannelEntry | null }>(
     wsUrl,
