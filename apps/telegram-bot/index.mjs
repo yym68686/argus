@@ -128,7 +128,6 @@ export function chat(base, { ticket, sessionId, threadId }, text, remember) {
 
 const button = (text, callback_data) => ({ text, callback_data });
 const keyboard = (...rows) => ({ inline_keyboard: rows });
-const openMenu = keyboard([button("会话菜单", "open")]);
 const back = keyboard([button("返回会话菜单", "page:0")]);
 const help =
   "点工作区名称切换会话，✓ 表示当前工作区。直接发送文字即可聊天。切回工作区会续接原对话。\n\n点「新对话」可在当前工作区重新开始，已有文件和对话历史会保留。";
@@ -221,9 +220,6 @@ const beforeConnect = new Set([
 ]);
 
 export function telegramUI(api, wait = sleep) {
-  async function revalidate(check) {
-    if (check && !(await check())) throw Object.assign(new Error("Selection changed"), { status: 409 });
-  }
   async function write(method, body, recheck) {
     const editing = method === "editMessageText";
     for (let attempt = 0; ; attempt++) {
@@ -239,35 +235,49 @@ export function telegramUI(api, wait = sleep) {
         const delay = Math.max(500 * 3 ** attempt, (e.retryAfter || 0) * 1000);
         console.warn("Telegram delivery retry", method, e.status || e.code || "network", attempt + 1);
         await wait(delay);
-        await revalidate(recheck);
+        if (recheck && !(await recheck())) throw Object.assign(new Error("Selection changed"), { status: 409 });
       }
     }
   }
   const payload = (id, text, markup) => ({
     chat_id: id,
     text,
-    reply_markup: markup,
+    ...(markup && { reply_markup: markup }),
     link_preview_options: { is_disabled: true },
   });
   const send = (id, text, markup, recheck) => write("sendMessage", payload(id, text, markup), recheck);
   return {
     send,
-    async beginReply(id) {
-      try {
-        const message = await send(id, "正在处理… 如果长时间没有更新，请在 Argus 工作台查看回复。");
-        if (Number.isSafeInteger(message?.message_id) && message.message_id > 0) return message.message_id;
-      } catch (e) {
-        console.warn("Telegram progress unavailable", e.status || e.code || "network");
+    startTyping(id) {
+      const controller = new AbortController();
+      let pending = false;
+      async function refresh() {
+        if (pending || controller.signal.aborted) return;
+        pending = true;
+        try {
+          await api("sendChatAction", { chat_id: id, action: "typing" }, controller.signal);
+        } catch (e) {
+          // The indicator is optional. Stop refreshing on rejection or rate limiting.
+          if (e.status >= 400 && e.status < 500) clearInterval(timer);
+        } finally {
+          pending = false;
+        }
       }
+      // Telegram clears the action after at most five seconds or on delivery.
+      const timer = setInterval(refresh, 4000);
+      void refresh();
+      return () => {
+        clearInterval(timer);
+        controller.abort();
+      };
     },
-    async edit(id, messageId, text, markup, recheck) {
+    async edit(id, messageId, text, markup) {
       try {
-        await write("editMessageText", { ...payload(id, text, markup), message_id: messageId }, recheck);
+        await write("editMessageText", { ...payload(id, text, markup), message_id: messageId });
       } catch (e) {
         if (e.status !== 400) throw e;
         // The original panel may no longer be editable.
-        await revalidate(recheck);
-        await send(id, text, markup, recheck);
+        await send(id, text, markup);
       }
     },
     async answer(id, text) {
@@ -280,7 +290,7 @@ export function telegramUI(api, wait = sleep) {
   };
 }
 
-export function handler({ gateway, send, edit, answer, beginReply, botId, publicBase, wsUrl, turn = chat }) {
+export function handler({ gateway, send, edit, answer, startTyping, botId, publicBase, wsUrl, turn = chat }) {
   const busy = new Map();
   const web = URL.canParse(publicBase) && new URL(publicBase).protocol === "https:" ? new URL(publicBase).origin : null;
   return async (update) => {
@@ -317,12 +327,11 @@ export function handler({ gateway, send, edit, answer, beginReply, botId, public
         key,
       );
     const panel = cb && known && key !== "open";
-    // Never edit a Codex answer. Its shortcut opens a separate panel.
-    let progress, stage = "update";
-    const show = async (text, markup, recheck) => {
-      const messageId = panel ? msg.message_id : await progress;
-      return messageId ? edit(id, messageId, text, markup, recheck) : send(id, text, markup, recheck);
-    };
+    // Buttons on older answers still open a separate menu.
+    const show = (text, markup) => (panel ? edit(id, msg.message_id, text, markup) : send(id, text, markup));
+    let stage = "update";
+    const text = msg.text?.trim();
+    const chatting = !cb && !text?.startsWith("/");
     const request = (action, extra = {}) => {
       stage = action;
       return gateway({ action, telegramUserId: id, updateId, ...extra });
@@ -363,46 +372,49 @@ export function handler({ gateway, send, edit, answer, beginReply, botId, public
         return await render(data, action === "page" ? Number(sid) : undefined);
       }
 
-      const text = msg.text?.trim();
-      if (!text) return await send(id, "目前只支持私聊文字。", openMenu);
+      if (!text) return await send(id, "目前只支持私聊文字。");
       const [raw, arg] = text.split(/\s+/, 2);
       const command = raw.split("@")[0].toLowerCase();
       if (command === "/start" && arg && arg !== "menu") {
         await request("link", { code: arg });
-        return await send(id, "绑定成功。点下方按钮选择工作区。", openMenu);
+        return await send(id, "绑定成功。请打开 Telegram 菜单选择工作区。");
       }
-      if (command === "/help") return await send(id, help, openMenu);
+      if (command === "/help") return await send(id, help);
       if ((command === "/use" && arg) || command.startsWith("/use_")) {
         const sessionId = command === "/use" ? arg : command.slice(5);
         return await render(await request("select", { sessionId }));
       }
       if (command === "/new") {
         const r = await request("new");
-        if (!r.duplicate) await send(id, r.sessionId ? "下一条消息将开启新对话。" : "请先选择工作区。", openMenu);
+        if (!r.duplicate) await send(id, r.sessionId ? "下一条消息将开启新对话。" : "请先选择工作区。");
         return;
       }
       if (text.startsWith("/")) return await render(await request("list"));
       const r = await request("chat");
       if (r.duplicate) return;
-      if (!r.ticket) return await render(r);
-      // Start attaching immediately: a slow Telegram call must not expire the
-      // single-use ticket. The placeholder contains no workspace data.
-      progress = beginReply?.(id);
+      if (!r.ticket) {
+        const notice = r.sessions?.length
+          ? "请先打开 Telegram 菜单，选择要聊天的工作区。"
+          : "暂无可用工作区，请先在 Argus 创建或启动会话。";
+        return await send(id, notice);
+      }
       let threadId = r.threadId;
       stage = "turn";
-      const output = await turn(wsUrl, r, msg.text, async (newThread) => {
-        threadId = newThread;
-        await request("remember", { sessionId: r.sessionId, threadId });
-        stage = "turn";
-      });
-      await progress;
+      const stopTyping = startTyping?.(id);
+      let output;
+      try {
+        output = await turn(wsUrl, r, msg.text, async (newThread) => {
+          threadId = newThread;
+          await request("remember", { sessionId: r.sessionId, threadId });
+          stage = "turn";
+        });
+      } finally {
+        stopTyping?.();
+      }
       const verify = async () => (await request("verify", { sessionId: r.sessionId, threadId })).ok;
-      const parts = splitText(output);
-      for (const [i, part] of parts.entries()) {
+      for (const part of splitText(output)) {
         if (!(await verify())) return;
-        const markup = i === parts.length - 1 ? openMenu : undefined;
-        await show(part, markup, verify);
-        progress = undefined;
+        await send(id, part, undefined, verify);
       }
       console.log("Telegram turn delivered");
     } catch (e) {
@@ -412,9 +424,9 @@ export function handler({ gateway, send, edit, answer, beginReply, botId, public
       }
       console.warn("Telegram request failed", stage, e.status || e.cause?.code || "failed");
       if (e.status === 403) {
-        const markup = web
+        const markup = !chatting && web
           ? keyboard([{ text: "前往 Argus 绑定", url: web + "/dashboard" }], [button("已绑定，打开菜单", "page:0")])
-          : openMenu;
+          : undefined;
         return await show("当前 Telegram 账号尚未绑定。请在 Argus 概览页选择「绑定 Telegram」。", markup);
       }
       const message =
@@ -427,7 +439,7 @@ export function handler({ gateway, send, edit, answer, beginReply, botId, public
             : e.message === "thread/resume"
               ? "原对话无法恢复。你可以在会话菜单中选择「新对话」。"
               : "请求未能完成，请在工作台检查对话状态后再试。";
-      await show(message, panel ? back : openMenu);
+      await show(message, panel ? back : undefined);
     } finally {
       busy.delete(id);
     }
@@ -470,12 +482,12 @@ async function start() {
   const env = process.env;
   if (!env.ARGUS_TOKEN) throw new Error("missing service configuration");
   const auth = createHmac("sha256", env.ARGUS_TOKEN).update("argus-telegram-v1").digest("hex");
-  async function post(url, body, headers = {}, timeout = 35000) {
+  async function post(url, body, headers = {}, signal = AbortSignal.timeout(35000)) {
     const r = await fetch(url, {
       method: "POST",
       body: JSON.stringify(body),
       redirect: "error",
-      signal: AbortSignal.timeout(timeout),
+      signal,
       headers: { "Content-Type": "application/json", ...headers },
     });
     if (!r.ok) {
@@ -503,11 +515,14 @@ async function start() {
     }
   }
   if (!token) throw new Error("missing Telegram configuration");
-  async function api(method, body = {}) {
+  async function api(method, body = {}, signal) {
     // Long polling needs more time than a single delivery attempt.
-    const timeout = method === "sendMessage" || method === "editMessageText" ? 8000 : 35000;
+    const delivery = method === "sendMessage" || method === "editMessageText";
+    const timeout = method === "sendChatAction" ? 3000 : delivery ? 8000 : 35000;
+    const deadline = AbortSignal.timeout(timeout);
     try {
-      const response = await post("https://api.telegram.org/bot" + token + "/" + method, body, {}, timeout);
+      const url = "https://api.telegram.org/bot" + token + "/" + method;
+      const response = await post(url, body, {}, signal ? AbortSignal.any([signal, deadline]) : deadline);
       if (!response?.ok) {
         throw Object.assign(new Error("Telegram unavailable"), {
           status: response?.error_code,

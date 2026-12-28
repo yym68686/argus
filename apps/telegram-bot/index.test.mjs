@@ -200,7 +200,7 @@ function tap(data, updateId = 91, overrides = {}) {
   };
 }
 
-test("Telegram menu scopes and reply buttons offer one command-free workflow", async () => {
+test("Telegram menu scopes and inline controls offer one command-free workflow", async () => {
   const calls = [];
   const api = async (method, args) => {
     calls.push({ method, args });
@@ -263,7 +263,7 @@ test("Telegram menu scopes and reply buttons offer one command-free workflow", a
   assert.equal(calls.filter((c) => c.method === "sendMessage").length, 1);
 });
 
-test("answer shortcut keeps the original text and opens a separate menu; lists paginate", async () => {
+test("long answers have no buttons on any part and old shortcuts still open a separate menu", async () => {
   const sent = [];
   const sessions = Array.from({ length: 19 }, (_, i) => ({ id: String(i + 1).padStart(12, "0"), name: "s" + i }));
   const api = async (method, data) => {
@@ -281,12 +281,11 @@ test("answer shortcut keeps the original text and opens a separate menu; lists p
     },
   });
   await handle(privateUpdate);
-  assert.deepEqual(sent.map((r) => r.method), ["sendMessage", "editMessageText", "sendMessage"]);
-  assert.equal(sent[1].data.message_id, 1);
+  assert.deepEqual(sent.map((r) => r.method), ["sendChatAction", "sendMessage", "sendMessage"]);
   assert.equal(sent[1].data.text + sent[2].data.text, "x".repeat(4300));
-  assert.ok(!sent[1].data.reply_markup);
+  for (const { data } of sent.slice(1)) assert.ok(!("reply_markup" in data));
   const keyboard = () => sent.at(-1).data.reply_markup.inline_keyboard.flat();
-  await handle(tap(keyboard()[0].callback_data));
+  await handle(tap("open"));
   assert.equal(sent.at(-1).method, "sendMessage");
   assert.equal(keyboard().filter((b) => b.callback_data.startsWith("use:")).length, 8);
   await handle(tap(keyboard().find((b) => b.text.includes("下一页")).callback_data, 92));
@@ -376,37 +375,28 @@ test("API menu opens account-scoped web authorization and switches providers wit
   assert.doesNotMatch(JSON.stringify(calls), /secret-fixture/);
 });
 
-test("say test: a lost Telegram edit response retries the same message, never the Codex turn", async () => {
-  const writes = [], actions = [], waits = [];
-  let turns = 0;
-  const api = async (method, data) => {
-    writes.push({ method, data });
-    if (method === "sendMessage") return { message_id: 42 };
-    if (writes.length === 2) throw Object.assign(new Error("network"), { telegram: true, code: "ECONNRESET" });
-    throw Object.assign(new Error("already applied"), { telegram: true, status: 400, unchanged: true });
-  };
+test("say test shows typing until Codex finishes, then sends one plain message", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const calls = [];
   const handle = handler({
-    ...telegramUI(api, async (ms) => waits.push(ms)),
-    gateway: async ({ action }) => {
-      actions.push(action);
-      return action === "chat" ? { ticket: "once", sessionId: "abc", threadId: "thread" } : { ok: true };
-    },
+    ...telegramUI(async (method, data) => calls.push({ method, data })),
+    gateway: async ({ action }) => action === "chat"
+      ? { ticket: "once", sessionId: "abc", threadId: "thread" }
+      : { ok: true },
     turn: async (_, session, text) => {
-      turns++;
       assert.equal(text, "say test");
       assert.equal(session.threadId, "thread");
-      assert.match(writes[0].data.text, /正在处理/);
+      assert.deepEqual(calls, [{ method: "sendChatAction", data: { chat_id: 1, action: "typing" } }]);
+      await Promise.resolve();
+      t.mock.timers.tick(4000);
       return "test";
     },
   });
   await handle({ ...privateUpdate, message: { ...privateUpdate.message, text: "say test" } });
-  assert.equal(turns, 1);
-  assert.deepEqual(actions, ["chat", "verify", "verify"]);
-  assert.deepEqual(writes.map((r) => r.method), ["sendMessage", "editMessageText", "editMessageText"]);
-  assert.equal(writes[1].data.text, "test");
-  assert.equal(writes[1].data.message_id, 42);
-  assert.deepEqual(writes[1], writes[2]);
-  assert.equal(waits.length, 1);
+  t.mock.timers.tick(12000);
+  assert.deepEqual(calls.map((r) => r.method), ["sendChatAction", "sendChatAction", "sendMessage"]);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.deepEqual(calls[2].data, { chat_id: 1, text: "test", link_preview_options: { is_disabled: true } });
 });
 
 test("a binding change during Telegram backoff prevents any further answer delivery", async () => {
@@ -414,9 +404,9 @@ test("a binding change during Telegram backoff prevents any further answer deliv
   let authorized = true;
   const handle = handler({
     ...telegramUI(async (method, data) => {
-      sent.push(data.text);
-      if (method === "sendMessage") return { message_id: 7 };
-      if (data.text === "private answer") throw Object.assign(new Error(), { telegram: true, status: 502 });
+      if (method === "sendChatAction") return;
+      sent.push(data);
+      if (data.text === "private answer") throw Object.assign(new Error(), { telegram: true, status: 429 });
     }, async () => { authorized = false; }),
     gateway: async ({ action }) => action === "chat"
       ? { ticket: "once", sessionId: "abc", threadId: "thread" }
@@ -425,29 +415,59 @@ test("a binding change during Telegram backoff prevents any further answer deliv
   });
   await handle(privateUpdate);
   assert.equal(authorized, false);
-  assert.equal(sent.filter((s) => s === "private answer").length, 1);
-  assert.match(sent.at(-1), /绑定或会话已改变/);
+  assert.equal(sent.filter((s) => s.text === "private answer").length, 1);
+  assert.match(sent.at(-1).text, /绑定或会话已改变/);
+  assert.ok(sent.every((body) => !("reply_markup" in body)));
 });
 
-test("an unconfirmed progress send does not delay attach or replay the prompt", async () => {
+test("a stalled typing request is cancelled before delivery and never blocks the answer", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
   const calls = [];
-  let rejectProgress;
+  let signal;
   const handle = handler({
-    ...telegramUI(async (method, body) => {
-      calls.push([method, body.text]);
-      if (calls.length === 1) await new Promise((_, reject) => { rejectProgress = reject; });
+    ...telegramUI(async (method, data, actionSignal) => {
+      calls.push(method);
+      if (method === "sendChatAction") {
+        signal = actionSignal;
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+      }
+      assert.equal(signal.aborted, true);
+      assert.equal(data.text, "test");
     }),
     gateway: async ({ action }) => action === "chat"
       ? { ticket: "once", sessionId: "abc", threadId: "thread" }
       : { ok: true },
     turn: async () => {
-      rejectProgress(Object.assign(new Error("lost ack"), { telegram: true, code: "ECONNRESET" }));
+      t.mock.timers.tick(9000);
       return "test";
     },
   });
   await handle(privateUpdate);
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls[1], ["sendMessage", "test"]);
+  assert.deepEqual(calls, ["sendChatAction", "sendMessage"]);
+  assert.ok(signal.aborted);
+});
+
+test("typing failure never hides the answer and a rate limited send only retries delivery", async () => {
+  const methods = [], actions = [];
+  let turns = 0;
+  const handle = handler({
+    ...telegramUI(async (method, data) => {
+      methods.push(method);
+      if (method === "sendChatAction") throw new Error("offline");
+      if (methods.length === 2) throw Object.assign(new Error(), { telegram: true, status: 429 });
+      assert.equal(data.text, "test");
+      assert.ok(!("reply_markup" in data));
+    }, async () => {}),
+    gateway: async ({ action }) => {
+      actions.push(action);
+      return action === "chat" ? { ticket: "once", sessionId: "abc", threadId: "thread" } : { ok: true };
+    },
+    turn: async () => { turns++; return "test"; },
+  });
+  await handle(privateUpdate);
+  assert.equal(turns, 1);
+  assert.deepEqual(actions, ["chat", "verify", "verify"]);
+  assert.deepEqual(methods, ["sendChatAction", "sendMessage", "sendMessage"]);
 });
 
 test("delivery respects Telegram rate limits, caps attempts and never replays ambiguous sends", async () => {
@@ -472,7 +492,8 @@ test("delivery respects Telegram rate limits, caps attempts and never replays am
   }
 });
 
-test("a failed turn replaces its processing notice and a duplicate update never starts another one", async () => {
+test("failed and duplicate turns leave no typing timer, placeholders or buttons", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
   const sent = [];
   let turns = 0;
   const handle = handler({
@@ -486,8 +507,8 @@ test("a failed turn replaces its processing notice and a duplicate update never 
   await handle(privateUpdate);
   await handle(privateUpdate);
   assert.equal(turns, 1);
-  assert.equal(sent.length, 2);
-  assert.equal(sent[1][0], "editMessageText");
-  assert.equal(sent[1][1].message_id, 72);
+  t.mock.timers.tick(12000);
+  assert.deepEqual(sent.map(([method]) => method), ["sendChatAction", "sendMessage"]);
+  assert.ok(!("reply_markup" in sent[1][1]));
   assert.match(sent[1][1].text, /原对话无法恢复/);
 });
